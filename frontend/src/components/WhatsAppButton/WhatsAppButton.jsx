@@ -2,7 +2,12 @@ import { MessageCircle } from 'lucide-react';
 import { normalizeWhatsAppNumber } from '../../utils/whatsapp';
 import './WhatsAppButton.css';
 
-const WhatsAppButton = ({ mobileNumber, recordName, className = '' }) => {
+const WhatsAppButton = ({
+    mobileNumber,
+    recordName,
+    className = '',
+    onClick,
+}) => {
     const phone = normalizeWhatsAppNumber(mobileNumber);
     const buttonClassName = `${className} whatsapp-icon-button`.trim();
     const accessibleName = recordName ? `WhatsApp ${recordName}` : 'WhatsApp';
@@ -21,6 +26,23 @@ const WhatsAppButton = ({ mobileNumber, recordName, className = '' }) => {
         );
     }
 
+    // If onClick is provided, use the button for custom WhatsApp handling
+    // such as WATI API integration.
+    if (onClick) {
+        return (
+            <button
+                type="button"
+                className={buttonClassName}
+                onClick={onClick}
+                title="WhatsApp"
+                aria-label={accessibleName}
+            >
+                <MessageCircle size={16} aria-hidden="true" />
+            </button>
+        );
+    }
+
+    // Existing behavior: open WhatsApp directly.
     return (
         <a
             className={buttonClassName}
