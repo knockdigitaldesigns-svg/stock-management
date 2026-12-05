@@ -128,6 +128,7 @@ function backfillTransactionIdRegistry(mysqli $conn): void
         'stock_allocations',
         'dealer_sim_allocation_payments',
         'customer_payments',
+        'customer_shared_payment_transactions',
         'renewal_history',
         'cash_collection_settlements',
         'customer_cash_collections',
@@ -176,7 +177,7 @@ function backfillTransactionIdRegistry(mysqli $conn): void
     $entries = [];
     foreach ($tables as $table) {
         if (!transactionIdTableExists($conn, $table)) {
-            if ($table !== 'customer_cash_settlements') {
+            if (!in_array($table, ['customer_cash_settlements', 'customer_shared_payment_transactions'], true)) {
                 throw new RuntimeException("Required transaction ID source table $table is missing.");
             }
             continue;
@@ -329,6 +330,9 @@ function backfillTransactionIdRegistry(mysqli $conn): void
                 continue;
             }
             if (!transactionIdColumnExists($conn, $table)) {
+                continue;
+            }
+            if ($table === 'customer_shared_payment_transactions') {
                 continue;
             }
             if (!$conn->query("ALTER TABLE `$table` MODIFY transaction_id CHAR(6) DEFAULT NULL")) {

@@ -5,6 +5,7 @@ import Modal from '../../../components/Modal/Modal';
 import DateInput from '../../../components/DateInput';
 // import SearchableDropdown from '../../../components/SearchableDropdown/SearchableDropdown';
 import { showGlobalError } from '../../../context/ErrorContext';
+import { SIM_TYPES } from '../../../constants/simTypes';
 
 const AddSimModal = ({ onClose, onSuccess }) => {
     const [simCount, setSimCount] = useState(1);
@@ -71,7 +72,7 @@ const AddSimModal = ({ onClose, onSuccess }) => {
             const rowNum = i + 1;
             
             if (!row.purchase_date) return `Row ${rowNum}: Purchase date is required`;
-            if (!['Voice', 'Non Voice'].includes(row.sim_type)) return `Row ${rowNum}: SIM type is required`;
+            if (!SIM_TYPES.includes(row.sim_type)) return `Row ${rowNum}: SIM type is required`;
             // if (!row.sim_validity_id) return `Row ${rowNum}: SIM validity is required`;
             
             if (!row.sim_no) return `Row ${rowNum}: SIM number is required`;
@@ -181,7 +182,8 @@ const AddSimModal = ({ onClose, onSuccess }) => {
                             <div className="form-group" style={{ marginBottom: 0 }}>
                                 <label className="form-label">SIM Type *</label>
                                 <select className="form-control" value={sim.sim_type} onChange={(e) => handleSimChange(sim.id, 'sim_type', e.target.value)} required>
-                                    <option value="">Select SIM Type</option><option value="Voice">Voice</option><option value="Non Voice">Non Voice</option>
+                                    <option value="">Select SIM Type</option>
+                                    {SIM_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}
                                 </select>
                             </div>
                             <div className="form-group" style={{ marginBottom: 0 }}>

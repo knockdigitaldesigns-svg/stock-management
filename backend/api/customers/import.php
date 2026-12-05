@@ -515,6 +515,10 @@ foreach ($dataRows as $idx => $row) {
     $simNo2 = $getVal('SIM No 2');
     $deviceModel = $getVal('Device Model');
     $simValidity = $getVal('SIM Validity');
+    
+    // Bharat101 - AIS 140 allows SIM No 1 and SIM Validity to be optional
+    $modelNorm = strtolower(trim($deviceModel));
+    $isSimOptionalModel = ($modelNorm === 'bharat101 - ais 140');
 
     // 3. Installation Fields
     $installationPerson = $getVal('Installation Person');
@@ -715,29 +719,45 @@ foreach ($dataRows as $idx => $row) {
     }
 
     // SIM No 1
-    $sim1Info = null;
-    if ($simNo1 === '') {
-        $allErrors[] = "Row {$rowNumber}: SIM No 1 - SIM No 1 is required.";
-    } elseif (!preg_match('/^\d{10}$/', $simNo1) && !preg_match('/^\d{13}$/', $simNo1)) {
-        $allErrors[] = "Row {$rowNumber}: SIM No 1 - Value '{$simNo1}' must contain exactly 10 or 13 digits.";
-    } else {
-        if (isset($batchSims[$simNo1])) {
-            $allErrors[] = "Row {$rowNumber}: SIM No 1 - Duplicate SIM No 1 in uploaded Excel ({$simNo1}).";
-        } else {
-            $batchSims[$simNo1] = true;
-        }
+$sim1Info = null;
 
-        if (isset($assignedSims[$simNo1])) {
-            $allErrors[] = "Row {$rowNumber}: SIM No 1 - SIM '{$simNo1}' is already assigned to another customer.";
-        } elseif (!isset($simInventory[$simNo1])) {
-            $allErrors[] = "Row {$rowNumber}: SIM No 1 - SIM '{$simNo1}' was not found in SIM Maintenance.";
-        } else {
-            $sim1Info = $simInventory[$simNo1];
-            if ($sim1Info['status'] === 'used') {
-                $allErrors[] = "Row {$rowNumber}: SIM No 1 - SIM '{$simNo1}' is not available for allocation.";
-            }
+if ($simNo1 === '') {
+
+    // SIM No 1 is optional for Bharat101 - AIS 140
+    if (!$isSimOptionalModel) {
+        $allErrors[] = "Row {$rowNumber}: SIM No 1 - SIM No 1 is required.";
+    }
+
+} elseif (
+    !preg_match('/^\d{10}$/', $simNo1) &&
+    !preg_match('/^\d{13}$/', $simNo1)
+) {
+
+    $allErrors[] = "Row {$rowNumber}: SIM No 1 - Value '{$simNo1}' must contain exactly 10 or 13 digits.";
+
+} else {
+
+    if (isset($batchSims[$simNo1])) {
+        $allErrors[] = "Row {$rowNumber}: SIM No 1 - Duplicate SIM No 1 in uploaded Excel ({$simNo1}).";
+    } else {
+        $batchSims[$simNo1] = true;
+    }
+
+    if (isset($assignedSims[$simNo1])) {
+        $allErrors[] = "Row {$rowNumber}: SIM No 1 - SIM '{$simNo1}' is already assigned to another customer.";
+
+    } elseif (!isset($simInventory[$simNo1])) {
+        $allErrors[] = "Row {$rowNumber}: SIM No 1 - SIM '{$simNo1}' was not found in SIM Maintenance.";
+
+    } else {
+
+        $sim1Info = $simInventory[$simNo1];
+
+        if ($sim1Info['status'] === 'used') {
+            $allErrors[] = "Row {$rowNumber}: SIM No 1 - SIM '{$simNo1}' is not available for allocation.";
         }
     }
+}
 
     // SIM No 2
     $sim2Info = null;
@@ -766,11 +786,14 @@ foreach ($dataRows as $idx => $row) {
         }
     }
 
-    // SIM Validity
-    $validityMonths = null;
-    if ($simValidity === '') {
+// SIM Validity
+if ($simValidity === '') {
+
+    if (!$isSimOptionalModel) {
         $allErrors[] = "Row {$rowNumber}: SIM Validity - SIM Validity is required.";
-    } else {
+    }
+
+} else {
         $mNum = null;
         if (is_numeric($simValidity) && (float) $simValidity > 0 && floor((float) $simValidity) === (float) $simValidity) {
             $mNum = (int) $simValidity;

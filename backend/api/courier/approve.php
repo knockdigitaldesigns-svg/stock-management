@@ -8,6 +8,7 @@ require_once '../../utils/transaction_ids.php';
 require_once '../../utils/courier_payment_validation.php';
 require_once '../../utils/customer_payment_verification.php';
 require_once '../../utils/courier_customer_validation.php';
+require_once '../../utils/courier_request_revision.php';
 
 handlePreflight();
 
@@ -41,6 +42,8 @@ if (!$conn) {
     sendResponse(false, "Database connection failed", [], [], 500);
 }
 
+require_once __DIR__ . '/setup_table.php';
+
 // Begin the transaction before locking the request and its assets.
 $conn->begin_transaction();
 
@@ -57,8 +60,18 @@ if (!$request) {
     sendResponse(false, "Courier request not found", [], [], 404);
 }
 
+$editRevision = null;
+try {
+    $editRevision = loadCourierRequestEditRevision($conn, $id, true);
+} catch (Throwable $error) {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, $error->getMessage(), [], [], 500);
+}
+
 $requestWorkflowData = json_decode((string) ($request['new_customer_data'] ?? ''), true);
 $requestWorkflowData = is_array($requestWorkflowData) ? $requestWorkflowData : [];
+$assetCountsByVehicleIndex = [];
 $verificationLink = $requestWorkflowData['_verification'] ?? [];
 $verificationSubmissionId = (int) ($verificationLink['submission_id'] ?? 0);
 $linkedRequestIds = array_values(array_unique(array_filter(
@@ -114,6 +127,29 @@ if ($verificationSubmissionId > 0) {
         $conn->close();
         sendResponse(false, 'Courier request does not match the linked verification submission.', [], [], 403);
     }
+    $validAssetRequestIds = array_values(array_filter($verifiedRequestIds, static function (int $requestId): bool {
+        return $requestId > 0;
+    }));
+    if ($validAssetRequestIds) {
+        $requestIdList = implode(',', $validAssetRequestIds);
+        $assignmentCounts = $conn->query(
+            "SELECT vehicle_index, asset_type, COUNT(*) AS asset_count
+             FROM courier_request_asset_assignments
+             WHERE request_id IN ({$requestIdList})
+             GROUP BY vehicle_index, asset_type"
+        );
+        if (!$assignmentCounts) {
+            $conn->rollback();
+            $conn->close();
+            sendResponse(false, 'Unable to load courier asset-to-vehicle assignments.', [], [], 500);
+        }
+        $assetCountsByVehicleIndex = [];
+        while ($assignmentCount = $assignmentCounts->fetch_assoc()) {
+            $vehicleIndex = (int)($assignmentCount['vehicle_index'] ?? 0);
+            $assetType = (string)($assignmentCount['asset_type'] ?? '');
+            $assetCountsByVehicleIndex[$vehicleIndex][$assetType] = (int)$assignmentCount['asset_count'];
+        }
+    }
     $verificationStateAllowsCommit = $request['approval_status'] === 'Approved'
         ? in_array($verificationRow['status'], ['Applying', 'Approved'], true)
         : $verificationRow['status'] === 'Applying';
@@ -152,6 +188,27 @@ if ($request['approval_status'] !== 'Pending Approval'
 
 if ($request['courier_to_person'] === 'Customer' && $verificationSubmissionId <= 0) {
     try {
+        if ($editRevision) {
+            reconcileCourierRequestRevisionAllocation(
+                $conn,
+                $editRevision,
+                'device_id',
+                !empty($request['device_id']) ? (int) $request['device_id'] : null,
+                null,
+                null
+            );
+            reconcileCourierRequestRevisionAllocation(
+                $conn,
+                $editRevision,
+                'sim_id',
+                !empty($request['sim_id']) ? (int) $request['sim_id'] : null,
+                null,
+                null
+            );
+            reserveCourierRequestRevisionAsset($conn, 'device', (int) ($request['device_id'] ?? 0));
+            reserveCourierRequestRevisionAsset($conn, 'sim', (int) ($request['sim_id'] ?? 0));
+        }
+
         $requestCode = trim((string) ($request['request_code'] ?? ''));
             if ($requestCode !== '') {
             $groupStmt = $conn->prepare('SELECT id FROM courier_requests WHERE request_code = ? ORDER BY id FOR UPDATE');
@@ -189,6 +246,9 @@ if ($request['courier_to_person'] === 'Customer' && $verificationSubmissionId <=
             writeAudit($conn, $groupId, 'Courier', 'Admin Approved — Awaiting Delivery', 'approval_status', 'Pending Approval', 'Approved', $currentUser);
         }
         $approvalUpdate->close();
+        if ($editRevision) {
+            deleteCourierRequestEditRevision($conn, $id);
+        }
         $conn->commit();
         $conn->close();
         sendResponse(true, 'Courier request approved. Customer records and inventory allocation will remain pending until verification approval.');
@@ -248,6 +308,78 @@ $customerVehicleId = $verificationSubmissionId > 0
 $paymentId = $verificationSubmissionId > 0
     ? (int) ($verificationRow['linked_payment_id'] ?? 0)
     : 0;
+$assetVehicleIndexes = ['device' => 0, 'sim' => 0];
+$assetVehicleIds = ['device' => (int)($customerVehicleId ?? 0), 'sim' => (int)($customerVehicleId ?? 0)];
+$assetPaymentData = ['device' => null, 'sim' => null];
+if ($verificationSubmissionId > 0 && $request['courier_to_person'] === 'Customer') {
+    $assignmentStmt = $conn->prepare(
+        'SELECT asset_type, vehicle_index
+         FROM courier_request_asset_assignments
+         WHERE request_id = ?'
+    );
+    if (!$assignmentStmt) {
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'Unable to prepare courier asset assignment lookup.', [], [], 500);
+    }
+    $assignmentStmt->bind_param('i', $id);
+    if (!$assignmentStmt->execute()) {
+        $assignmentStmt->close();
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'Unable to load courier asset vehicle assignments.', [], [], 500);
+    }
+    $requestAssignments = $assignmentStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $assignmentStmt->close();
+    $verifiedVehicles = is_array($verifiedSubmissionData['vehicles'] ?? null)
+        ? $verifiedSubmissionData['vehicles']
+        : [];
+    foreach ($requestAssignments as $assignment) {
+        $assetType = (string)$assignment['asset_type'];
+        $vehicleIndex = (int)($assignment['vehicle_index'] ?? 0);
+        $vehicle = $verifiedVehicles[$vehicleIndex] ?? null;
+        $vehicleId = is_array($vehicle)
+            ? (int)($vehicle['vehicle_record_id'] ?? 0)
+            : 0;
+        if (!in_array($assetType, ['device', 'sim'], true) || $vehicleId <= 0) {
+            $conn->rollback();
+            $conn->close();
+            sendResponse(false, 'A courier asset is not linked to its permanent customer vehicle.', [], [], 409);
+        }
+        $assetVehicleIndexes[$assetType] = $vehicleIndex;
+        $assetVehicleIds[$assetType] = $vehicleId;
+        $assetPaymentData[$assetType] = $vehicle;
+        $assetPaymentId = (int)($vehicle['payment_id'] ?? 0);
+        if ($assetPaymentId > 0) {
+            $paymentId = $assetPaymentId;
+        }
+        $linkAssignment = $conn->prepare(
+            'UPDATE courier_request_asset_assignments
+             SET customer_vehicle_id = ?
+             WHERE request_id = ? AND asset_type = ?'
+        );
+        if (!$linkAssignment) {
+            $conn->rollback();
+            $conn->close();
+            sendResponse(false, 'Unable to prepare the permanent courier vehicle link.', [], [], 500);
+        }
+        $linkAssignment->bind_param('iis', $vehicleId, $id, $assetType);
+        if (!$linkAssignment->execute()) {
+            $linkAssignment->close();
+            $conn->rollback();
+            $conn->close();
+            sendResponse(false, 'Unable to link the courier asset to its permanent vehicle.', [], [], 500);
+        }
+        $linkAssignment->close();
+    }
+    if ($assetVehicleIds['device'] > 0) {
+        $customerVehicleId = $assetVehicleIds['device'];
+    } elseif ($assetVehicleIds['sim'] > 0) {
+        $customerVehicleId = $assetVehicleIds['sim'];
+    }
+}
+$reuseOriginalDeviceAllocation = false;
+$reuseOriginalSimAllocation = false;
 
 try {
     validateCourierPaymentWorkflow(
@@ -282,7 +414,10 @@ try {
         if ($devRow['status'] === 'reserved' && (!$deviceReservationOwner || $otherDeviceReservation)) {
             throw new Exception("Device is no longer available in stock (reserved by another request or transaction).");
         }
-        if ($devRow['status'] !== 'available' && $devRow['status'] !== 'reserved') {
+        $isOriginalDeviceAllocation = $editRevision
+            && (int) ($editRevision['original_device_allocation_id'] ?? 0) > 0
+            && $device_id === (int) ($editRevision['original_request']['device_id'] ?? 0);
+        if ($devRow['status'] !== 'available' && $devRow['status'] !== 'reserved' && !$isOriginalDeviceAllocation) {
             throw new Exception("Device is no longer available in stock (current status: {$devRow['status']}).");
         }
         if ($devRow['status'] === 'available' && $otherDeviceReservation) {
@@ -317,7 +452,10 @@ try {
         if ($simRow['status'] === 'reserved' && (!$simReservationOwner || $otherSimReservation)) {
             throw new Exception("SIM is no longer available in stock (reserved by another request or transaction).");
         }
-        if ($simRow['status'] !== 'available' && $simRow['status'] !== 'reserved') {
+        $isOriginalSimAllocation = $editRevision
+            && (int) ($editRevision['original_sim_allocation_id'] ?? 0) > 0
+            && $sim_id === (int) ($editRevision['original_request']['sim_id'] ?? 0);
+        if ($simRow['status'] !== 'available' && $simRow['status'] !== 'reserved' && !$isOriginalSimAllocation) {
             throw new Exception("SIM is no longer available in stock (current status: {$simRow['status']}).");
         }
         if ($simRow['status'] === 'available' && $otherSimReservation) {
@@ -844,35 +982,90 @@ try {
         $groupSimCount = max(0, (int)($groupCounts['sim_count'] ?? 0));
     }
     $groupAssetCount = max(1, $groupDeviceCount + $groupSimCount);
-    $getAllocationPayment = static function (string $assetType) use (
+    $paymentByAssetType = [
+        'device' => $allocationPayment,
+        'sim' => $allocationPayment
+    ];
+    $assetCountsForAllocation = [
+        'device' => ['device' => $groupDeviceCount, 'sim' => $groupSimCount],
+        'sim' => ['device' => $groupDeviceCount, 'sim' => $groupSimCount]
+    ];
+    if ($verificationSubmissionId > 0 && $request['courier_to_person'] === 'Customer') {
+        foreach (['device', 'sim'] as $assetType) {
+            $vehicle = $assetPaymentData[$assetType];
+            if (!is_array($vehicle)) {
+                continue;
+            }
+            $part1 = is_array($vehicle['payment_part1'] ?? null) ? $vehicle['payment_part1'] : [];
+            $part2 = is_array($vehicle['payment_part2'] ?? null) ? $vehicle['payment_part2'] : [];
+            $saleAmount = (float)($part1['total_sale_amount'] ?? $part1['totalSaleAmount'] ?? 0);
+            $deviceCharge = (float)($part2['device_charge'] ?? $part2['deviceCharge'] ?? 0);
+            $softwareCharge = (float)($part2['software_charge'] ?? $part2['softwareCharge'] ?? 0);
+            $technicianCharge = (float)($part2['technician_charge'] ?? $part2['technicianCharge'] ?? 0);
+            $simCharge = (float)($part2['sim_charge'] ?? $part2['simCharge'] ?? 0);
+            $courierCharge = (float)($part2['courier_charge'] ?? $part2['courierCharge'] ?? 0);
+            $totalAmount = (float)($part2['total_amount'] ?? $part2['totalAmount'] ?? 0);
+            $amountPaid = (float)($part2['amount_paid'] ?? $part2['amountPaid'] ?? 0);
+            $firstEntry = is_array($part2['transaction_entries'][0] ?? null)
+                ? $part2['transaction_entries'][0]
+                : [];
+            $transactionId = normalizeTransactionId((string)($firstEntry['transaction_id'] ?? ''));
+            $paymentMode = trim((string)($firstEntry['payment_mode'] ?? ''));
+            $paymentByAssetType[$assetType] = [
+                'enabled' => $saleAmount > 0,
+                'sale_amount' => $saleAmount,
+                'device_charge' => $deviceCharge,
+                'sim_charge' => $simCharge,
+                'shared_charges' => $softwareCharge + $technicianCharge + $courierCharge,
+                'charges_total' => $totalAmount,
+                'total_amount' => $totalAmount,
+                'amount_paid' => $amountPaid,
+                'payment_mode' => $paymentMode !== '' ? $paymentMode : null,
+                'transaction_id' => $transactionId !== '' ? $transactionId : null
+            ];
+            $vehicleIndex = $assetVehicleIndexes[$assetType];
+            $assetCountsForAllocation[$assetType] = $assetCountsByVehicleIndex[$vehicleIndex] ?? [
+                'device' => 0,
+                'sim' => 0
+            ];
+        }
+    }
+    $getAllocationPayment = static function (
+        string $assetType,
+        ?array $paymentOverride = null,
+        ?array $assetCountsOverride = null
+    ) use (
         $allocationPayment,
         $groupDeviceCount,
-        $groupSimCount,
-        $groupAssetCount
+        $groupSimCount
     ): array {
-        if (!$allocationPayment['enabled']) {
+        $payment = $paymentOverride ?? $allocationPayment;
+        $deviceCount = (int)($assetCountsOverride['device'] ?? $groupDeviceCount);
+        $simCount = (int)($assetCountsOverride['sim'] ?? $groupSimCount);
+        $assetCount = max(1, $deviceCount + $simCount);
+        if (!$payment['enabled']) {
             return ['asset_amount' => 0.0, 'total_amount' => 0.0, 'amount_paid' => 0.0, 'pending_amount' => 0.0, 'payment_status' => 'Not Paid'];
         }
 
-        $hasChargeBreakdown = $allocationPayment['charges_total'] > 0;
+        $hasChargeBreakdown = $payment['charges_total'] > 0;
         if ($assetType === 'device') {
-            $assetAmount = $groupDeviceCount > 0
-                ? $allocationPayment['device_charge'] / $groupDeviceCount
-                    + ($groupSimCount === 0 ? $allocationPayment['sim_charge'] / $groupDeviceCount : 0.0)
+            $assetAmount = $deviceCount > 0
+                ? $payment['device_charge'] / $deviceCount
+                    + ($simCount === 0 ? $payment['sim_charge'] / $deviceCount : 0.0)
                 : 0.0;
         } else {
-            $assetAmount = $groupSimCount > 0
-                ? $allocationPayment['sim_charge'] / $groupSimCount
-                    + ($groupDeviceCount === 0 ? $allocationPayment['device_charge'] / $groupSimCount : 0.0)
+            $assetAmount = $simCount > 0
+                ? $payment['sim_charge'] / $simCount
+                    + ($deviceCount === 0 ? $payment['device_charge'] / $simCount : 0.0)
                 : 0.0;
         }
-        $sharedAmount = $allocationPayment['shared_charges'] / $groupAssetCount;
+        $sharedAmount = $payment['shared_charges'] / $assetCount;
         $lineTotal = $hasChargeBreakdown
             ? $assetAmount + $sharedAmount
-            : $allocationPayment['total_amount'] / $groupAssetCount;
+            : $payment['total_amount'] / $assetCount;
         $lineTotal = round($lineTotal, 2);
-        $paidAmount = $allocationPayment['total_amount'] > 0
-            ? round(min($lineTotal, $allocationPayment['amount_paid'] * $lineTotal / $allocationPayment['total_amount']), 2)
+        $paidAmount = $payment['total_amount'] > 0
+            ? round(min($lineTotal, $payment['amount_paid'] * $lineTotal / $payment['total_amount']), 2)
             : 0.0;
         $pendingAmount = max(0.0, $lineTotal - $paidAmount);
         $status = $lineTotal <= 0
@@ -888,16 +1081,92 @@ try {
         ];
     };
 
+    $linkStockAllocationToVehicle = static function (string $assetType, int $stockAllocationId) use (
+        $conn,
+        $id,
+        $assetVehicleIndexes,
+        $assetVehicleIds,
+        $verificationSubmissionId
+    ): void {
+        if ($verificationSubmissionId <= 0 || $stockAllocationId <= 0) {
+            return;
+        }
+        $vehicleId = (int)($assetVehicleIds[$assetType] ?? 0);
+        if ($vehicleId <= 0) {
+            throw new Exception('Courier stock allocation is missing its permanent vehicle link.');
+        }
+        $stmt = $conn->prepare(
+            'INSERT INTO courier_request_asset_assignments
+                (request_id, asset_type, vehicle_index, customer_vehicle_id, stock_allocation_id)
+             VALUES (?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+                vehicle_index = VALUES(vehicle_index),
+                customer_vehicle_id = VALUES(customer_vehicle_id),
+                stock_allocation_id = VALUES(stock_allocation_id)'
+        );
+        if (!$stmt) {
+            throw new Exception('Unable to prepare courier stock allocation vehicle link.');
+        }
+        $vehicleIndex = (int)($assetVehicleIndexes[$assetType] ?? 0);
+        $stmt->bind_param('isiii', $id, $assetType, $vehicleIndex, $vehicleId, $stockAllocationId);
+        if (!$stmt->execute()) {
+            $stmt->close();
+            throw new Exception('Unable to link courier stock allocation to its vehicle.');
+        }
+        $stmt->close();
+    };
+
+    if ($editRevision) {
+        $reuseOriginalDeviceAllocation = reconcileCourierRequestRevisionAllocation(
+            $conn,
+            $editRevision,
+            'device_id',
+            $device_id,
+            $owner_type,
+            $owner_id,
+            $allocation_date,
+            (string) $software,
+            (string) $notes
+        );
+        $reuseOriginalSimAllocation = reconcileCourierRequestRevisionAllocation(
+            $conn,
+            $editRevision,
+            'sim_id',
+            $sim_id,
+            $owner_type,
+            $owner_id,
+            $allocation_date,
+            (string) $software,
+            (string) $notes
+        );
+        if ($reuseOriginalDeviceAllocation) {
+            $linkStockAllocationToVehicle(
+                'device',
+                (int)($editRevision['original_device_allocation_id'] ?? 0)
+            );
+        }
+        if ($reuseOriginalSimAllocation) {
+            $linkStockAllocationToVehicle(
+                'sim',
+                (int)($editRevision['original_sim_allocation_id'] ?? 0)
+            );
+        }
+    }
+
     // 5. Allocate Device to Owner (Dealer, Technician, or Customer)
-    if ($device_id) {
-        $devicePayment = $getAllocationPayment('device');
+    if ($device_id && !$reuseOriginalDeviceAllocation) {
+        $devicePayment = $getAllocationPayment(
+            'device',
+            $paymentByAssetType['device'],
+            $assetCountsForAllocation['device']
+        );
         $deviceAmount = $devicePayment['asset_amount'];
         $totalAllocationAmount = $devicePayment['total_amount'];
         $paidAmount = $devicePayment['amount_paid'];
         $pendingAmount = $devicePayment['pending_amount'];
         $allocationStatus = $devicePayment['payment_status'];
-        $paymentMode = $allocationPayment['payment_mode'];
-        $transactionId = $allocationPayment['transaction_id'];
+        $paymentMode = $paymentByAssetType['device']['payment_mode'];
+        $transactionId = $paymentByAssetType['device']['transaction_id'];
         $allocDevStmt = $conn->prepare("
             INSERT INTO stock_allocations (
                 owner_type, owner_id, device_id, allocation_type, allocation_date,
@@ -925,6 +1194,7 @@ try {
         if (!$allocDevStmt->execute()) {
             throw new Exception("Failed to create device stock allocation: " . $allocDevStmt->error);
         }
+        $linkStockAllocationToVehicle('device', (int)$conn->insert_id);
         $allocDevStmt->close();
 
         // Update device status to 'allocated'
@@ -937,16 +1207,20 @@ try {
     }
 
     // 6. Allocate SIM to Owner (Dealer, Technician, or Customer)
-    if ($sim_id) {
+    if ($sim_id && !$reuseOriginalSimAllocation) {
         $sim_validity_id = (int)($simRow['sim_validity_id'] ?? 0);
-        $simPayment = $getAllocationPayment('sim');
+        $simPayment = $getAllocationPayment(
+            'sim',
+            $paymentByAssetType['sim'],
+            $assetCountsForAllocation['sim']
+        );
         $simAmount = $simPayment['asset_amount'];
         $totalAllocationAmount = $simPayment['total_amount'];
         $paidAmount = $simPayment['amount_paid'];
         $pendingAmount = $simPayment['pending_amount'];
         $allocationStatus = $simPayment['payment_status'];
-        $paymentMode = $allocationPayment['payment_mode'];
-        $transactionId = $allocationPayment['transaction_id'];
+        $paymentMode = $paymentByAssetType['sim']['payment_mode'];
+        $transactionId = $paymentByAssetType['sim']['transaction_id'];
         $allocSimStmt = $conn->prepare("
             INSERT INTO stock_allocations (
                 owner_type, owner_id, sim_id, allocation_type, allocation_date, 
@@ -977,6 +1251,7 @@ try {
         if (!$allocSimStmt->execute()) {
             throw new Exception("Failed to create SIM stock allocation: " . $allocSimStmt->error);
         }
+        $linkStockAllocationToVehicle('sim', (int)$conn->insert_id);
         $allocSimStmt->close();
 
         // Update SIM status to 'allocated'
@@ -1077,6 +1352,10 @@ try {
             }
             $verificationProgress->close();
         }
+    }
+
+    if ($editRevision) {
+        deleteCourierRequestEditRevision($conn, $id);
     }
 
     $conn->commit();

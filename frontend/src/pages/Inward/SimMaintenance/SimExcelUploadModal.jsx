@@ -28,7 +28,8 @@ const SimExcelUploadModal = ({ onClose, onSuccess }) => {
     const downloadTemplate = () => {
         const ws = XLSX.utils.json_to_sheet([
             { "Purchase Date": "01-10-2023", "SIM No": "9876543210", "SIM Type": "Voice", "Notes": "" },
-            { "Purchase Date": "02-10-2023", "SIM No": "1234567890123", "SIM Type": "Non Voice", "Notes": "" }
+            { "Purchase Date": "02-10-2023", "SIM No": "1234567890123", "SIM Type": "Non Voice", "Notes": "" },
+            { "Purchase Date": "03-10-2023", "SIM No": "9876543210123", "SIM Type": "Camera SIM", "Notes": "" }
         ]);
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, "Template");

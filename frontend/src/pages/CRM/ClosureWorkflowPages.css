@@ -78,18 +78,13 @@
     border-color: var(--primary-color);
 }
 
-.closure-installer-picker .dropdown-menu {
-    max-height: 320px;
-}
-
-.closure-installer-picker .dropdown-list {
-    max-height: 240px;
+.closure-installer-dropdown-menu .dropdown-list {
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
 }
 
-.closure-installer-picker .dropdown-item {
+.closure-installer-dropdown-menu .dropdown-item {
     display: block;
     height: auto;
     min-height: 40px;
@@ -100,7 +95,7 @@
     line-height: 1.4;
 }
 
-.closure-installer-picker .dropdown-item.no-results {
+.closure-installer-dropdown-menu .dropdown-item.no-results {
     text-align: center;
 }
 

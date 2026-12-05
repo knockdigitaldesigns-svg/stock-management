@@ -3,6 +3,7 @@ require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../utils/audit.php';
 require_once '../../middleware/auth.php';
+require_once '../../utils/courier_request_revision.php';
 
 handlePreflight();
 
@@ -48,6 +49,15 @@ if (!$request) {
     $conn->rollback();
     $conn->close();
     sendResponse(false, "Courier request not found", [], [], 404);
+}
+
+$editRevision = null;
+try {
+    $editRevision = loadCourierRequestEditRevision($conn, $id, true);
+} catch (Throwable $error) {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, $error->getMessage(), [], [], 500);
 }
 
 if ($request['courier_to_person'] === 'Customer' && !empty($request['new_customer_data'])) {
@@ -105,21 +115,31 @@ try {
         }
     }
 
-    // Change the request state only after its owned reservations are released.
-    $updReq = $conn->prepare("UPDATE courier_requests SET approval_status = 'Rejected', updated_at = CURRENT_TIMESTAMP WHERE id = ?");
-    $updReq->bind_param("i", $id);
-    if (!$updReq->execute()) {
-        throw new Exception("Failed to update approval status to Rejected: " . $updReq->error);
-    }
-    $updReq->close();
+    if ($editRevision) {
+        writeAudit($conn, $id, 'Courier', 'Admin Rejected Courier Edit', 'approval_status', 'Pending Approval', 'Rejected', $currentUser);
+        restoreCourierRequestEditRevision($conn, $id, $editRevision['original_request'], $currentUser);
+        deleteCourierRequestEditRevision($conn, $id);
+    } else {
+        // Change the request state only after its owned reservations are released.
+        $updReq = $conn->prepare("UPDATE courier_requests SET approval_status = 'Rejected', updated_at = CURRENT_TIMESTAMP WHERE id = ?");
+        $updReq->bind_param("i", $id);
+        if (!$updReq->execute()) {
+            throw new Exception("Failed to update approval status to Rejected: " . $updReq->error);
+        }
+        $updReq->close();
 
-    // Generic History Audit (Section 17)
-    writeAudit($conn, $id, 'Courier', 'Admin Reject', 'approval_status', 'Pending Approval', 'Rejected', $currentUser);
+        writeAudit($conn, $id, 'Courier', 'Admin Reject', 'approval_status', 'Pending Approval', 'Rejected', $currentUser);
+    }
 
     $conn->commit();
     $conn->close();
 
-    sendResponse(true, "Courier request rejected and reservation released.");
+    sendResponse(
+        true,
+        $editRevision
+            ? 'Courier edit rejected. The previously approved request and allocation have been restored.'
+            : 'Courier request rejected and reservation released.'
+    );
 
 } catch (Exception $e) {
     $conn->rollback();

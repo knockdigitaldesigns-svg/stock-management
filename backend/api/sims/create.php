@@ -62,8 +62,8 @@ try {
         } else {
             $seenSims[$simNo] = true;
         }
-        if (!in_array($simType, ['Voice', 'Non Voice'], true)) {
-            $rowErrors[] = "Row {$rowNum}: SIM Type - Value '{$simType}' must be Voice or Non Voice.";
+        if (!in_array($simType, ['Voice', 'Non Voice', 'Camera SIM'], true)) {
+            $rowErrors[] = "Row {$rowNum}: SIM Type - Value '{$simType}' must be Voice, Non Voice, or Camera SIM.";
         }
 
         if ($simNo !== '' && preg_match('/^(?:[0-9]{10}|[0-9]{13})$/', $simNo)) {

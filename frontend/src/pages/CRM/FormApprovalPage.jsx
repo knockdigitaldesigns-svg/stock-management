@@ -363,6 +363,7 @@ const FormApprovalPage = () => {
                                                     <>
                                                         <div className="closure-installer-picker">
                                                             <SearchableDropdown
+                                                                menuClassName="closure-installer-dropdown-menu"
                                                                 options={visibleInstallers.map((installer) => ({
                                                                     value: `${installer.person_type}:${installer.person_id}`,
                                                                     label: formatInstallerOption(installer, submission.location)
@@ -459,6 +460,7 @@ const FormApprovalPage = () => {
                                                 <div className="closure-reassignment-controls">
                                                     <div className="closure-installer-picker">
                                                         <SearchableDropdown
+                                                            menuClassName="closure-installer-dropdown-menu"
                                                             options={visibleInstallers.map((item) => ({
                                                                 value: `${item.person_type}:${item.person_id}`,
                                                                 label: formatInstallerOption(item, assignment.location)

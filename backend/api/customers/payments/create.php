@@ -7,6 +7,7 @@ require_once '../../../middleware/auth.php';
 require_once '../../../utils/payment_modes.php';
 require_once '../../../utils/transaction_ids.php';
 require_once '../../../utils/customer_payment_verification.php';
+require_once '../../../utils/customer_shared_payment_allocations.php';
 
 handlePreflight();
 
@@ -42,6 +43,9 @@ $customerId = isset($data->customer_id)
 $vehicleId = isset($data->vehicle_id) ? (int) $data->vehicle_id : 0;
 $requestedPaymentId = max(0, (int) ($data->payment_id ?? 0));
 $verificationSubmissionId = max(0, (int) ($data->verification_submission_id ?? 0));
+$transactionType = strtolower(trim((string) ($data->transaction_type ?? '')));
+$originalTransactionAmount = $data->original_transaction_amount ?? null;
+$allocationAmount = $data->allocation_amount ?? null;
 $isCourierVerification = false;
 
 $paymentStep = isset($data->payment_step)
@@ -85,6 +89,21 @@ $totalAmount = isset($data->total_amount)
 $amountPaid = isset($data->amount_paid)
     ? (float) $data->amount_paid
     : 0;
+$transactionEntriesInput = $data->transaction_entries ?? null;
+$transactionEntries = null;
+if (is_array($transactionEntriesInput)) {
+    $transactionEntries = array_map(
+        static function ($entry): array {
+            if (is_object($entry)) {
+                return get_object_vars($entry);
+            }
+            return is_array($entry) ? $entry : [];
+        },
+        $transactionEntriesInput
+    );
+} elseif ($transactionEntriesInput !== null) {
+    sendResponse(false, 'Transaction entries must be provided as a list.', [], [], 400);
+}
 
 $amountPending = isset($data->amount_pending)
     ? (float) $data->amount_pending
@@ -276,6 +295,80 @@ if ($paymentStep === 2) {
             sendResponse(false, $chargeName . ' cannot exceed Total Sale Amount.', [], [], 400);
         }
     }
+
+    if (is_array($transactionEntries) && count($transactionEntries) > 0) {
+        $normalizedEntries = [];
+        $seenTransactionIds = [];
+        foreach ($transactionEntries as $index => $entry) {
+            $transactionEntryId = trim((string) ($entry['transaction_id'] ?? ''));
+            $entryMode = trim((string) ($entry['payment_mode'] ?? ''));
+            $entryType = strtolower(trim((string) ($entry['transaction_type'] ?? '')));
+            $rawEntryAmount = $entry['amount'] ?? '';
+            $hasAnyValue = $transactionEntryId !== ''
+                || $entryMode !== ''
+                || ($rawEntryAmount !== '' && $rawEntryAmount !== null);
+            if (!$hasAnyValue) {
+                continue;
+            }
+            if (!is_numeric($rawEntryAmount)) {
+                sendResponse(false, 'Each transaction entry must have a valid amount.', [], [], 400);
+            }
+            $entryAmountCents = customerSharedPaymentAmountToCents(
+                $rawEntryAmount,
+                'Transaction entry amount'
+            );
+            $entryDate = trim((string) ($entry['payment_date'] ?? ''));
+            $date = DateTimeImmutable::createFromFormat('!Y-m-d', $entryDate);
+            if (!$date || $date->format('Y-m-d') !== $entryDate || $entryDate > date('Y-m-d')) {
+                sendResponse(false, 'Each transaction entry must have a valid payment date not in the future.', [], [], 400);
+            }
+            if (!in_array($entryMode, $allowedPaymentModes, true)) {
+                sendResponse(false, 'Select a valid payment mode for each transaction entry.', [], [], 400);
+            }
+            if (!in_array($entryType, ['new', 'existing', 'legacy', 'none'], true)) {
+                sendResponse(false, 'Each transaction entry must have a valid transaction type.', [], [], 400);
+            }
+            if ($transactionEntryId !== '' && !preg_match('/^[0-9]{6}$/', $transactionEntryId)) {
+                sendResponse(false, 'Transaction ID must contain exactly 6 digits.', [], [], 400);
+            }
+            if ($entryMode !== 'Cash' && $transactionEntryId === '') {
+                sendResponse(false, 'Transaction ID is required for UPI, Card and Bank Transfer entries.', [], [], 400);
+            }
+            if ($entryType === 'none' && $transactionEntryId !== '') {
+                sendResponse(false, 'A transaction ID requires New, Existing or legacy transaction type.', [], [], 400);
+            }
+            if (in_array($entryType, ['new', 'existing', 'legacy'], true) && $transactionEntryId === '') {
+                sendResponse(false, 'Transaction ID is required for this transaction entry.', [], [], 400);
+            }
+            if ($transactionEntryId !== '') {
+                if (isset($seenTransactionIds[$transactionEntryId])) {
+                    sendResponse(false, 'Each transaction ID can appear only once in the vehicle payment entries.', [], [], 400);
+                }
+                $seenTransactionIds[$transactionEntryId] = true;
+            }
+            $requestKey = trim((string) ($entry['request_key'] ?? ''));
+            if ($requestKey !== '' && strlen($requestKey) > 64) {
+                sendResponse(false, 'Transaction entry request key is too long.', [], [], 400);
+            }
+            $normalizedEntries[] = [
+                'transaction_type' => $entryType,
+                'transaction_id' => $transactionEntryId,
+                'amount' => $entryAmountCents / 100,
+                'payment_mode' => $entryMode,
+                'payment_date' => $entryDate,
+                'request_key' => $requestKey,
+                'notes' => trim((string) ($entry['notes'] ?? ''))
+            ];
+        }
+        if (!$normalizedEntries && $amountPaid > 0) {
+            sendResponse(false, 'Add at least one transaction entry for the Amount Paid.', [], [], 400);
+        }
+        $amountPaid = sumCustomerPaymentEntryAmounts($normalizedEntries) / 100;
+        $transactionEntries = $normalizedEntries;
+    }
+    if ($amountPaid > $totalAmount) {
+        sendResponse(false, 'Amount Paid cannot exceed Total Amount.', [], [], 400);
+    }
 }
 
 
@@ -356,16 +449,6 @@ if ($paymentStep === 2) {
             'Total Amount must equal Total Sale Amount (₹' .
                 $formattedSaleAmount .
                 ').',
-            [],
-            [],
-            400
-        );
-    }
-
-    if ($amountPaid > $totalAmount) {
-        sendResponse(
-            false,
-            'Amount Paid cannot exceed Total Amount.',
             [],
             [],
             400
@@ -728,7 +811,126 @@ try {
         writeCreatedFields($conn, $collectionId, 'Customer Cash Collection', ['customer_id' => $customerId, 'payment_id' => $paymentId, 'recipient_type' => $selectedType, 'recipient_id' => $recipientId, 'amount_collected' => $amountCollected, 'amount_remitted' => $amountRemitted, 'pending_amount' => $pendingAmount, 'settlement_status' => $status], $currentUser);
     };
 
-    $recordInitialPayment = static function ($conn, int $paymentId, int $customerId, float $amount, ?string $mode, ?string $transactionId, string $status, array $currentUser): void {
+    $recordInitialPayment = static function (
+        $conn,
+        int $paymentId,
+        int $customerId,
+        float $amount,
+        ?string $mode,
+        ?string $transactionId,
+        string $status,
+        array $currentUser,
+        ?array $entries = null,
+        int $vehicleId = 0
+    ) use ($verificationSubmissionId, $totalAmount, $isCourierVerification): void {
+        if (is_array($entries) && count($entries) > 0) {
+            $cumulativeAmount = 0.0;
+            foreach ($entries as $index => $entry) {
+                $entryAmount = round((float) $entry['amount'], 2);
+                $entryMode = (string) $entry['payment_mode'];
+                $entryTransactionId = (string) $entry['transaction_id'];
+                $entryDate = (string) $entry['payment_date'];
+                $requestKey = (string) ($entry['request_key'] ?? '');
+                if ($requestKey === '') {
+                    $requestKey = 'initial-split-' . ($verificationSubmissionId > 0
+                        ? $verificationSubmissionId
+                        : $paymentId) . '-' . ($index + 1);
+                }
+                $cumulativeAmount = round($cumulativeAmount + $entryAmount, 2);
+                $entryStatus = $cumulativeAmount >= $totalAmount
+                    ? 'Paid'
+                    : 'Partially Paid';
+                $notes = (string) ($entry['notes'] ?? '');
+                if ($notes === '') {
+                    $notes = 'Initial customer payment';
+                }
+
+                $existingHistoryStmt = $conn->prepare(
+                    'SELECT id, payment_id, customer_id, amount, payment_mode, transaction_id, payment_date
+                     FROM customer_payment_transactions
+                     WHERE request_key = ? LIMIT 1 FOR UPDATE'
+                );
+                if (!$existingHistoryStmt) {
+                    throw new Exception('Failed to prepare split payment idempotency check.');
+                }
+                $existingHistoryStmt->bind_param('s', $requestKey);
+                if (!$existingHistoryStmt->execute()) {
+                    $existingHistoryStmt->close();
+                    throw new Exception('Failed to check split payment history.');
+                }
+                $existingHistory = $existingHistoryStmt->get_result()->fetch_assoc();
+                $existingHistoryStmt->close();
+                if ($existingHistory) {
+                    $isSameEntry = (int) $existingHistory['payment_id'] === $paymentId
+                        && (int) $existingHistory['customer_id'] === $customerId
+                        && abs((float) $existingHistory['amount'] - $entryAmount) < 0.005
+                        && (string) $existingHistory['payment_mode'] === $entryMode
+                        && (string) ($existingHistory['transaction_id'] ?? '') === $entryTransactionId
+                        && (string) $existingHistory['payment_date'] === $entryDate;
+                    if (!$isSameEntry) {
+                        throw new Exception('A split payment request key is already associated with different payment details.');
+                    }
+                    $historyId = (int) $existingHistory['id'];
+                } else {
+                    $insert = $conn->prepare(
+                        "INSERT INTO customer_payment_transactions
+                            (payment_id, customer_id, request_key, amount, payment_mode, transaction_id,
+                             payment_date, payment_status, notes, created_by_user_id)
+                         VALUES (?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, ''), ?)"
+                    );
+                    if (!$insert) {
+                        throw new Exception('Failed to prepare split payment history entry.');
+                    }
+                    $createdBy = (int) ($currentUser['user_id'] ?? 0);
+                    $insert->bind_param(
+                        'iisdsssssi',
+                        $paymentId,
+                        $customerId,
+                        $requestKey,
+                        $entryAmount,
+                        $entryMode,
+                        $entryTransactionId,
+                        $entryDate,
+                        $entryStatus,
+                        $notes,
+                        $createdBy
+                    );
+                    if (!$insert->execute()) {
+                        $insert->close();
+                        throw new Exception('Failed to record split customer payment history.');
+                    }
+                    $historyId = (int) $insert->insert_id;
+                    $insert->close();
+                }
+
+                if ($entryTransactionId !== '') {
+                    $entryType = (string) $entry['transaction_type'];
+                    if ($entryType === 'legacy'
+                        && loadSharedTransaction($conn, $entryTransactionId, true)) {
+                        $entryType = 'existing';
+                    }
+                    if (in_array($entryType, ['new', 'existing'], true)) {
+                        saveCustomerPaymentTransactionAllocation(
+                            $conn,
+                            $historyId,
+                            $paymentId,
+                            $customerId,
+                            $vehicleId,
+                            $entryType,
+                            $entryTransactionId,
+                            $entryAmount,
+                            $entryMode,
+                            (int) ($currentUser['auth_user_id'] ?? $currentUser['user_id'] ?? 0),
+                            $isCourierVerification
+                                ? ($entry['original_transaction_amount'] ?? null)
+                                : null
+                        );
+                    }
+                }
+            }
+            return;
+        }
+
         if ($amount <= 0) {
             return;
         }
@@ -843,6 +1045,35 @@ try {
         throw new Exception('Selected payment record does not belong to this customer and vehicle.');
     }
 
+    if ($transactionType !== ''
+        && !in_array($transactionType, ['new', 'existing', 'legacy'], true)) {
+        throw new InvalidArgumentException('Invalid transaction type.');
+    }
+    if (in_array($transactionType, ['new', 'existing'], true) && $paymentStep !== 1) {
+        throw new InvalidArgumentException('Transaction allocations can only be saved with Payment Part 1.');
+    }
+
+    $allocationTablesInstalled = transactionIdTableExists($conn, 'customer_payment_allocations');
+    if (in_array($transactionType, ['new', 'existing'], true) && !$allocationTablesInstalled) {
+        throw new RuntimeException(
+            'Shared transaction allocation is not installed. Apply backend/migrations/customer_shared_transaction_allocations.sql.'
+        );
+    }
+    $existingSharedAllocation = $existingPaymentId !== null && $allocationTablesInstalled
+        ? getActiveCustomerPaymentAllocation($conn, $existingPaymentId, true)
+        : null;
+
+    if ($transactionType === 'legacy') {
+        $existingTransactionId = trim((string) ($existingRow['transaction_id'] ?? ''));
+        if ($paymentStep !== 1
+            || $existingPaymentId === null
+            || $existingSharedAllocation
+            || $existingTransactionId === ''
+            || $existingTransactionId !== trim($transactionId)) {
+            throw new InvalidArgumentException('The saved legacy transaction can only be kept unchanged.');
+        }
+    }
+
 
     /*
      * ---------------------------------------------------------------
@@ -854,6 +1085,11 @@ try {
         $transactionId === ''
             ? null
             : $transactionId;
+    if (in_array($transactionType, ['new', 'existing'], true) && $transactionId !== '') {
+        $transactionIdValue = null;
+    } elseif ($existingSharedAllocation) {
+        $transactionIdValue = null;
+    }
 
     $paymentModeValue =
         $paymentMode === ''
@@ -956,8 +1192,33 @@ if ($existingPaymentId !== null) {
     }
     $updateStmt->close();
     reserveTransactionId($conn, (string) ($transactionIdValue ?? ''), 'customer_payments', (string) $existingPaymentId);
+    if ($paymentStep === 1 && in_array($transactionType, ['new', 'existing'], true)) {
+        saveCustomerSharedPaymentAllocation(
+            $conn,
+            $existingPaymentId,
+            $customerId,
+            $vehicleId,
+            $transactionType,
+            $transactionId,
+            $originalTransactionAmount,
+            $allocationAmount,
+            $paymentModeValue,
+            (int) ($currentUser['auth_user_id'] ?? $currentUser['user_id'] ?? 0)
+        );
+    }
     if ($paymentStep === 2) {
-        $recordInitialPayment($conn, $existingPaymentId, $customerId, $amountPaid, $paymentModeValue, $transactionIdValue, $paymentStatus, $currentUser);
+        $recordInitialPayment(
+            $conn,
+            $existingPaymentId,
+            $customerId,
+            $amountPaid,
+            $paymentModeValue,
+            $transactionIdValue,
+            $paymentStatus,
+            $currentUser,
+            $transactionEntries,
+            $vehicleId
+        );
         $syncCashCollection($conn, $customerId, $vehicleId, $existingPaymentId, $totalAmount, $cashToTechnician, $cashToDealer, $cashToEt, $currentUser);
         if (!$isCourierVerification) {
             $completeCustomerStock($conn, $customerId, $vehicleId);
@@ -1050,6 +1311,20 @@ if ($existingPaymentId !== null) {
 
     $insertStmt->close();
     reserveTransactionId($conn, (string) ($transactionIdValue ?? ''), 'customer_payments', (string) $paymentId);
+    if ($paymentStep === 1 && in_array($transactionType, ['new', 'existing'], true)) {
+        saveCustomerSharedPaymentAllocation(
+            $conn,
+            $paymentId,
+            $customerId,
+            $vehicleId,
+            $transactionType,
+            $transactionId,
+            $originalTransactionAmount,
+            $allocationAmount,
+            $paymentModeValue,
+            (int) ($currentUser['auth_user_id'] ?? $currentUser['user_id'] ?? 0)
+        );
+    }
 
     writeCreatedFields($conn, $paymentId, 'Customer Payment', [
         'customer_id' => $customerId,
@@ -1068,7 +1343,18 @@ if ($existingPaymentId !== null) {
     ], $currentUser);
 
     if ($paymentStep === 2) {
-        $recordInitialPayment($conn, $paymentId, $customerId, $amountPaid, $paymentModeValue, $transactionIdValue, $paymentStatus, $currentUser);
+        $recordInitialPayment(
+            $conn,
+            $paymentId,
+            $customerId,
+            $amountPaid,
+            $paymentModeValue,
+            $transactionIdValue,
+            $paymentStatus,
+            $currentUser,
+            $transactionEntries,
+            $vehicleId
+        );
         $syncCashCollection($conn, $customerId, $vehicleId, $paymentId, $totalAmount, $cashToTechnician, $cashToDealer, $cashToEt, $currentUser);
         if (!$isCourierVerification) {
             $completeCustomerStock($conn, $customerId, $vehicleId);

@@ -119,7 +119,33 @@ while ($row = $result->fetch_assoc()) {
         $values = array_values(array_unique($values));
     }
     unset($values);
-    $requestType = ($submission['source'] ?? '') === 'courier' ? 'courier' : 'customer_payment';
+    $source = (string) ($submission['source'] ?? '');
+    $requestType = $source === 'courier'
+        ? 'courier'
+        : ($source === 'customer_vehicle_replacement' ? 'vehicle_replacement' : 'customer_payment');
+    if ($source === 'customer_vehicle_replacement') {
+        $replacementDisplay = is_array($submission['replacement_display'] ?? null)
+            ? $submission['replacement_display']
+            : [];
+        $vehicleValues['vehicle_numbers'] = array_values(array_filter([
+            $replacementDisplay['Vehicle Number'] ?? null
+        ], static function ($value): bool {
+            return is_scalar($value) && trim((string) $value) !== '';
+        }));
+        $vehicleValues['imei_numbers'] = array_values(array_filter([
+            $replacementDisplay['Existing IMEI Number'] ?? null,
+            $replacementDisplay['New IMEI Number'] ?? null
+        ], static function ($value): bool {
+            return is_scalar($value) && trim((string) $value) !== '';
+        }));
+        $vehicleValues['sim_numbers'] = array_values(array_filter([
+            $replacementDisplay['Existing SIM Number 1'] ?? null,
+            $replacementDisplay['New SIM Number 1'] ?? null,
+            $replacementDisplay['Existing SIM Number 2 (retained)'] ?? null
+        ], static function ($value): bool {
+            return is_scalar($value) && trim((string) $value) !== '';
+        }));
+    }
     if ($requestTypeFilter !== '' && $requestType !== $requestTypeFilter) {
         continue;
     }
@@ -164,7 +190,9 @@ while ($row = $result->fetch_assoc()) {
     if ($total >= $offset && $total < $offset + $pageSize) {
         $submissions[] = [
             'id' => (int) $row['id'],
-            'submission_type' => $requestType === 'courier' ? 'Courier Request' : 'Customer Payment',
+            'submission_type' => $requestType === 'courier'
+                ? 'Courier Request'
+                : ($requestType === 'vehicle_replacement' ? 'Vehicle Replacement' : 'Customer Payment'),
             'status' => $row['status'],
             'customer_name' => $customerName,
             'primary_mobile_no' => (string) (($customerSources[0]['primary_mobile_no'] ?? $customerSources[1]['primary_mobile_no'] ?? '') ?: ''),

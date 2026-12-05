@@ -551,13 +551,16 @@ const CourierPage = () => {
                                                     </button>
                                                 )}
 
-                                                {/* Edit Icon (For Pending Approval and Rejected requests) */}
-                                                {canEdit && row.approval_status !== 'Approved'
-                                                    && !(row.requires_customer_verification && row.approval_status === 'Rejected') && (
+                                                {/* Edit Icon (For pending, rejected, and approved requests) */}
+                                                {(row.approval_status === 'Approved' ? canEdit || canApprove : canEdit) && !(
+                                                    row.requires_customer_verification && row.approval_status === 'Rejected'
+                                                ) && (
                                                     <button
                                                         type="button"
                                                         className="courier-action-btn edit"
-                                                        title="Edit Request"
+                                                        title={row.requires_customer_verification
+                                                            ? 'Edit linked customer verification details'
+                                                            : (row.approval_status === 'Approved' ? 'Edit and Resubmit for Approval' : 'Edit Request')}
                                                         onClick={() => setEditTarget(row)}
                                                     >
                                                         <Edit size={16} />

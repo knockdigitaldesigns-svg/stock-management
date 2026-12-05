@@ -84,6 +84,109 @@ function createCourierCustomerVerification(mysqli $conn, array $courierRows, int
         'courier_request_ids' => $requestIds,
     ];
 
+    if (isset($workflow['vehicles']) && is_array($workflow['vehicles'])) {
+        $vehicleDataList = $workflow['vehicles'];
+        $vehicleCount = filter_var(
+            $workflow['vehicle_count'] ?? count($vehicleDataList),
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1]]
+        );
+        if ($vehicleCount === false || count($vehicleDataList) !== $vehicleCount) {
+            throw new InvalidArgumentException('Total Vehicle Count must match the submitted vehicle details.');
+        }
+
+        $submissionVehicles = [];
+        foreach ($vehicleDataList as $vehicleIndex => $vehicleData) {
+            if (!is_array($vehicleData)) {
+                throw new InvalidArgumentException('Vehicle ' . ($vehicleIndex + 1) . ' details are invalid.');
+            }
+            $installation = is_array($vehicleData['installation'] ?? null)
+                ? $vehicleData['installation']
+                : [];
+            $paymentPart1 = is_array($vehicleData['payment_part1'] ?? null)
+                ? $vehicleData['payment_part1']
+                : null;
+            $paymentPart2 = is_array($vehicleData['payment_part2'] ?? null)
+                ? $vehicleData['payment_part2']
+                : null;
+            $vehicle = [
+                'vehicle_no' => (string)($vehicleData['vehicle_no'] ?? ''),
+                'vehicle_type_id' => (int)($vehicleData['vehicle_type_id'] ?? 0),
+                'device_model_id' => (int)($vehicleData['device_model_id'] ?? 0),
+                'imei_no' => (string)($vehicleData['imei_no'] ?? ''),
+                'sim_no_1' => (string)($vehicleData['sim_no_1'] ?? ''),
+                'sim_no_2' => (string)($vehicleData['sim_no_2'] ?? ''),
+                'validity_id' => (int)($vehicleData['validity_id'] ?? 0),
+                'vehicle_record_id' => max(0, (int)($vehicleData['vehicle_record_id'] ?? 0)) ?: null,
+                'append_vehicle' => !empty($vehicleData['append_vehicle']),
+                'changed' => is_array($vehicleData['changed'] ?? null)
+                    ? $vehicleData['changed']
+                    : [
+                        'vehicle' => true,
+                        'installation' => true,
+                        'paymentPart1' => $paymentPart1 !== null,
+                        'paymentPart2' => $paymentPart2 !== null
+                    ],
+                'installation' => $installation,
+                'payment_part1' => $paymentPart1,
+                'payment_part2' => $paymentPart2
+            ];
+            if ($customerId > 0) {
+                $vehicleNo = trim($vehicle['vehicle_no']);
+                $imei = trim($vehicle['imei_no']);
+                if ($vehicleNo !== '' || $imei !== '') {
+                    $vehicleStmt = $conn->prepare(
+                        "SELECT id FROM customer_vehicle_details
+                         WHERE customer_id = ?
+                           AND ((? <> '' AND vehicle_no = ?) OR (? <> '' AND imei_no = ?))
+                         ORDER BY id LIMIT 2 FOR UPDATE"
+                    );
+                    if (!$vehicleStmt) {
+                        throw new RuntimeException('Unable to prepare existing vehicle lookup.');
+                    }
+                    $vehicleStmt->bind_param('issss', $customerId, $vehicleNo, $vehicleNo, $imei, $imei);
+                    if (!$vehicleStmt->execute()) {
+                        $vehicleStmt->close();
+                        throw new RuntimeException('Unable to identify the existing customer vehicle.');
+                    }
+                    $matchedVehicles = $vehicleStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+                    $vehicleStmt->close();
+                    if (count($matchedVehicles) > 1) {
+                        throw new RuntimeException('The submitted vehicle information matches multiple existing records.');
+                    }
+                    if ($matchedVehicles) {
+                        $vehicle['vehicle_record_id'] = (int)$matchedVehicles[0]['id'];
+                        $vehicle['append_vehicle'] = false;
+                    } else {
+                        $vehicle['append_vehicle'] = true;
+                    }
+                }
+            } else {
+                $vehicle['append_vehicle'] = true;
+            }
+            $submissionVehicles[] = $vehicle;
+        }
+        $submission['vehicle_count'] = (int)$vehicleCount;
+        $submission['vehicles'] = $submissionVehicles;
+        $submission['step2'] = [
+            'vehicle_no' => $submissionVehicles[0]['vehicle_no'],
+            'vehicle_type_id' => $submissionVehicles[0]['vehicle_type_id'],
+            'device_model_id' => $submissionVehicles[0]['device_model_id'],
+            'imei_no' => $submissionVehicles[0]['imei_no'],
+            'sim_no_1' => $submissionVehicles[0]['sim_no_1'],
+            'sim_no_2' => $submissionVehicles[0]['sim_no_2'],
+            'validity_id' => $submissionVehicles[0]['validity_id']
+        ];
+        if ($submissionVehicles[0]['installation']) {
+            $submission['step3'] = $submissionVehicles[0]['installation'];
+        }
+        if ($submissionVehicles[0]['payment_part1']) {
+            $submission['payment_part1'] = $submissionVehicles[0]['payment_part1'];
+        }
+        if ($submissionVehicles[0]['payment_part2']) {
+            $submission['payment_part2'] = $submissionVehicles[0]['payment_part2'];
+        }
+    } else {
     $step2 = is_array($workflow['step2'] ?? null) ? $workflow['step2'] : [];
     $hasVehicleData = hasCourierWorkflowStepData($step2);
     $step3 = is_array($workflow['step3'] ?? null) ? $workflow['step3'] : [];
@@ -166,6 +269,7 @@ function createCourierCustomerVerification(mysqli $conn, array $courierRows, int
     if ($hasPaymentData) {
         $submission['payment_part1'] = $step4;
         $submission['payment_part2'] = $paymentPart2;
+    }
     }
     $json = json_encode($submission, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     if ($json === false || strlen($json) > 2000000) {

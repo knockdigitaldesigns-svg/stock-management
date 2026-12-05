@@ -205,11 +205,19 @@ if ($asset_type === 'device' || $asset_type === 'both') {
             $mId = (int)($devObj->device_model_id ?? 0);
             $dId = (int)($devObj->device_id ?? 0);
             if ($mId > 0 && $dId > 0) {
-                $deviceItems[] = ['device_model_id' => $mId, 'device_id' => $dId];
+                $deviceItems[] = [
+                    'device_model_id' => $mId,
+                    'device_id' => $dId,
+                    'vehicle_index' => (int)($devObj->vehicle_index ?? -1)
+                ];
             }
         }
     } elseif (!empty($data->device_id) && !empty($data->device_model_id)) {
-        $deviceItems[] = ['device_model_id' => (int)$data->device_model_id, 'device_id' => (int)$data->device_id];
+        $deviceItems[] = [
+            'device_model_id' => (int)$data->device_model_id,
+            'device_id' => (int)$data->device_id,
+            'vehicle_index' => 0
+        ];
     }
 
     if (empty($deviceItems)) {
@@ -226,16 +234,41 @@ if ($asset_type === 'sim' || $asset_type === 'both') {
             $sType = trim((string)($simObj->sim_type ?? ''));
             $sId = (int)($simObj->sim_id ?? 0);
             if (!empty($sType) && $sId > 0) {
-                $simItems[] = ['sim_type' => $sType, 'sim_id' => $sId];
+                $simItems[] = [
+                    'sim_type' => $sType,
+                    'sim_id' => $sId,
+                    'vehicle_index' => (int)($simObj->vehicle_index ?? -1)
+                ];
             }
         }
     } elseif (!empty($data->sim_id) && !empty($data->sim_type)) {
-        $simItems[] = ['sim_type' => trim((string)$data->sim_type), 'sim_id' => (int)$data->sim_id];
+        $simItems[] = [
+            'sim_type' => trim((string)$data->sim_type),
+            'sim_id' => (int)$data->sim_id,
+            'vehicle_index' => 0
+        ];
     }
 
     if (empty($simItems)) {
         $conn->close();
         sendResponse(false, "SIM Type and SIM No are required for all SIM rows.", [], [], 400);
+    }
+}
+
+if ($courier_to_person === 'Customer') {
+    $workflowArray = json_decode(json_encode($newCustomerData), true) ?: [];
+    $vehicles = $workflowArray['vehicles'] ?? [];
+    $vehicleCount = (int)($workflowArray['vehicle_count'] ?? count($vehicles));
+    if ($vehicleCount <= 0 || !is_array($vehicles) || count($vehicles) !== $vehicleCount) {
+        $conn->close();
+        sendResponse(false, 'Total Vehicle Count must match the submitted vehicle details.', [], [], 400);
+    }
+    foreach (array_merge($deviceItems, $simItems) as $asset) {
+        if ((int)($asset['vehicle_index'] ?? -1) < 0 ||
+            (int)($asset['vehicle_index'] ?? -1) >= $vehicleCount) {
+            $conn->close();
+            sendResponse(false, 'Every courier asset must be assigned to a valid vehicle.', [], [], 400);
+        }
     }
 }
 
@@ -480,6 +513,33 @@ try {
                 throw new Exception("Selected SIM is no longer available to reserve.");
             }
             $updSim->close();
+        }
+
+        if ($courier_to_person === 'Customer') {
+            foreach ([
+                ['device', $curDev],
+                ['sim', $curSim]
+            ] as [$assignedType, $assignedAsset]) {
+                if (!$assignedAsset) {
+                    continue;
+                }
+                $vehicleIndex = (int)($assignedAsset['vehicle_index'] ?? 0);
+                $assignmentStmt = $conn->prepare(
+                    'INSERT INTO courier_request_asset_assignments
+                        (request_id, asset_type, vehicle_index)
+                     VALUES (?, ?, ?)
+                     ON DUPLICATE KEY UPDATE vehicle_index = VALUES(vehicle_index)'
+                );
+                if (!$assignmentStmt) {
+                    throw new Exception('Failed to prepare courier asset vehicle assignment: ' . $conn->error);
+                }
+                $assignmentStmt->bind_param('isi', $rowId, $assignedType, $vehicleIndex);
+                if (!$assignmentStmt->execute()) {
+                    $assignmentStmt->close();
+                    throw new Exception('Failed to save courier asset vehicle assignment.');
+                }
+                $assignmentStmt->close();
+            }
         }
     }
 

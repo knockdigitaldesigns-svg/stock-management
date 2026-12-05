@@ -18,9 +18,9 @@ import { fetchAllPaginatedRecords } from '../../utils/fetchAllPaginatedRecords';
 import { useAuth } from '../../context/AuthContext';
 import { PAYMENT_MODES } from '../../constants/paymentModes';
 import {
-    commitCustomerSubmission,
     saveCustomerDraft
 } from '../../utils/customerSubmission';
+import { lookupSharedPaymentTransaction } from '../../utils/customerPaymentTransactionLookup';
 import {
     getCustomerFieldErrors,
     sanitizeCustomerField,
@@ -107,6 +107,19 @@ const renderValue = (value) => {
     return value;
 };
 
+const getVehicleTransactionIds = (vehicle, transactions = []) => {
+    const transactionIds = [
+        ...transactions.map((transaction) => transaction.transaction_id),
+        vehicle.vehicle_transaction_id,
+        vehicle.payment_part1?.transaction_id
+    ];
+    const uniqueTransactionIds = [...new Set(transactionIds
+        .map((transactionId) => String(transactionId || '').trim())
+        .filter(Boolean))];
+
+    return uniqueTransactionIds.length ? uniqueTransactionIds.join(', ') : '—';
+};
+
 const renderValidity = (months) => {
     if (months === null || months === undefined || months === '') {
         return '—';
@@ -147,14 +160,95 @@ const hasCompletedPaymentPart2 = (vehicle) => {
         && Math.abs(totalAmount - totalSaleAmount) <= 0.005;
 };
 
+const getInstallationPersonMismatchMessage = (vehicle) => {
+    const deviceOwner = vehicle.device_owner_type && vehicle.device_owner_id
+        ? {
+            type: String(vehicle.device_owner_type).toLowerCase(),
+            id: Number(vehicle.device_owner_id),
+            status: String(vehicle.device_owner_installation_status || '').toLowerCase()
+        }
+        : null;
+    const simOwner = vehicle.sim_owner_type && vehicle.sim_owner_id
+        ? {
+            type: String(vehicle.sim_owner_type).toLowerCase(),
+            id: Number(vehicle.sim_owner_id),
+            status: String(vehicle.sim_owner_installation_status || '').toLowerCase()
+        }
+        : null;
+    if (
+        deviceOwner &&
+        simOwner &&
+        (deviceOwner.type !== simOwner.type || deviceOwner.id !== simOwner.id)
+    ) {
+        return '';
+    }
+
+    const owner = deviceOwner || simOwner;
+    const installationType = String(vehicle.vehicle_installation_type || '').trim();
+    const installationPersonId = Number(vehicle.vehicle_installation_person_id || 0);
+    if (!owner || !installationType || installationType === 'Direct' || installationPersonId <= 0) {
+        return '';
+    }
+
+    const expectedType = owner.type === 'technician' ? 'Technician' : 'Dealer';
+    const expectedPersonType = owner.type === 'technician'
+        ? 'Technician'
+        : owner.status === 'offsite' ? 'Offsite Dealer' : 'Onsite Dealer';
+    if (
+        installationPersonId !== owner.id ||
+        ![expectedType, expectedPersonType].includes(installationType)
+    ) {
+        return 'Installation person must match the current Device or SIM owner.';
+    }
+    return '';
+};
+
 const createPaymentRequestKey = () =>
     globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+const createInitialPaymentEntry = (vehicle, ledger = {}) => {
+    const allocation = ledger.transactionAllocation || null;
+    const paymentPart1 = vehicle.payment_part1 || {};
+    const transactionId = String(
+        allocation?.transaction_id ||
+        paymentPart1.transaction_id ||
+        vehicle.vehicle_transaction_id ||
+        ''
+    );
+    return {
+        request_key: createPaymentRequestKey(),
+        transaction_type: allocation
+            ? 'existing'
+            : transactionId
+                ? (paymentPart1.transaction_type || 'legacy')
+                : 'none',
+        transaction_id: transactionId,
+        amount: String(
+            allocation?.allocated_amount ??
+            paymentPart1.allocation_amount ??
+            vehicle.vehicle_amount_paid ??
+            ''
+        ),
+        payment_mode: allocation?.payment_mode || paymentPart1.payment_mode || vehicle.vehicle_payment_mode || 'Cash',
+        payment_date: getTodayDate()
+    };
+};
 
 const EditField = ({ label, value, onChange, type = 'text', digitsOnly = false, min, max, step, maxLength, inputMode, id, error, onBlur, disabled = false }) => (
     <div style={fieldStyle}>
         <strong>{label}</strong>
         {type === 'date' ? (
-            <DateInput id={id} value={value} onChange={onChange} max={max} disabled={disabled} style={inputStyle} />
+            <input
+                id={id}
+                type="date"
+                value={value ?? ''}
+                onChange={(event) => onChange(event.target.value)}
+                onBlur={onBlur}
+                min={min}
+                max={max}
+                disabled={disabled}
+                style={inputStyle}
+            />
         ) : (
             <input
                 id={id}
@@ -176,7 +270,7 @@ const EditField = ({ label, value, onChange, type = 'text', digitsOnly = false, 
     </div>
 );
 
-const EditSelect = ({ label, value, onChange, options, getValue, getLabel, placeholder = 'Select', id, error, onBlur }) => (
+const EditSelect = ({ label, value, onChange, options, getValue, getLabel, placeholder = 'Select', id, error, onBlur, disabled = false }) => (
     <div style={fieldStyle}>
         <strong>{label}</strong>
         <select
@@ -184,6 +278,7 @@ const EditSelect = ({ label, value, onChange, options, getValue, getLabel, place
             value={value ?? ''}
             onChange={(event) => onChange(event.target.value)}
             onBlur={onBlur}
+            disabled={disabled}
             style={inputStyle}
         >
             <option value="">{placeholder}</option>
@@ -211,6 +306,7 @@ const CustomerViewPage = () => {
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const saveRequestRef = useRef(false);
+    const assetValidationCustomerIdRef = useRef(customerId);
     const [error, setError] = useState('');
     const [success, setSuccess] = useState('');
     const [validationAttempted, setValidationAttempted] = useState(false);
@@ -218,16 +314,20 @@ const CustomerViewPage = () => {
     const [assetValidationErrors, setAssetValidationErrors] = useState({});
     const [customerChanged, setCustomerChanged] = useState(false);
     const [changedVehicles, setChangedVehicles] = useState({});
+    const [replacementForms, setReplacementForms] = useState({});
     const [resumedVehicleIds, setResumedVehicleIds] = useState([]);
     const [resumedSubmissionData, setResumedSubmissionData] = useState(null);
     const [verificationDraftId, setVerificationDraftId] = useState(0);
     const [verificationRejectionReason, setVerificationRejectionReason] = useState('');
+    const [verificationRejectionReasonsByVehicle, setVerificationRejectionReasonsByVehicle] = useState({});
     const [activeEditStep, setActiveEditStep] = useState(() => {
         const requestedStep = Number(new URLSearchParams(location.search).get('step'));
         return requestedStep >= 1 && requestedStep <= 5 ? requestedStep : 1;
     });
     const [savedPaymentModes, setSavedPaymentModes] = useState({});
     const [paymentLedgerByVehicle, setPaymentLedgerByVehicle] = useState({});
+    const [paymentEntriesByVehicle, setPaymentEntriesByVehicle] = useState({});
+    const [paymentEntryLookupsByVehicle, setPaymentEntryLookupsByVehicle] = useState({});
     const [pendingInstallmentsByVehicle, setPendingInstallmentsByVehicle] = useState({});
     const [installmentForms, setInstallmentForms] = useState({});
     const [installmentSavingVehicleId, setInstallmentSavingVehicleId] = useState(null);
@@ -263,12 +363,35 @@ const CustomerViewPage = () => {
     const selectedEditVehicle = vehicles.find(
         (vehicle) => String(vehicle.id) === String(selectedEditVehicleId)
     );
+    const getReplacementTotalAmount = (form = {}) => {
+        const total = form.replacement_type === 'Both Change (Device + SIM)'
+            ? Number(form.replacement_device_charge || 0) + Number(form.replacement_sim_charge || 0)
+            : Number(form.replacement_total_amount || 0);
+        return Math.round(total * 100) / 100;
+    };
+    const updateReplacementField = (vehicleId, field, value) => {
+        setReplacementForms((previous) => ({
+            ...previous,
+            [vehicleId]: {
+                ...previous[vehicleId],
+                request_key: createPaymentRequestKey(),
+                [field]: value
+            }
+        }));
+    };
 
     const loadCustomerDetails = useCallback(async () => {
         if (!customerId) {
             setLoading(false);
             triggerError('Customer ID is missing.');
             return false;
+        }
+
+        if (assetValidationCustomerIdRef.current !== customerId) {
+            assetValidationCustomerIdRef.current = customerId;
+            setAssetValidationErrors({});
+            setVerificationRejectionReason('');
+            setVerificationRejectionReasonsByVehicle({});
         }
 
         try {
@@ -303,16 +426,48 @@ const CustomerViewPage = () => {
                 }
             }
             const resumedData = resumedSubmission?.submission_data;
+            const resumedReplacement = resumedData?.source === 'customer_vehicle_replacement'
+                ? resumedData.replacement
+                : null;
             const resumedDataWithLinks = resumedData ? {
                 ...resumedData,
                 linked_customer_id: resumedSubmission?.linked_customer_id || resumedData.linked_customer_id || null,
                 linked_vehicle_id: resumedSubmission?.linked_vehicle_id || resumedData.linked_vehicle_id || null,
                 linked_payment_id: resumedSubmission?.linked_payment_id || resumedData.linked_payment_id || null
             } : null;
-            const resumedVehicles = Array.isArray(resumedData?.vehicles)
-                ? resumedData.vehicles.map((vehicle) => ({ ...vehicle }))
-                : [];
             const linkedVehicleId = Number(resumedDataWithLinks?.linked_vehicle_id || 0);
+            const resumedVehicleData = Array.isArray(resumedData?.vehicles)
+                ? resumedData.vehicles
+                : [resumedData?.vehicle || resumedData?.step2].filter(Boolean);
+            const topLevelInstallation = resumedData?.installation || resumedData?.step3 || null;
+            const resumedVehicles = resumedVehicleData.map((vehicle) => {
+                const vehicleId = Number(vehicle.vehicle_record_id || vehicle.id || 0);
+                const installation = vehicle.installation || (
+                    resumedVehicleData.length === 1 || (linkedVehicleId > 0 && vehicleId === linkedVehicleId)
+                        ? topLevelInstallation
+                        : null
+                );
+                return {
+                    ...vehicle,
+                    ...(installation ? { installation } : {})
+                };
+            });
+            const resumedSubmissionId = Number(resumedSubmission?.id || 0);
+            const verificationRequestVehicleIds = new Set(resumedSubmissionId > 0
+                ? vehicles
+                    .filter((vehicle) => Number(vehicle.verification_submission_id || 0) === resumedSubmissionId)
+                    .map((vehicle) => Number(vehicle.id))
+                : []);
+            const appendedResumedVehicles = resumedVehicles.filter(
+                (vehicle) => Boolean(vehicle.append_vehicle ?? vehicle.appendVehicle)
+            );
+            const isVehicleAdditionCorrection = resumedData?.source === 'customer_vehicle_addition'
+                || Boolean(resumedData?.append_vehicle)
+                || appendedResumedVehicles.length > 0
+                || verificationRequestVehicleIds.size > 0;
+            const correctionVehicles = isVehicleAdditionCorrection && appendedResumedVehicles.length > 0
+                ? appendedResumedVehicles
+                : resumedVehicles;
             let preferredResumeVehicleId = linkedVehicleId;
             const rawTopLevelPaymentPart2 = resumedData?.payment_part2
                 || resumedData?.paymentPart2
@@ -348,17 +503,17 @@ const CustomerViewPage = () => {
                     0
                 );
                 let paymentTarget = linkedVehicleId > 0
-                    ? resumedVehicles.find((vehicle) =>
+                    ? correctionVehicles.find((vehicle) =>
                         Number(vehicle.vehicle_record_id || vehicle.id || 0) === linkedVehicleId
                     )
                     : null;
                 if (!paymentTarget && linkedPaymentId > 0) {
-                    paymentTarget = resumedVehicles.find((vehicle) =>
+                    paymentTarget = correctionVehicles.find((vehicle) =>
                         Number(vehicle.vehicle_payment_id || vehicle.payment_id || 0) === linkedPaymentId
                     );
                 }
-                if (!paymentTarget && resumedVehicles.length === 1) {
-                    [paymentTarget] = resumedVehicles;
+                if (!paymentTarget && correctionVehicles.length === 1) {
+                    [paymentTarget] = correctionVehicles;
                 }
                 if (paymentTarget) {
                     preferredResumeVehicleId = Number(
@@ -378,8 +533,14 @@ const CustomerViewPage = () => {
                 const savedVehicle = resumedVehicles.find(
                     (item) => Number(item.vehicle_record_id || item.id) === Number(vehicle.id)
                 );
-                return mergeVehicleDraft(vehicle, savedVehicle);
+                return {
+                    ...mergeVehicleDraft(vehicle, savedVehicle),
+                    id: vehicle.id
+                };
             });
+            const verificationRequestVehicles = hydratedVehicles.filter(
+                (vehicle) => verificationRequestVehicleIds.has(Number(vehicle.vehicle_record_id || vehicle.id))
+            );
             const existingVehicleIds = new Set(vehicles.map((vehicle) => Number(vehicle.id)));
             const resumedOnlyVehicles = resumedVehicles
                 .map((vehicle, index) => ({ vehicle, index }))
@@ -399,7 +560,91 @@ const CustomerViewPage = () => {
                         vehicle_record_id: vehicleId > 0 ? vehicleId : null
                     };
                 });
-            const allHydratedVehicles = [...hydratedVehicles, ...resumedOnlyVehicles];
+            let allHydratedVehicles = isVehicleAdditionCorrection
+                ? verificationRequestVehicles.length > 0
+                    ? verificationRequestVehicles
+                    : correctionVehicles
+                        .map((vehicle, index) => {
+                            const vehicleId = Number(vehicle.vehicle_record_id || vehicle.id || 0);
+                            const targetId = vehicleId > 0 ? vehicleId : -(index + 1);
+                            return hydratedVehicles.find((item) => Number(item.id) === targetId)
+                                || resumedOnlyVehicles.find((item) => Number(item.id) === targetId);
+                        })
+                        .filter(Boolean)
+                : [...hydratedVehicles, ...resumedOnlyVehicles];
+            const rejectionReason = String(resumedSubmission?.rejection_reason || '');
+            const isInstallationRejection = /\b(installation|technician|dealer|installer|closure)\b/i.test(rejectionReason);
+            if (isInstallationRejection) {
+                allHydratedVehicles = await Promise.all(allHydratedVehicles.map(async (vehicle) => {
+                    const vehicleId = Number(vehicle.vehicle_record_id || (vehicle.id > 0 ? vehicle.id : 0));
+                    const params = {
+                        customer_id: Number(customerId),
+                        vehicle_id: vehicleId
+                    };
+                    const ownerFields = {};
+                    const lookups = [];
+                    if (vehicle.imei_no) {
+                        lookups.push(
+                            api.get('/devices/get_by_imei.php', {
+                                params: { ...params, imei: vehicle.imei_no }
+                            }).then((response) => {
+                                const device = response.data?.data || response.data?.device;
+                                if (response.data?.success && device) {
+                                    ownerFields.device_owner_type = device.owner_type;
+                                    ownerFields.device_owner_id = device.owner_id;
+                                    ownerFields.device_owner_installation_status = device.owner_installation_status;
+                                }
+                            }).catch((lookupError) => {
+                                console.error(`Unable to resolve device owner for vehicle ${vehicleId}:`, lookupError);
+                            })
+                        );
+                    }
+                    if (vehicle.sim_no_1) {
+                        lookups.push(
+                            api.get('/sims/list.php', {
+                                params: { ...params, search: vehicle.sim_no_1 }
+                            }).then((response) => {
+                                const sims = response.data?.data?.sims || [];
+                                const sim = sims.find((item) => String(item.sim_no) === String(vehicle.sim_no_1));
+                                if (sim) {
+                                    ownerFields.sim_owner_type = sim.owner_type;
+                                    ownerFields.sim_owner_id = sim.owner_id;
+                                    ownerFields.sim_owner_installation_status = sim.owner_installation_status;
+                                }
+                            }).catch((lookupError) => {
+                                console.error(`Unable to resolve SIM owner for vehicle ${vehicleId}:`, lookupError);
+                            })
+                        );
+                    }
+                    await Promise.all(lookups);
+                    return {
+                        ...vehicle,
+                        ...Object.fromEntries(Object.entries(ownerFields).filter(([, value]) => value !== null && value !== undefined))
+                    };
+                }));
+            }
+            const installationMismatchVehicles = allHydratedVehicles.filter(
+                (vehicle) => getInstallationPersonMismatchMessage(vehicle)
+            );
+            const linkedRejectionVehicle = allHydratedVehicles.find(
+                (vehicle) => Number(vehicle.id) === linkedVehicleId
+            );
+            const rejectionVehicles = isInstallationRejection && installationMismatchVehicles.length > 0
+                ? installationMismatchVehicles
+                : linkedRejectionVehicle ? [linkedRejectionVehicle] : [];
+            if (isInstallationRejection && installationMismatchVehicles.length > 0) {
+                const linkedMismatchVehicle = installationMismatchVehicles.find(
+                    (vehicle) => Number(vehicle.id) === linkedVehicleId
+                );
+                preferredResumeVehicleId = Number(
+                    (linkedMismatchVehicle || installationMismatchVehicles[0]).id
+                );
+            }
+            const rejectionReasonsByVehicle = Object.fromEntries(rejectionVehicles.map((vehicle) => [
+                String(vehicle.id),
+                rejectionReason
+            ]));
+            setVerificationRejectionReasonsByVehicle(rejectionReasonsByVehicle);
             persistedVehiclesRef.current = Object.fromEntries(
                 vehicles.map((vehicle) => [vehicle.id, vehicle])
             );
@@ -426,6 +671,7 @@ const CustomerViewPage = () => {
                             {
                                 paymentId: Number(historyData.payment_part2?.payment_id || vehicle.vehicle_payment_id),
                                 transactions: historyData.payment_transactions || [],
+                                transactionAllocation: historyData.payment_part1?.transaction_allocation || null,
                                 pendingInstallments: historyData.payment_installment_requests || [],
                                 error: ''
                             }
@@ -436,6 +682,7 @@ const CustomerViewPage = () => {
                             {
                                 paymentId: Number(vehicle.vehicle_payment_id),
                                 transactions: [],
+                                transactionAllocation: null,
                                 pendingInstallments: [],
                                 error: historyError.response?.data?.message || historyError.message || 'Failed to load payment history.'
                             }
@@ -443,6 +690,16 @@ const CustomerViewPage = () => {
                     }
                 }));
             setPaymentLedgerByVehicle(Object.fromEntries(paymentHistoryResults));
+            const paymentLedgers = Object.fromEntries(paymentHistoryResults);
+            setPaymentEntriesByVehicle(Object.fromEntries(allHydratedVehicles.map((vehicle) => {
+                const ledger = paymentLedgers[vehicle.id] || { transactions: [] };
+                return [
+                    vehicle.id,
+                    ledger.transactions.length > 0
+                        ? []
+                        : [createInitialPaymentEntry(vehicle, ledger)]
+                ];
+            })));
             setPendingInstallmentsByVehicle(Object.fromEntries(paymentHistoryResults.map(([vehicleId, ledger]) => [
                 vehicleId,
                 ledger.pendingInstallments || []
@@ -490,23 +747,58 @@ const CustomerViewPage = () => {
                     Boolean(String(vehicle.vehicle_payment_mode || '').trim())
                 ])
             ));
-            const resumedChanges = Object.fromEntries(resumedVehicles.map((vehicle, index) => {
+            const resumedChanges = Object.fromEntries(allHydratedVehicles.map((vehicle, index) => {
                 const vehicleId = Number(vehicle.vehicle_record_id || vehicle.id || 0);
+                const savedVehicle = correctionVehicles.find((item) =>
+                    Number(item.vehicle_record_id || item.id || 0) === vehicleId
+                );
                 return [
                     vehicleId || -(index + 1),
                     {
-                        ...(vehicle.changed || {}),
+                        ...(savedVehicle?.changed || vehicle.changed || {}),
                         ...(vehicleId > 0 ? {} : { vehicle: true })
                     }
                 ];
             }));
             setCustomerChanged(Boolean(resumedData?.customer_changed));
             setChangedVehicles(resumedChanges);
-            setResumedVehicleIds(resumedVehicles.map((vehicle, index) =>
+            setResumedVehicleIds(allHydratedVehicles.map((vehicle, index) =>
                 Number(vehicle.vehicle_record_id || vehicle.id || 0) || -(index + 1)
             ));
+            if (resumedReplacement) {
+                const replacementVehicle = allHydratedVehicles.find(
+                    (vehicle) => Number(vehicle.id) === Number(resumedReplacement.vehicle_id || linkedVehicleId)
+                );
+                if (replacementVehicle) {
+                    const isBothChange = resumedReplacement.replacement_type === 'Both Change (Device + SIM)';
+                    setReplacementForms({
+                        [replacementVehicle.id]: {
+                            replacement_type: resumedReplacement.replacement_type || '',
+                            request_key: createPaymentRequestKey(),
+                            new_imei_no: resumedReplacement.new_imei_no || '',
+                            new_sim_no_1: resumedReplacement.new_sim_no_1 || '',
+                            installation_person_type: resumedReplacement.installation_person_type || '',
+                            installation_person_id: String(resumedReplacement.installation_person_id || ''),
+                            lead_closure_by_user_id: String(resumedReplacement.lead_closure_by_user_id || ''),
+                            installation_date: resumedReplacement.installation_date || '',
+                            replacement_total_amount: resumedReplacement.replacement_total_amount ?? '',
+                            replacement_device_charge: String(
+                                resumedReplacement.replacement_device_charge
+                                ?? (isBothChange ? resumedReplacement.replacement_total_amount ?? '0' : '')
+                            ),
+                            replacement_sim_charge: String(resumedReplacement.replacement_sim_charge ?? '0'),
+                            replacement_amount_paid: resumedReplacement.replacement_amount_paid ?? '',
+                            payment_mode: resumedReplacement.payment_mode || '',
+                            transaction_id: resumedReplacement.transaction_id || '',
+                            payment_date: resumedReplacement.payment_date || '',
+                            notes: resumedReplacement.notes || ''
+                        }
+                    });
+                    setActiveEditStep(2);
+                }
+            }
             setResumedSubmissionData(resumedDataWithLinks);
-            setVerificationDraftId(Number(resumedSubmission?.id || 0));
+            setVerificationDraftId(resumedReplacement ? 0 : Number(resumedSubmission?.id || 0));
             setVerificationRejectionReason(String(resumedSubmission?.rejection_reason || ''));
             return true;
         } catch (err) {
@@ -612,7 +904,13 @@ const CustomerViewPage = () => {
         if (field === 'sim_no_1' || field === 'sim_no_2') updatedValue = value.replace(/\D/g, '').slice(0, 13);
         setError('');
         if (['imei_no', 'sim_no_1', 'sim_no_2'].includes(field)) {
-            setAssetValidationErrors((previous) => ({ ...previous, [field]: '' }));
+            setAssetValidationErrors((previous) => ({
+                ...previous,
+                [vehicleId]: {
+                    ...previous[vehicleId],
+                    [field]: ''
+                }
+            }));
         }
         const category = Object.entries(changedVehicleFieldCategories)
             .find(([, fields]) => fields.has(field))?.[0];
@@ -640,13 +938,18 @@ const CustomerViewPage = () => {
         setTouchedFields((previous) => ({ ...previous, [field]: true }));
     };
 
-    const fieldPresentation = (field, validationErrors) => ({
-        id: `edit-field-${field}`,
-        error: validationAttempted || touchedFields[field]
-            ? assetValidationErrors[field] || validationErrors[field] || ''
-            : '',
-        onBlur: () => markFieldTouched(field)
-    });
+    const fieldPresentation = (field, validationErrors, vehicleId = null) => {
+        const isCurrentVehicle = vehicleId === null ||
+            String(vehicleId) === String(selectedEditVehicleId);
+        return {
+            id: `edit-field-${field}`,
+            error: assetValidationErrors[vehicleId]?.[field]
+                || (isCurrentVehicle && (validationAttempted || touchedFields[field])
+                    ? validationErrors[field] || ''
+                    : ''),
+            onBlur: () => markFieldTouched(field)
+        };
+    };
 
     const getActiveStepErrors = (paymentHeaderVehicle = null) => {
         const customer = customerData.customer || {};
@@ -688,6 +991,7 @@ const CustomerViewPage = () => {
                 : null;
             const ownerMismatch = deviceOwner && simOwner
                 && (deviceOwner.type !== simOwner.type || deviceOwner.id !== simOwner.id);
+            const installationPersonMismatch = getInstallationPersonMismatchMessage(vehicle);
             const date = String(vehicle.vehicle_installation_date || '');
             let dateError = date ? '' : 'Installation Date is required.';
             if (date) {
@@ -709,7 +1013,7 @@ const CustomerViewPage = () => {
                     : type ? '' : 'Installation Type is required.',
                 vehicle_installation_person_id: type && requiresInstallationPerson && !vehicle.vehicle_installation_person_id
                     ? `${type === 'Technician' ? 'Technician' : type} is required.`
-                    : '',
+                    : installationPersonMismatch,
                 vehicle_installation_date: dateError,
                 vehicle_lead_closure_by_user_id: vehicle.vehicle_lead_closure_by_user_id ? '' : 'Lead Closure By user is required.'
             };
@@ -801,8 +1105,7 @@ const CustomerViewPage = () => {
         element?.focus();
     };
 
-    const validateVehicleAvailability = async () => {
-        const vehicle = selectedEditVehicle;
+    const validateVehicleAvailability = async (vehicle = selectedEditVehicle) => {
         if (!vehicle) return {};
         const errors = {};
         const vehicleId = encodeURIComponent(vehicle.id);
@@ -897,6 +1200,152 @@ const CustomerViewPage = () => {
                 return {
                     ...updatedVehicle,
                     vehicle_total_amount: summary.chargeTotal,
+                    vehicle_amount_pending: summary.amountPending,
+                    vehicle_payment_status: summary.paymentStatus
+                };
+            })
+        }));
+    };
+
+    const updatePaymentEntry = (vehicleId, index, field, value) => {
+        setChangedVehicles((previous) => ({
+            ...previous,
+            [vehicleId]: {
+                ...previous[vehicleId],
+                paymentPart2: true
+            }
+        }));
+        const nextEntries = (paymentEntriesByVehicle[vehicleId] || []).map((entry, entryIndex) => (
+            entryIndex === index
+                ? { ...entry, [field]: value }
+                : entry
+        ));
+        setPaymentEntriesByVehicle((previous) => ({
+            ...previous,
+            [vehicleId]: nextEntries
+        }));
+        if (field === 'transaction_id' || field === 'transaction_type') {
+            setPaymentEntryLookupsByVehicle((previous) => ({
+                ...previous,
+                [vehicleId]: {
+                    ...previous[vehicleId],
+                    [nextEntries[index]?.request_key]: null
+                }
+            }));
+        }
+        const amountPaid = nextEntries.reduce(
+            (total, entry) => total + normalizeCurrency(entry.amount),
+            0
+        );
+        setCustomerData((current) => ({
+            ...current,
+            vehicles: current.vehicles.map((vehicle) => {
+                if (Number(vehicle.id) !== Number(vehicleId)) {
+                    return vehicle;
+                }
+                const updatedVehicle = {
+                    ...vehicle,
+                    vehicle_amount_paid: amountPaid
+                };
+                const summary = getPaymentPart2Summary(updatedVehicle);
+                return {
+                    ...updatedVehicle,
+                    vehicle_amount_pending: summary.amountPending,
+                    vehicle_payment_status: summary.paymentStatus
+                };
+            })
+        }));
+    };
+
+    const lookupExistingPaymentEntry = async (vehicleId, entry) => {
+        const transactionId = String(entry.transaction_id || '');
+        if (entry.transaction_type !== 'existing' || !/^[0-9]{6}$/.test(transactionId)) {
+            return;
+        }
+        try {
+            const result = await lookupSharedPaymentTransaction({
+                transactionId,
+                customerId: Number(customerId),
+                paymentId: Number(paymentLedgerByVehicle[vehicleId]?.paymentId || 0),
+                submissionId: verificationDraftId
+            });
+            setPaymentEntryLookupsByVehicle((previous) => ({
+                ...previous,
+                [vehicleId]: {
+                    ...previous[vehicleId],
+                    [entry.request_key]: { data: result, error: '' }
+                }
+            }));
+        } catch (lookupError) {
+            setPaymentEntryLookupsByVehicle((previous) => ({
+                ...previous,
+                [vehicleId]: {
+                    ...previous[vehicleId],
+                    [entry.request_key]: {
+                        data: null,
+                        error: lookupError.response?.data?.message || lookupError.message
+                    }
+                }
+            }));
+        }
+    };
+
+    const addPaymentEntry = (vehicleId) => {
+        setChangedVehicles((previous) => ({
+            ...previous,
+            [vehicleId]: {
+                ...previous[vehicleId],
+                paymentPart2: true
+            }
+        }));
+        setPaymentEntriesByVehicle((previous) => ({
+            ...previous,
+            [vehicleId]: [
+                ...(previous[vehicleId] || []),
+                {
+                    request_key: createPaymentRequestKey(),
+                    transaction_type: 'new',
+                    transaction_id: '',
+                    amount: '',
+                    payment_mode: '',
+                    payment_date: getTodayDate()
+                }
+            ]
+        }));
+    };
+
+    const removePaymentEntry = (vehicleId, index) => {
+        setChangedVehicles((previous) => ({
+            ...previous,
+            [vehicleId]: {
+                ...previous[vehicleId],
+                paymentPart2: true
+            }
+        }));
+        const nextEntries = (paymentEntriesByVehicle[vehicleId] || []).filter(
+            (_, entryIndex) => entryIndex !== index
+        );
+        setPaymentEntriesByVehicle((previous) => ({
+            ...previous,
+            [vehicleId]: nextEntries
+        }));
+        const amountPaid = nextEntries.reduce(
+            (total, entry) => total + normalizeCurrency(entry.amount),
+            0
+        );
+        setCustomerData((current) => ({
+            ...current,
+            vehicles: current.vehicles.map((vehicle) => {
+                if (Number(vehicle.id) !== Number(vehicleId)) {
+                    return vehicle;
+                }
+                const updatedVehicle = {
+                    ...vehicle,
+                    vehicle_amount_paid: amountPaid
+                };
+                const summary = getPaymentPart2Summary(updatedVehicle);
+                return {
+                    ...updatedVehicle,
                     vehicle_amount_pending: summary.amountPending,
                     vehicle_payment_status: summary.paymentStatus
                 };
@@ -1108,7 +1557,7 @@ const CustomerViewPage = () => {
         const customer = customerData.customer || {};
         const shouldValidateStep = advance ||
             (navigateToStep !== null && navigateToStep > activeEditStep) ||
-            (navigateToStep === null && activeEditStep === 5);
+            (navigateToStep === null && (activeEditStep === 5 || isIndependentEditMode));
         if (shouldValidateStep) {
             setValidationAttempted(true);
             const firstError = getFirstActiveStepError();
@@ -1117,12 +1566,17 @@ const CustomerViewPage = () => {
                 focusInvalidField(firstError[0]);
                 return false;
             }
-            setAssetValidationErrors({});
             if (activeEditStep === 2) {
+                const validationVehicle = selectedEditVehicle;
                 setSaving(true);
-                const errors = await validateVehicleAvailability();
+                const errors = await validateVehicleAvailability(validationVehicle);
                 setSaving(false);
-                setAssetValidationErrors(errors);
+                if (validationVehicle) {
+                    setAssetValidationErrors((previous) => ({
+                        ...previous,
+                        [validationVehicle.id]: errors
+                    }));
+                }
                 const assetError = Object.entries(errors).find(([, message]) => message);
                 if (assetError) {
                     triggerError(assetError[1]);
@@ -1173,6 +1627,35 @@ const CustomerViewPage = () => {
                     if ((changed.paymentPart1 || changed.paymentPart2) && saleAmount <= 0) {
                         throw new Error(`Enter a total sale amount for ${vehicle.vehicle_no || 'the vehicle'}.`);
                     }
+                    const paymentEntries = paymentEntriesByVehicle[vehicle.id] || [];
+                    const paymentHistory = paymentLedgerByVehicle[vehicle.id]?.transactions || [];
+                    if (changed.paymentPart2 && paymentHistory.length === 0) {
+                        for (const [entryIndex, entry] of paymentEntries.entries()) {
+                            const amount = normalizeCurrency(entry.amount);
+                            const transactionId = String(entry.transaction_id || '').trim();
+                            if (amount <= 0) {
+                                if (transactionId) {
+                                    throw new Error(`Enter an amount for transaction entry ${entryIndex + 1} on ${vehicle.vehicle_no || 'the vehicle'}.`);
+                                }
+                                continue;
+                            }
+                            if (!entry.payment_mode || !entry.payment_date || entry.payment_date > getTodayDate()) {
+                                throw new Error(`Complete the payment mode and valid date for transaction entry ${entryIndex + 1} on ${vehicle.vehicle_no || 'the vehicle'}.`);
+                            }
+                            if (entry.payment_mode !== 'Cash' && !/^\d{6}$/.test(transactionId)) {
+                                throw new Error(`Enter a 6-digit transaction ID for entry ${entryIndex + 1} on ${vehicle.vehicle_no || 'the vehicle'}.`);
+                            }
+                            if (transactionId && !/^\d{6}$/.test(transactionId)) {
+                                throw new Error(`Enter a valid 6-digit transaction ID for entry ${entryIndex + 1} on ${vehicle.vehicle_no || 'the vehicle'}.`);
+                            }
+                            const transactionLookup = paymentEntryLookupsByVehicle[vehicle.id]?.[entry.request_key]?.data;
+                            if (entry.transaction_type === 'existing'
+                                && transactionLookup
+                                && amount > Number(transactionLookup.available_balance || 0)) {
+                                throw new Error(`Transaction entry ${entryIndex + 1} exceeds its available balance of ₹${Number(transactionLookup.available_balance || 0).toLocaleString('en-IN')}.`);
+                            }
+                        }
+                    }
                     return {
                         ...vehicle,
                         vehicle_record_id: Number(vehicle.vehicle_record_id || (vehicle.id > 0 ? vehicle.id : 0)),
@@ -1204,16 +1687,40 @@ const CustomerViewPage = () => {
                             cash_to_et: vehicle.vehicle_cash_recipient_type === 'ET',
                             total_amount: getPaymentPart2Summary(vehicle).chargeTotal,
                             amount_paid: normalizeCurrency(vehicle.vehicle_amount_paid),
+                            transaction_entries: paymentHistory.length > 0
+                                ? []
+                                : paymentEntries.filter((entry) => normalizeCurrency(entry.amount) > 0),
                             amount_pending: getPaymentPart2Summary(vehicle).amountPending,
                             payment_status: vehicle.vehicle_payment_status || 'Not Paid'
                         } : vehicle.payment_part2 || null
                     };
                 });
+            const linkVehicle = submissionVehicles.find((vehicle) =>
+                Number(vehicle.vehicle_payment_id || vehicle.payment_id || 0) > 0
+            ) || submissionVehicles[0] || vehicles.find((vehicle) =>
+                Number(vehicle.vehicle_payment_id || vehicle.payment_id || 0) > 0
+            ) || vehicles[0] || null;
+            const linkVehicleId = Number(linkVehicle?.vehicle_record_id || linkVehicle?.id || 0);
             const submission = {
+                ...(resumedSubmissionData?.source
+                    ? { source: resumedSubmissionData.source }
+                    : submissionVehicles.some((vehicle) => Boolean(vehicle.append_vehicle))
+                        ? { source: 'customer_vehicle_addition' }
+                        : isEditMode
+                            ? { source: 'customer_details_edit' }
+                            : {}),
                 existing_customer_id: Number(customerId),
                 linked_customer_id: Number(resumedSubmissionData?.linked_customer_id || 0) || null,
-                linked_vehicle_id: Number(resumedSubmissionData?.linked_vehicle_id || 0) || null,
-                linked_payment_id: Number(resumedSubmissionData?.linked_payment_id || 0) || null,
+                linked_vehicle_id: Number(
+                    resumedSubmissionData?.linked_vehicle_id ||
+                    (linkVehicleId > 0 ? linkVehicleId : 0)
+                ) || null,
+                linked_payment_id: Number(
+                    resumedSubmissionData?.linked_payment_id ||
+                    linkVehicle?.vehicle_payment_id ||
+                    linkVehicle?.payment_id ||
+                    0
+                ) || null,
                 customer_changed: customerChanged,
                 customer: {
                     platform_id: Number(customer.platform_id || 0),
@@ -1229,7 +1736,7 @@ const CustomerViewPage = () => {
                 vehicles: submissionVehicles
             };
             const verificationPayment = submissionVehicles.find((vehicle) =>
-                vehicle.payment_part2
+                vehicle.changed?.paymentPart2 && vehicle.payment_part2
             )?.payment_part2 ||
                 resumedSubmissionData?.payment_part2 ||
                 resumedSubmissionData?.vehicle?.payment_part2 ||
@@ -1256,7 +1763,8 @@ const CustomerViewPage = () => {
                 setVerificationDraftId(savedDraftId);
             }
 
-            if (!advance && navigateToStep === null && (verificationPayment || verificationDraftId > 0)) {
+            let submittedForVerification = false;
+            if (!advance && navigateToStep === null && savedDraftId > 0) {
                 const response = await api.post('/customers/verification/submit.php', {
                     submission_id: savedDraftId,
                     submission_data: submission
@@ -1267,17 +1775,8 @@ const CustomerViewPage = () => {
                 sessionStorage.removeItem(`customer_edit_verification_${customerId}`);
                 await loadCustomerDetails();
                 setVerificationDraftId(0);
-                setSuccess('Customer details resubmitted successfully for Admin verification.');
-            } else if (!advance && navigateToStep === null && savedDraftId > 0) {
-                const committed = await commitCustomerSubmission(submission, savedDraftId);
-                await api.post('/customers/verification/finish.php', {
-                    submission_id: savedDraftId,
-                    customer_id: committed.customerId,
-                    vehicle_id: committed.vehicleId,
-                    payment_id: committed.paymentId
-                });
-                await loadCustomerDetails();
-                setVerificationDraftId(0);
+                setSuccess('Customer changes submitted successfully for Admin verification.');
+                submittedForVerification = true;
             } else if (!advance && navigateToStep === null && savedDraftId === 0) {
                 setCustomerChanged(false);
                 setChangedVehicles({});
@@ -1288,15 +1787,13 @@ const CustomerViewPage = () => {
                 setActiveEditStep((step) => step + 1);
                 setValidationAttempted(false);
                 setTouchedFields({});
-                setAssetValidationErrors({});
             } else if (navigateToStep !== null) {
                 setSuccess(savedDraftId > 0 ? 'Changes saved as a draft.' : '');
                 setActiveEditStep(navigateToStep);
                 setValidationAttempted(false);
                 setTouchedFields({});
-                setAssetValidationErrors({});
             } else {
-                if (!verificationPayment) {
+                if (!verificationPayment && !submittedForVerification) {
                     setSuccess('Customer details updated successfully.');
                     setTimeout(() => {
                         navigate(`/customer-management/details/${customerId}/view`, {
@@ -1323,22 +1820,95 @@ const CustomerViewPage = () => {
     const saveIndependentEditSection = async () => {
         const vehicle = selectedEditVehicle;
         const vehicleId = Number(vehicle?.vehicle_record_id || vehicle?.id || 0);
+        const replacementForm = replacementForms[vehicle?.id] || {};
+        const isReplacementSave = activeEditStep === 2 && Boolean(replacementForm.replacement_type);
         const changeKeyByStep = {
             2: 'vehicle',
             3: 'installation',
             4: 'paymentPart1',
             5: 'paymentPart2'
         };
+
         const changeKey = changeKeyByStep[activeEditStep];
         const hasChanges = activeEditStep === 1
             ? customerChanged
-            : Boolean(changedVehicles[vehicle?.id]?.[changeKey]);
+            : Boolean(changedVehicles[vehicle?.id]?.[changeKey]) || isReplacementSave;
+        const replacementTotalAmount = getReplacementTotalAmount(replacementForm);
 
         setError('');
         setSuccess('');
         if (!hasChanges) {
             setSuccess('No changes to save.');
             return true;
+        }
+
+        const hasPendingEdits = Object.values(changedVehicles)
+            .some((changes) => Object.values(changes).some(Boolean));
+        if (isReplacementSave && (customerChanged || hasPendingEdits)) {
+            triggerError('Save or discard the other pending edits before starting a replacement.');
+            return false;
+        }
+
+        if (isReplacementSave) {
+            const replacementType = replacementForm.replacement_type;
+            const changesDevice = ['Device Change', 'Both Change (Device + SIM)'].includes(replacementType);
+            const changesSim = ['SIM Change', 'Both Change (Device + SIM)'].includes(replacementType);
+            const newImeiNo = String(replacementForm.new_imei_no || '').trim();
+            const newSimNo1 = String(replacementForm.new_sim_no_1 || '').trim();
+            const isBothChange = replacementType === 'Both Change (Device + SIM)';
+            const replacementDeviceCharge = Number(replacementForm.replacement_device_charge || 0);
+            const replacementSimCharge = Number(replacementForm.replacement_sim_charge || 0);
+            const amountPaid = Number(replacementForm.replacement_amount_paid || 0);
+            const installationDate = String(replacementForm.installation_date || '');
+            const paymentDate = String(replacementForm.payment_date || '');
+            const today = getTodayDate();
+
+            if (changesDevice && !/^\d{15}$/.test(newImeiNo)) {
+                triggerError('Enter the new device 15-digit IMEI No.');
+                return false;
+            }
+            if (changesSim && !/^(\d{10}|\d{13})$/.test(newSimNo1)) {
+                triggerError('New SIM No 1 must contain exactly 10 or 13 digits.');
+                return false;
+            }
+            if (!replacementForm.installation_person_type
+                || (replacementForm.installation_person_type !== 'Direct' && !replacementForm.installation_person_id)
+                || !replacementForm.lead_closure_by_user_id
+                || !installationDate
+                || installationDate > today) {
+                triggerError('Complete the replacement Installation Type, Installation Person, Lead Closure By and a valid Installation Date.');
+                return false;
+            }
+            if (!Number.isFinite(replacementTotalAmount) || !Number.isFinite(amountPaid) || replacementTotalAmount < 0 || amountPaid < 0 || amountPaid > replacementTotalAmount) {
+                triggerError('Enter valid replacement payment amounts. Amount Paid cannot exceed the Replacement Total Amount.');
+                return false;
+            }
+            if (isBothChange && (
+                !Number.isFinite(replacementDeviceCharge)
+                || !Number.isFinite(replacementSimCharge)
+                || replacementDeviceCharge < 0
+                || replacementSimCharge < 0
+            )) {
+                triggerError('Enter valid non-negative Device and SIM replacement charges.');
+                return false;
+            }
+            if (amountPaid > 0 && !replacementForm.payment_mode) {
+                triggerError('Select a Payment Mode when recording a replacement payment.');
+                return false;
+            }
+            const replacementTransactionId = String(replacementForm.transaction_id || '');
+            if (replacementTransactionId && !/^\d{6}$/.test(replacementTransactionId)) {
+                triggerError('Transaction ID must contain exactly 6 digits.');
+                return false;
+            }
+            if (amountPaid > 0 && replacementForm.payment_mode !== 'Cash' && !replacementTransactionId) {
+                triggerError('Transaction ID must contain exactly 6 digits for the selected Payment Mode.');
+                return false;
+            }
+            if (amountPaid > 0 && (!paymentDate || paymentDate > today)) {
+                triggerError('Enter a valid Payment Date that is not in the future.');
+                return false;
+            }
         }
 
         setValidationAttempted(true);
@@ -1354,9 +1924,57 @@ const CustomerViewPage = () => {
 
         setSaving(true);
         try {
+            let response;
+            if (isReplacementSave) {
+                response = await api.post('/customers/replacements/create.php', {
+                    action: 'submit',
+                    vehicle_id: vehicleId,
+                    request_key: replacementForm.request_key || createPaymentRequestKey(),
+                    replacement_type: replacementForm.replacement_type,
+                    new_imei_no: String(replacementForm.new_imei_no || '').trim(),
+                    new_sim_no_1: String(replacementForm.new_sim_no_1 || '').trim(),
+                    installation_person_type: replacementForm.installation_person_type,
+                    installation_person_id: Number(replacementForm.installation_person_id || 0),
+                    lead_closure_by_user_id: Number(replacementForm.lead_closure_by_user_id || 0),
+                    installation_date: replacementForm.installation_date,
+                    replacement_total_amount: replacementTotalAmount,
+                    replacement_device_charge: replacementForm.replacement_device_charge ?? '',
+                    replacement_sim_charge: replacementForm.replacement_sim_charge ?? '',
+                    replacement_amount_paid: Number(replacementForm.replacement_amount_paid || 0),
+                    payment_mode: replacementForm.payment_mode || '',
+                    transaction_id: replacementForm.transaction_id || '',
+                    payment_date: replacementForm.payment_date || '',
+                    notes: replacementForm.notes || ''
+                });
+                if (!response.data?.success) {
+                    throw new Error(response.data?.message || 'Failed to save vehicle replacement.');
+                }
+                sessionStorage.removeItem(`customer_edit_verification_${customerId}`);
+                setResumedSubmissionData(null);
+                setVerificationRejectionReason('');
+                if (!(await loadCustomerDetails())) {
+                    return false;
+                }
+                setReplacementForms((previous) => {
+                    const next = { ...previous };
+                    delete next[vehicle.id];
+                    return next;
+                });
+                setValidationAttempted(false);
+                setTouchedFields({});
+                setSuccess(response.data.message || 'Vehicle replacement saved successfully.');
+                return true;
+            }
+
             if (activeEditStep === 2) {
-                const errors = await validateVehicleAvailability();
-                setAssetValidationErrors(errors);
+                const validationVehicle = selectedEditVehicle;
+                const errors = await validateVehicleAvailability(validationVehicle);
+                if (validationVehicle) {
+                    setAssetValidationErrors((previous) => ({
+                        ...previous,
+                        [validationVehicle.id]: errors
+                    }));
+                }
                 const assetError = Object.entries(errors).find(([, message]) => message);
                 if (assetError) {
                     triggerError(assetError[1]);
@@ -1365,7 +1983,6 @@ const CustomerViewPage = () => {
                 }
             }
 
-            let response;
             if (activeEditStep === 1) {
                 const customer = customerData.customer || {};
                 response = await api.put('/customers/update.php', {
@@ -1506,7 +2123,6 @@ const CustomerViewPage = () => {
                 }
             }
 
-            setAssetValidationErrors({});
             setValidationAttempted(false);
             setTouchedFields({});
             setSuccess(response.data.message || 'Section saved successfully.');
@@ -1524,6 +2140,13 @@ const CustomerViewPage = () => {
         }
     };
 
+    const handleIndependentEditSave = () => {
+        const replacementForm = replacementForms[selectedEditVehicle?.id] || {};
+        return activeEditStep === 2 && replacementForm.replacement_type
+            ? saveIndependentEditSection()
+            : handleSave();
+    };
+
     const handlePreviousStep = async () => {
         if (activeEditStep <= 1) {
             return;
@@ -1535,7 +2158,6 @@ const CustomerViewPage = () => {
             setActiveEditStep(previousStep);
             setValidationAttempted(false);
             setTouchedFields({});
-            setAssetValidationErrors({});
             return;
         }
         if (hasUnsavedChanges) {
@@ -1546,7 +2168,6 @@ const CustomerViewPage = () => {
             setActiveEditStep(previousStep);
             setValidationAttempted(false);
             setTouchedFields({});
-            setAssetValidationErrors({});
         }
     };
 
@@ -1576,10 +2197,16 @@ const CustomerViewPage = () => {
                 return;
             }
             if (activeEditStep === 2) {
+                const validationVehicle = selectedEditVehicle;
                 setSaving(true);
-                const errors = await validateVehicleAvailability();
+                const errors = await validateVehicleAvailability(validationVehicle);
                 setSaving(false);
-                setAssetValidationErrors(errors);
+                if (validationVehicle) {
+                    setAssetValidationErrors((previous) => ({
+                        ...previous,
+                        [validationVehicle.id]: errors
+                    }));
+                }
                 const assetError = Object.entries(errors).find(([, message]) => message);
                 if (assetError) {
                     triggerError(assetError[1]);
@@ -1592,7 +2219,6 @@ const CustomerViewPage = () => {
         setActiveEditStep(step);
         setValidationAttempted(false);
         setTouchedFields({});
-        setAssetValidationErrors({});
         setError('');
         setSuccess('');
     };
@@ -1777,9 +2403,57 @@ const CustomerViewPage = () => {
                                                                     {paymentField('Amount Pending', vehicle.vehicle_amount_pending)}
                                                                     {viewField('Payment Status', vehicle.vehicle_payment_status)}
                                                                     {viewField('Payment Mode', vehicle.vehicle_payment_mode)}
-                                                                    {viewField('Transaction ID', vehicle.vehicle_transaction_id)}
+                                                                    {viewField(
+                                                                        'Transaction IDs',
+                                                                        getVehicleTransactionIds(
+                                                                            vehicle,
+                                                                            paymentLedgerByVehicle[vehicle.id]?.transactions || []
+                                                                        )
+                                                                    )}
                                                                 </div>
                                                             </section>
+
+                                                            {Array.isArray(vehicle.replacement_history) && vehicle.replacement_history.length > 0 && (
+                                                                <section>
+                                                                    <h4 style={{ margin: '0 0 10px' }}>REPLACEMENT HISTORY</h4>
+                                                                    <div style={{ display: 'grid', gap: '10px' }}>
+                                                                        {vehicle.replacement_history.map((replacement) => (
+                                                                            <article key={replacement.id} style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px', background: '#f8fafc' }}>
+                                                                                <strong>{replacement.replacement_type} · {formatDate(replacement.replacement_date)}</strong>
+                                                                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px', marginTop: '10px', fontSize: '13px' }}>
+                                                                                    {viewField('Old Device', `${replacement.old_device_model || '—'} / ${replacement.old_imei_no || '—'}`)}
+                                                                                    {viewField('New Device', `${replacement.new_device_model || '—'} / ${replacement.new_imei_no || '—'}`)}
+                                                                                    {viewField('SIM No 1', `${replacement.old_sim_no_1 || '—'} → ${replacement.new_sim_no_1 || '—'}`)}
+                                                                                    {viewField('SIM No 2 (retained)', `${replacement.old_sim_no_2 || '—'} → ${replacement.new_sim_no_2 || '—'}`)}
+                                                                                    {viewField('Old Installation Person', replacement.old_installation_person || '—')}
+                                                                                    {viewField('Old Installation Type', replacement.old_installation_person_type || '—')}
+                                                                                    {viewField('New Installation Person', replacement.new_installation_person || 'Direct')}
+                                                                                    {viewField('New Installation Type', replacement.new_installation_person_type || '—')}
+                                                                                    {viewField('Old Lead Closure By', replacement.old_lead_closure_by || '—')}
+                                                                                    {viewField('New Lead Closure By', replacement.new_lead_closure_by || '—')}
+                                                                                    {viewField('Old Installation Date', replacement.old_installation_date ? formatDate(replacement.old_installation_date) : '—')}
+                                                                                    {viewField('New Installation Date', formatDate(replacement.new_installation_date))}
+                                                                                    {paymentField('Replacement Total', replacement.replacement_total_amount)}
+                                                                                    {paymentField('Replacement Paid', replacement.replacement_amount_paid)}
+                                                                                    {paymentField('Replacement Balance', replacement.replacement_amount_pending)}
+                                                                                    {viewField('Payment Status', replacement.replacement_payment_status)}
+                                                                                    {viewField('Replaced By', replacement.replaced_by_name)}
+                                                                                </div>
+                                                                                {replacement.payments?.length > 0 && (
+                                                                                    <div style={{ marginTop: '10px', fontSize: '13px' }}>
+                                                                                        <strong>Replacement Payments</strong>
+                                                                                        {replacement.payments.map((payment) => (
+                                                                                            <div key={payment.id} style={{ marginTop: '5px', color: '#475569' }}>
+                                                                                                {formatDate(payment.payment_date)} · ₹{Number(payment.amount || 0).toLocaleString('en-IN')} · {payment.payment_mode || '—'} · {payment.transaction_id || 'No transaction ID'} · {payment.created_by_name}
+                                                                                            </div>
+                                                                                        ))}
+                                                                                    </div>
+                                                                                )}
+                                                                            </article>
+                                                                        ))}
+                                                                    </div>
+                                                                </section>
+                                                            )}
                                                         </div>
                                                     )}
                                                 </article>
@@ -1859,7 +2533,6 @@ const CustomerViewPage = () => {
                                     setSelectedEditVehicleId(vehicle.id);
                                     setValidationAttempted(false);
                                     setTouchedFields({});
-                                    setAssetValidationErrors({});
                                 }}
                             >
                                 Vehicle {index + 1} - {vehicle.vehicle_no || 'No vehicle number'}
@@ -1929,7 +2602,9 @@ const CustomerViewPage = () => {
                 </div>
             )}
 
-            {verificationRejectionReason && (
+            {verificationRejectionReason &&
+                Object.keys(verificationRejectionReasonsByVehicle).length === 0 &&
+                !(/\b(installation|technician|dealer|installer|closure)\b/i.test(verificationRejectionReason) && vehicles.length > 1) && (
                 <div className="alert alert-warning" style={{ marginBottom: '16px' }}>
                     <strong>Rejection reason:</strong> {verificationRejectionReason}
                 </div>
@@ -2010,11 +2685,16 @@ const CustomerViewPage = () => {
                                     </button>
                                 )}
                             </div>
+                            {verificationRejectionReasonsByVehicle[String(vehicle.id)] && (
+                                <div className="alert alert-warning" style={{ marginBottom: '16px' }}>
+                                    <strong>Rejection reason:</strong> {verificationRejectionReasonsByVehicle[String(vehicle.id)]}
+                                </div>
+                            )}
                             {(!isEditMode || activeEditStep === 2) && (
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
                                 {isEditMode ? (
                                     <>
-                                        <EditField label="Vehicle No" value={vehicle.vehicle_no} onChange={(value) => updateVehicleField(vehicle.id, 'vehicle_no', value)} maxLength={20} {...fieldPresentation('vehicle_no', activeStepErrors)} />
+                                        <EditField label="Vehicle No" value={vehicle.vehicle_no} onChange={(value) => updateVehicleField(vehicle.id, 'vehicle_no', value)} maxLength={20} disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)} {...fieldPresentation('vehicle_no', activeStepErrors, vehicle.id)} />
                                         <EditSelect
                                             label="Vehicle Type"
                                             value={vehicle.vehicle_type_id}
@@ -2022,7 +2702,8 @@ const CustomerViewPage = () => {
                                             options={existingOption(masterData.vehicleTypes, vehicle.vehicle_type_id, 'vehicle_type', vehicle.vehicle_type)}
                                             getValue={(option) => option.id}
                                             getLabel={(option) => option.vehicle_type}
-                                            {...fieldPresentation('vehicle_type_id', activeStepErrors)}
+                                            disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)}
+                                            {...fieldPresentation('vehicle_type_id', activeStepErrors, vehicle.id)}
                                         />
                                         <EditSelect
                                             label="Device Model"
@@ -2031,11 +2712,12 @@ const CustomerViewPage = () => {
                                             options={existingOption(masterData.deviceTypes, vehicle.device_model_id, 'device_type', vehicle.device_model)}
                                             getValue={(option) => option.id}
                                             getLabel={(option) => option.device_type}
-                                            {...fieldPresentation('device_model_id', activeStepErrors)}
+                                            disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)}
+                                            {...fieldPresentation('device_model_id', activeStepErrors, vehicle.id)}
                                         />
-                                        <EditField label="IMEI No" value={vehicle.imei_no} onChange={(value) => updateVehicleField(vehicle.id, 'imei_no', value)} inputMode="numeric" maxLength={15} {...fieldPresentation('imei_no', activeStepErrors)} />
-                                        <EditField label="SIM No 1" value={vehicle.sim_no_1} onChange={(value) => updateVehicleField(vehicle.id, 'sim_no_1', value)} inputMode="numeric" maxLength={13} {...fieldPresentation('sim_no_1', activeStepErrors)} />
-                                        <EditField label="SIM No 2" value={vehicle.sim_no_2} onChange={(value) => updateVehicleField(vehicle.id, 'sim_no_2', value)} inputMode="numeric" maxLength={13} {...fieldPresentation('sim_no_2', activeStepErrors)} />
+                                        <EditField label="IMEI No" value={vehicle.imei_no} onChange={(value) => updateVehicleField(vehicle.id, 'imei_no', value)} inputMode="numeric" maxLength={15} disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)} {...fieldPresentation('imei_no', activeStepErrors, vehicle.id)} />
+                                        <EditField label="SIM No 1" value={vehicle.sim_no_1} onChange={(value) => updateVehicleField(vehicle.id, 'sim_no_1', value)} inputMode="numeric" maxLength={13} disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)} {...fieldPresentation('sim_no_1', activeStepErrors, vehicle.id)} />
+                                        <EditField label="SIM No 2" value={vehicle.sim_no_2} onChange={(value) => updateVehicleField(vehicle.id, 'sim_no_2', value)} inputMode="numeric" maxLength={13} disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)} {...fieldPresentation('sim_no_2', activeStepErrors, vehicle.id)} />
                                         <EditSelect
                                             label="Validity"
                                             value={vehicle.validity_id}
@@ -2043,7 +2725,8 @@ const CustomerViewPage = () => {
                                             options={existingOption(masterData.validities, vehicle.validity_id, 'months', vehicle.validity_months)}
                                             getValue={(option) => option.id}
                                             getLabel={(option) => `${option.months} Months`}
-                                            {...fieldPresentation('validity_id', activeStepErrors)}
+                                            disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)}
+                                            {...fieldPresentation('validity_id', activeStepErrors, vehicle.id)}
                                         />
                                     </>
                                 ) : (
@@ -2058,6 +2741,215 @@ const CustomerViewPage = () => {
                                     </>
                                 )}
                             </div>
+                            )}
+                            {isEditMode && activeEditStep === 2 && (
+                                <section style={{ ...sectionCardStyle, marginTop: '22px', marginBottom: 0, background: '#f8fafc' }}>
+                                    <div className="customer-section-title" style={{ marginBottom: '14px' }}>
+                                        <Wrench size={18} />
+                                        <h3>Device / SIM Replacement</h3>
+                                    </div>
+                                    <p style={{ margin: '0 0 14px', color: '#475569', fontSize: '13px' }}>
+                                        Existing customer and vehicle records are retained. The selected asset mapping, new installation and replacement payment are saved as one transaction.
+                                    </p>
+                                    <EditSelect
+                                        label="Replacement Type"
+                                        value={replacementForms[vehicle.id]?.replacement_type || ''}
+                                        onChange={(value) => setReplacementForms((previous) => ({
+                                            ...previous,
+                                            [vehicle.id]: {
+                                                ...previous[vehicle.id],
+                                                replacement_type: value,
+                                                replacement_total_amount: previous[vehicle.id]?.replacement_type === 'Both Change (Device + SIM)'
+                                                    && value !== 'Both Change (Device + SIM)'
+                                                    ? getReplacementTotalAmount(previous[vehicle.id])
+                                                    : previous[vehicle.id]?.replacement_total_amount,
+                                                replacement_device_charge: value === 'Both Change (Device + SIM)'
+                                                    ? previous[vehicle.id]?.replacement_device_charge ?? '0'
+                                                    : previous[vehicle.id]?.replacement_device_charge ?? '',
+                                                replacement_sim_charge: value === 'Both Change (Device + SIM)'
+                                                    ? previous[vehicle.id]?.replacement_sim_charge ?? '0'
+                                                    : previous[vehicle.id]?.replacement_sim_charge ?? '',
+                                                request_key: previous[vehicle.id]?.replacement_type === value
+                                                    ? previous[vehicle.id]?.request_key || createPaymentRequestKey()
+                                                    : createPaymentRequestKey()
+                                            }
+                                        }))}
+                                        options={['Device Change', 'SIM Change', 'Both Change (Device + SIM)']}
+                                        getValue={(option) => option}
+                                        getLabel={(option) => option}
+                                        placeholder="No replacement"
+                                    />
+                                    {replacementForms[vehicle.id]?.replacement_type && (
+                                        <>
+                                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', margin: '14px 0' }}>
+                                                <div style={fieldStyle}><strong>Existing Device</strong><span>{renderValue(vehicle.device_model)} · {renderValue(vehicle.imei_no)}</span></div>
+                                                <div style={fieldStyle}><strong>Existing SIM No 1</strong><span>{renderValue(vehicle.sim_no_1)}</span></div>
+                                                <div style={fieldStyle}><strong>SIM No 2 (retained)</strong><span>{renderValue(vehicle.sim_no_2)}</span></div>
+                                            </div>
+                                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                                                {['Device Change', 'Both Change (Device + SIM)'].includes(replacementForms[vehicle.id].replacement_type) && (
+                                                    <>
+                                                        <div style={fieldStyle}>
+                                                            <strong>New Device Model</strong>
+                                                            <span>Matched automatically from the entered IMEI in stock.</span>
+                                                        </div>
+                                                        <EditField
+                                                            label="New IMEI No"
+                                                            value={replacementForms[vehicle.id].new_imei_no || ''}
+                                                            onChange={(value) => updateReplacementField(vehicle.id, 'new_imei_no', value.replace(/\D/g, '').slice(0, 15))}
+                                                            inputMode="numeric"
+                                                            maxLength={15}
+                                                        />
+                                                    </>
+                                                )}
+                                                {['SIM Change', 'Both Change (Device + SIM)'].includes(replacementForms[vehicle.id].replacement_type) && (
+                                                    <EditField
+                                                        label="New SIM No 1"
+                                                        value={replacementForms[vehicle.id].new_sim_no_1 || ''}
+                                                        onChange={(value) => updateReplacementField(vehicle.id, 'new_sim_no_1', value.replace(/\D/g, '').slice(0, 13))}
+                                                        inputMode="numeric"
+                                                        maxLength={13}
+                                                    />
+                                                )}
+                                            </div>
+                                            <div style={{ marginTop: '18px', borderTop: '1px solid #e2e8f0', paddingTop: '16px' }}>
+                                                <h4 style={{ margin: '0 0 12px' }}>New Installation Details</h4>
+                                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                                                    <EditSelect
+                                                        label="Installation Type"
+                                                        value={replacementForms[vehicle.id].installation_person_type || ''}
+                                                        onChange={(value) => setReplacementForms((previous) => ({
+                                                            ...previous,
+                                                            [vehicle.id]: {
+                                                                ...previous[vehicle.id],
+                                                                request_key: previous[vehicle.id]?.installation_person_type === value
+                                                                    ? previous[vehicle.id]?.request_key || createPaymentRequestKey()
+                                                                    : createPaymentRequestKey(),
+                                                                installation_person_type: value,
+                                                                installation_person_id: ''
+                                                            }
+                                                        }))}
+                                                        options={installationTypes}
+                                                        getValue={(option) => option}
+                                                        getLabel={(option) => option}
+                                                    />
+                                                    {replacementForms[vehicle.id].installation_person_type === 'Technician' ? (
+                                                        <EditSelect
+                                                            label="Installation Person"
+                                                            value={replacementForms[vehicle.id].installation_person_id || ''}
+                                                            onChange={(value) => updateReplacementField(vehicle.id, 'installation_person_id', value)}
+                                                            options={masterData.technicians}
+                                                            getValue={(option) => option.id}
+                                                            getLabel={(option) => option.technician_name}
+                                                        />
+                                                    ) : ['Onsite Dealer', 'Offsite Dealer'].includes(replacementForms[vehicle.id].installation_person_type) ? (
+                                                        <EditSelect
+                                                            label="Installation Person"
+                                                            value={replacementForms[vehicle.id].installation_person_id || ''}
+                                                            onChange={(value) => updateReplacementField(vehicle.id, 'installation_person_id', value)}
+                                                            options={masterData.dealers.filter((dealer) => String(dealer.installation_status || '').toLowerCase() === (replacementForms[vehicle.id].installation_person_type === 'Onsite Dealer' ? 'onsite' : 'offsite'))}
+                                                            getValue={(option) => option.id}
+                                                            getLabel={(option) => option.dealer_name}
+                                                        />
+                                                    ) : null}
+                                                    <EditSelect
+                                                        label="Lead Closure By"
+                                                        value={replacementForms[vehicle.id].lead_closure_by_user_id || ''}
+                                                        onChange={(value) => updateReplacementField(vehicle.id, 'lead_closure_by_user_id', value)}
+                                                        options={masterData.closureUsers}
+                                                        getValue={(option) => option.id}
+                                                        getLabel={(option) => option.employee_name || option.username}
+                                                    />
+                                                    <EditField
+                                                        label="Installation Date"
+                                                        value={replacementForms[vehicle.id].installation_date || ''}
+                                                        onChange={(value) => updateReplacementField(vehicle.id, 'installation_date', value)}
+                                                        type="date"
+                                                        max={getTodayDate()}
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div style={{ marginTop: '18px', borderTop: '1px solid #e2e8f0', paddingTop: '16px' }}>
+                                                <h4 style={{ margin: '0 0 12px' }}>Separate Replacement Payment</h4>
+                                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                                                    {replacementForms[vehicle.id].replacement_type === 'Both Change (Device + SIM)' ? (
+                                                        <>
+                                                            <EditField
+                                                                label="Replacement Device Charge"
+                                                                value={replacementForms[vehicle.id].replacement_device_charge ?? '0'}
+                                                                onChange={(value) => updateReplacementField(vehicle.id, 'replacement_device_charge', value)}
+                                                                type="number"
+                                                                min="0"
+                                                                step="0.01"
+                                                            />
+                                                            <EditField
+                                                                label="Replacement SIM Charge"
+                                                                value={replacementForms[vehicle.id].replacement_sim_charge ?? '0'}
+                                                                onChange={(value) => updateReplacementField(vehicle.id, 'replacement_sim_charge', value)}
+                                                                type="number"
+                                                                min="0"
+                                                                step="0.01"
+                                                            />
+                                                            <div style={fieldStyle}>
+                                                                <strong>Replacement Total Amount</strong>
+                                                                <span>₹{(
+                                                                    getReplacementTotalAmount(replacementForms[vehicle.id])
+                                                                ).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                                                            </div>
+                                                        </>
+                                                    ) : (
+                                                        <EditField
+                                                            label="Replacement Total Amount"
+                                                            value={replacementForms[vehicle.id].replacement_total_amount ?? ''}
+                                                            onChange={(value) => updateReplacementField(vehicle.id, 'replacement_total_amount', value)}
+                                                            type="number"
+                                                            min="0"
+                                                            step="0.01"
+                                                        />
+                                                    )}
+                                                    <EditField
+                                                        label="Amount Paid"
+                                                        value={replacementForms[vehicle.id].replacement_amount_paid ?? ''}
+                                                        onChange={(value) => updateReplacementField(vehicle.id, 'replacement_amount_paid', value)}
+                                                        type="number"
+                                                        min="0"
+                                                        step="0.01"
+                                                    />
+                                                    <div style={fieldStyle}>
+                                                        <strong>Replacement Balance</strong>
+                                                        <span>₹{Math.max(0, getReplacementTotalAmount(replacementForms[vehicle.id]) - Number(replacementForms[vehicle.id].replacement_amount_paid || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                                                    </div>
+                                                    <EditSelect
+                                                        label="Payment Mode"
+                                                        value={replacementForms[vehicle.id].payment_mode || ''}
+                                                        onChange={(value) => updateReplacementField(vehicle.id, 'payment_mode', value)}
+                                                        options={PAYMENT_MODES}
+                                                        getValue={(option) => option}
+                                                        getLabel={(option) => option}
+                                                    />
+                                                    <EditField
+                                                        label="Transaction ID"
+                                                        value={replacementForms[vehicle.id].transaction_id || ''}
+                                                        onChange={(value) => updateReplacementField(vehicle.id, 'transaction_id', value)}
+                                                        digitsOnly
+                                                    />
+                                                    <EditField
+                                                        label="Payment Date"
+                                                        value={replacementForms[vehicle.id].payment_date || ''}
+                                                        onChange={(value) => updateReplacementField(vehicle.id, 'payment_date', value)}
+                                                        type="date"
+                                                        max={getTodayDate()}
+                                                    />
+                                                    <EditField
+                                                        label="Payment Notes"
+                                                        value={replacementForms[vehicle.id].notes || ''}
+                                                        onChange={(value) => updateReplacementField(vehicle.id, 'notes', value)}
+                                                    />
+                                                </div>
+                                            </div>
+                                        </>
+                                    )}
+                                </section>
                             )}
                             {(!isEditMode || activeEditStep === 3) && (
                             <div style={{ marginTop: '22px', borderTop: '1px solid #e5e7eb', paddingTop: '18px' }}>
@@ -2078,7 +2970,7 @@ const CustomerViewPage = () => {
                                                 options={installationTypes}
                                                 getValue={(option) => option}
                                                 getLabel={(option) => option}
-                                                {...fieldPresentation('vehicle_installation_type', activeStepErrors)}
+                                                {...fieldPresentation('vehicle_installation_type', activeStepErrors, vehicle.id)}
                                             />
                                             {vehicle.vehicle_installation_type === 'Direct' ? null : vehicle.vehicle_installation_type === 'Technician' ? (
                                                 <EditSelect
@@ -2088,7 +2980,7 @@ const CustomerViewPage = () => {
                                                     options={existingOption(masterData.technicians, vehicle.vehicle_installation_person_id, 'technician_name', vehicle.vehicle_installation_person)}
                                                     getValue={(option) => option.id}
                                                     getLabel={(option) => option.technician_name}
-                                                    {...fieldPresentation('vehicle_installation_person_id', activeStepErrors)}
+                                                    {...fieldPresentation('vehicle_installation_person_id', activeStepErrors, vehicle.id)}
                                                 />
                                             ) : (
                                                 <EditSelect
@@ -2103,7 +2995,7 @@ const CustomerViewPage = () => {
                                                     )}
                                                     getValue={(option) => option.id}
                                                     getLabel={(option) => option.dealer_name}
-                                                    {...fieldPresentation('vehicle_installation_person_id', activeStepErrors)}
+                                                    {...fieldPresentation('vehicle_installation_person_id', activeStepErrors, vehicle.id)}
                                                 />
                                             )}
                                             <EditSelect
@@ -2113,9 +3005,9 @@ const CustomerViewPage = () => {
                                                 options={existingOption(masterData.closureUsers, vehicle.vehicle_lead_closure_by_user_id, 'employee_name', vehicle.vehicle_lead_closure_by_user || vehicle.vehicle_lead_closure)}
                                                 getValue={(option) => option.id}
                                                 getLabel={(option) => option.employee_name || option.username}
-                                                {...fieldPresentation('vehicle_lead_closure_by_user_id', activeStepErrors)}
+                                                {...fieldPresentation('vehicle_lead_closure_by_user_id', activeStepErrors, vehicle.id)}
                                             />
-                                            <EditField label="Installation Date" value={vehicle.vehicle_installation_date} onChange={(value) => updateVehicleField(vehicle.id, 'vehicle_installation_date', value)} type="date" max={getTodayDate()} {...fieldPresentation('vehicle_installation_date', activeStepErrors)} />
+                                            <EditField label="Installation Date" value={vehicle.vehicle_installation_date} onChange={(value) => updateVehicleField(vehicle.id, 'vehicle_installation_date', value)} type="date" max={getTodayDate()} {...fieldPresentation('vehicle_installation_date', activeStepErrors, vehicle.id)} />
                                         </>
                                     ) : (
                                         <>
@@ -2147,9 +3039,9 @@ const CustomerViewPage = () => {
                                                 getValue={(option) => option.sale_amount}
                                                 getLabel={(option) => `₹${Number(option.sale_amount).toLocaleString('en-IN')}`}
                                                 placeholder="Select Sale Amount"
-                                                {...fieldPresentation('vehicle_total_sale_amount', activeStepErrors)}
+                                                {...fieldPresentation('vehicle_total_sale_amount', activeStepErrors, vehicle.id)}
                                             />
-                                            <EditField label="Transaction ID" value={vehicle.vehicle_transaction_id} onChange={(value) => updateVehicleField(vehicle.id, 'vehicle_transaction_id', value)} digitsOnly {...fieldPresentation('vehicle_transaction_id', activeStepErrors)} />
+                                            <EditField label="Transaction ID" value={vehicle.vehicle_transaction_id} onChange={(value) => updateVehicleField(vehicle.id, 'vehicle_transaction_id', value)} digitsOnly {...fieldPresentation('vehicle_transaction_id', activeStepErrors, vehicle.id)} />
                                             <EditSelect
                                                 label="Payment Mode"
                                                 value={vehicle.vehicle_payment_mode}
@@ -2157,13 +3049,19 @@ const CustomerViewPage = () => {
                                                 options={[...new Set([...PAYMENT_MODES, vehicle.vehicle_payment_mode].filter(Boolean))]}
                                                 getValue={(option) => option}
                                                 getLabel={(option) => option}
-                                                {...fieldPresentation('vehicle_payment_mode', activeStepErrors)}
+                                                {...fieldPresentation('vehicle_payment_mode', activeStepErrors, vehicle.id)}
                                             />
                                         </>
                                     ) : (
                                         <>
                                             <div style={fieldStyle}><strong>Total Sale Amount</strong><span>{renderValue(vehicle.vehicle_total_sale_amount)}</span></div>
-                                            <div style={fieldStyle}><strong>Transaction ID</strong><span>{renderValue(vehicle.vehicle_transaction_id)}</span></div>
+                                            <div style={fieldStyle}>
+                                                <strong>Transaction IDs</strong>
+                                                <span>{getVehicleTransactionIds(
+                                                    vehicle,
+                                                    paymentLedgerByVehicle[vehicle.id]?.transactions || []
+                                                )}</span>
+                                            </div>
                                             <div style={fieldStyle}><strong>Payment Mode</strong><span>{renderValue(vehicle.vehicle_payment_mode)}</span></div>
                                         </>
                                     )}
@@ -2193,7 +3091,7 @@ const CustomerViewPage = () => {
                                                     label={label}
                                                     value={!hasCompletedPaymentPart2(vehicle) && Number(vehicle[field]) === 0 ? '' : vehicle[field]}
                                                     onChange={(value) => updatePaymentPart2Field(vehicle.id, field, value)}
-                                                    {...fieldPresentation(field, activeStepErrors)}
+                                                    {...fieldPresentation(field, activeStepErrors, vehicle.id)}
                                                 />
                                             ))}
                                             <div style={fieldStyle}>
@@ -2214,18 +3112,124 @@ const CustomerViewPage = () => {
                                                 <label><input type="checkbox" checked={vehicle.vehicle_cash_recipient_type === 'Dealer'} onChange={() => updateVehicleField(vehicle.id, 'vehicle_cash_recipient_type', vehicle.vehicle_cash_recipient_type === 'Dealer' ? '' : 'Dealer')} /> Cash to Dealer</label>
                                                 <label><input type="checkbox" checked={vehicle.vehicle_cash_recipient_type === 'ET'} onChange={() => updateVehicleField(vehicle.id, 'vehicle_cash_recipient_type', vehicle.vehicle_cash_recipient_type === 'ET' ? '' : 'ET')} /> Direct Cash to ET</label>
                                             </div>
-                                            <EditField
-                                                label="Amount Paid"
-                                                value={vehicle.vehicle_amount_paid}
-                                                onChange={(value) => updatePaymentPart2Field(vehicle.id, 'vehicle_amount_paid', value)}
-                                                disabled={(paymentLedgerByVehicle[vehicle.id]?.transactions || []).length > 0}
-                                                {...fieldPresentation('vehicle_amount_paid', activeStepErrors)}
-                                            />
+                                            <div style={fieldStyle}>
+                                                <strong>Amount Paid</strong>
+                                                <span>₹{getPaymentPart2Summary(vehicle).amountPaid.toFixed(2)}</span>
+                                            </div>
                                             <div style={fieldStyle}><strong>Amount Pending</strong><span>{getPaymentPart2Summary(vehicle).amountPending.toFixed(2)}</span></div>
                                             <div style={fieldStyle}><strong>Payment Status</strong><span>{getPaymentPart2Summary(vehicle).paymentStatus}</span></div>
                                             <div style={fieldStyle}><strong>Cash Recipient Name</strong><span>{renderValue(vehicle.vehicle_cash_recipient_name)}</span></div>
                                             <div style={fieldStyle}><strong>Payment Mode</strong><span>{renderValue(vehicle.vehicle_payment_mode)}</span></div>
                                             <div style={fieldStyle}><strong>Transaction ID</strong><span>{renderValue(vehicle.vehicle_transaction_id)}</span></div>
+                                            {(paymentLedgerByVehicle[vehicle.id]?.transactions || []).length === 0 && (
+                                                <section style={{ gridColumn: '1 / -1', marginTop: '8px', borderTop: '1px solid #e2e8f0', paddingTop: '14px' }}>
+                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '12px' }}>
+                                                        <div>
+                                                            <strong>Vehicle Transaction Entries</strong>
+                                                            <div style={{ color: '#64748b', fontSize: '13px', marginTop: '4px' }}>Amount Paid is the sum of these entries.</div>
+                                                        </div>
+                                                        <button type="button" className="btn btn-secondary" onClick={() => addPaymentEntry(vehicle.id)} disabled={saving}>
+                                                            <Plus size={16} /> Add transaction
+                                                        </button>
+                                                    </div>
+                                                    {(paymentEntriesByVehicle[vehicle.id] || []).map((entry, entryIndex) => {
+                                                        const part1Id = String(
+                                                            vehicle.payment_part1?.transaction_id
+                                                            || vehicle.vehicle_transaction_id
+                                                            || ''
+                                                        );
+                                                        const primaryAllocation = paymentLedgerByVehicle[vehicle.id]?.transactionAllocation;
+                                                        const isPart1Transaction = entryIndex === 0
+                                                            && Boolean(entry.transaction_id)
+                                                            && (entry.transaction_id === part1Id
+                                                                || entry.transaction_id === String(primaryAllocation?.transaction_id || ''));
+                                                        const isSharedPart1Transaction = isPart1Transaction
+                                                            && Boolean(primaryAllocation)
+                                                            && entry.transaction_id === String(primaryAllocation.transaction_id);
+                                                        return (
+                                                            <div key={entry.request_key} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', padding: '12px', marginBottom: '10px', border: '1px solid #e2e8f0', borderRadius: '10px', background: '#f8fafc' }}>
+                                                                <EditSelect
+                                                                    label="Transaction Type"
+                                                                    value={entry.transaction_type}
+                                                                    onChange={(value) => updatePaymentEntry(vehicle.id, entryIndex, 'transaction_type', value)}
+                                                                    options={['new', 'existing', ...(entry.transaction_type === 'legacy' ? ['legacy'] : []), 'none']}
+                                                                    getValue={(value) => value}
+                                                                    getLabel={(value) => ({
+                                                                        new: 'New Transaction',
+                                                                        existing: 'Existing Transaction',
+                                                                        legacy: 'Saved Legacy Transaction',
+                                                                        none: 'No Transaction ID'
+                                                                    }[value])}
+                                                                    disabled={saving || isPart1Transaction}
+                                                                />
+                                                                <EditField
+                                                                    label="Transaction ID"
+                                                                    value={entry.transaction_id}
+                                                                    onChange={(value) => updatePaymentEntry(vehicle.id, entryIndex, 'transaction_id', value)}
+                                                                    digitsOnly
+                                                                    maxLength={6}
+                                                                    onBlur={() => lookupExistingPaymentEntry(vehicle.id, entry)}
+                                                                    disabled={saving || isPart1Transaction}
+                                                                />
+                                                                <EditField
+                                                                    label="Amount"
+                                                                    value={entry.amount}
+                                                                    onChange={(value) => updatePaymentEntry(vehicle.id, entryIndex, 'amount', value.replace(/[^0-9.]/g, '').slice(0, 12))}
+                                                                    type="number"
+                                                                    min="0"
+                                                                    step="0.01"
+                                                                    disabled={saving || isSharedPart1Transaction}
+                                                                />
+                                                                <EditSelect
+                                                                    label="Payment Mode"
+                                                                    value={entry.payment_mode}
+                                                                    onChange={(value) => updatePaymentEntry(vehicle.id, entryIndex, 'payment_mode', value)}
+                                                                    options={PAYMENT_MODES}
+                                                                    getValue={(value) => value}
+                                                                    getLabel={(value) => value}
+                                                                    disabled={saving || isSharedPart1Transaction}
+                                                                />
+                                                                {entry.transaction_type === 'existing'
+                                                                    && paymentEntryLookupsByVehicle[vehicle.id]?.[entry.request_key]?.data && (
+                                                                    <div style={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', gap: '12px', color: '#475569', fontSize: '13px' }}>
+                                                                        <span>Original: ₹{Number(paymentEntryLookupsByVehicle[vehicle.id][entry.request_key].data.original_amount || 0).toLocaleString('en-IN')}</span>
+                                                                        <span>Already allocated: ₹{Number(paymentEntryLookupsByVehicle[vehicle.id][entry.request_key].data.already_allocated || 0).toLocaleString('en-IN')}</span>
+                                                                        <span>Available: ₹{Number(paymentEntryLookupsByVehicle[vehicle.id][entry.request_key].data.available_balance || 0).toLocaleString('en-IN')}</span>
+                                                                    </div>
+                                                                )}
+                                                                {paymentEntryLookupsByVehicle[vehicle.id]?.[entry.request_key]?.error && (
+                                                                    <small style={{ gridColumn: '1 / -1', color: '#dc2626' }}>
+                                                                        {paymentEntryLookupsByVehicle[vehicle.id][entry.request_key].error}
+                                                                    </small>
+                                                                )}
+                                                                <EditField
+                                                                    label="Payment Date"
+                                                                    value={entry.payment_date}
+                                                                    onChange={(value) => updatePaymentEntry(vehicle.id, entryIndex, 'payment_date', value)}
+                                                                    type="date"
+                                                                    max={getTodayDate()}
+                                                                    disabled={saving}
+                                                                />
+                                                                <div style={{ display: 'flex', alignItems: 'end' }}>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="btn btn-secondary"
+                                                                        onClick={() => removePaymentEntry(vehicle.id, entryIndex)}
+                                                                        disabled={saving || isPart1Transaction}
+                                                                    >
+                                                                        Remove
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+                                                        );
+                                                    })}
+                                                    {fieldPresentation('vehicle_amount_paid', activeStepErrors, vehicle.id).error && (
+                                                        <small style={{ color: '#dc2626' }}>
+                                                            {fieldPresentation('vehicle_amount_paid', activeStepErrors, vehicle.id).error}
+                                                        </small>
+                                                    )}
+                                                </section>
+                                            )}
                                         </>
                                     ) : (
                                         hasCompletedPaymentPart2(vehicle) ? <>
@@ -2459,14 +3463,16 @@ const CustomerViewPage = () => {
                                 type="button"
                                 className="btn btn-primary"
                                 onClick={isIndependentEditMode
-                                    ? saveIndependentEditSection
+                                    ? handleIndependentEditSave
                                     : () => handleSave({ advance: activeEditStep < 5 })}
                                 disabled={saving || loading}
                             >
                                 {saving
                                     ? 'Saving...'
                                     : isIndependentEditMode
-                                        ? 'Save'
+                                        ? resumedSubmissionData?.source === 'customer_vehicle_replacement'
+                                            ? 'Resubmit Replacement'
+                                            : 'Submit for Verification'
                                         : activeEditStep < 5
                                             ? 'Update & Next'
                                             : 'Update Customer'}

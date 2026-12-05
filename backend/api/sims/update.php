@@ -76,10 +76,10 @@ if (!preg_match('/^(?:[0-9]{10}|[0-9]{13})$/', $simNo)) {
     );
 }
 
-if (!in_array($simType, ['Voice', 'Non Voice'], true)) {
+if (!in_array($simType, ['Voice', 'Non Voice', 'Camera SIM'], true)) {
     sendResponse(
         false,
-        'SIM type must be Voice or Non Voice',
+        'SIM type must be Voice, Non Voice, or Camera SIM',
         [],
         [],
         400

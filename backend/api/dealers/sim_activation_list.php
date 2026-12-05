@@ -52,7 +52,7 @@ $expireStmt = $conn->prepare(
      SET sim_status = 'Expired'
      WHERE owner_type = 'dealer'
        AND sim_id IS NOT NULL
-       AND sim_status = 'Active'
+       AND sim_status IN ('Active', 'Renewed')
        AND sim_expiry_date IS NOT NULL
        AND sim_expiry_date <= CURDATE()"
 );
@@ -280,13 +280,13 @@ if ($dealer_id > 0) {
 $summarySql = "
     SELECT
         COUNT(DISTINCT CASE
-            WHEN latest.sim_status = 'Active'
+            WHEN latest.sim_status IN ('Active', 'Renewed')
              AND (latest.sim_expiry_date IS NULL OR latest.sim_expiry_date > CURDATE())
             THEN latest.sim_id END) AS active_sims,
         COUNT(DISTINCT CASE WHEN latest.sim_status = 'Safe Custody' THEN latest.sim_id END) AS safe_custody_sims,
         COUNT(DISTINCT CASE
             WHEN latest.sim_status = 'Expired'
-              OR (latest.sim_status = 'Active' AND latest.sim_expiry_date <= CURDATE())
+              OR (latest.sim_status IN ('Active', 'Renewed') AND latest.sim_expiry_date <= CURDATE())
             THEN latest.sim_id END) AS expired_sims,
         COUNT(DISTINCT CASE WHEN latest.sim_status = 'Deactive' THEN latest.sim_id END) AS deactivated_sims
     FROM stock_allocations latest

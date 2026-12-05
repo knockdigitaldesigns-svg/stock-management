@@ -362,7 +362,8 @@ const CustomerReportsPage = () => {
                                 <th>Mobile No</th>
                                 <th>Location</th>
                                 <th>Vehicle No</th>
-                                <th>Device / IMEI</th>
+                                <th>Device Type</th>
+                                <th>IMEI No</th>
                                 <th>SIM No</th>
                                 <th>Installation Person</th>
                                 <th>Installation Date</th>
@@ -373,9 +374,9 @@ const CustomerReportsPage = () => {
                         </thead>
                         <tbody>
                             {loading ? (
-                                <tr><td colSpan="11" className="text-center">Loading customer reports...</td></tr>
+                                <tr><td colSpan="12" className="text-center">Loading customer reports...</td></tr>
                             ) : reports.length === 0 ? (
-                                <tr><td colSpan="11" className="text-center empty-state">No customer reports found.</td></tr>
+                                <tr><td colSpan="12" className="text-center empty-state">No customer reports found.</td></tr>
                             ) : (
                                 reports.map((row) => (
                                     <tr key={row.id}>
@@ -383,7 +384,8 @@ const CustomerReportsPage = () => {
                                         <td>{row.primary_mobile_no || '-'}</td>
                                         <td>{row.location || '-'}</td>
                                         <td>{row.vehicle_no || '-'}</td>
-                                        <td>{[row.device_type, row.imei_no].filter(Boolean).join(' / ') || '-'}</td>
+                                        <td>{row.device_type || '-'}</td>
+                                        <td>{row.imei_no || '-'}</td>
                                         <td>{[row.sim_no_1, row.sim_no_2].filter(Boolean).join(' / ') || '-'}</td>
                                         <td>{row.installation_person || '-'}</td>
                                         <td>{row.installation_date ? formatDate(row.installation_date) : '-'}</td>

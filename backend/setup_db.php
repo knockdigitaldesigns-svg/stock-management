@@ -421,6 +421,10 @@ $tables = [
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     )",
+    "CREATE TABLE IF NOT EXISTS sim_types (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        sim_type VARCHAR(100) NOT NULL UNIQUE
+    )",
     "CREATE TABLE IF NOT EXISTS sim_validities (
         id INT AUTO_INCREMENT PRIMARY KEY,
         months INT NOT NULL UNIQUE,
@@ -779,6 +783,21 @@ foreach ($tables as $sql) {
     }
 }
 
+$seedSimTypesSql = "INSERT INTO sim_types (sim_type)
+    SELECT seed.sim_type
+    FROM (
+        SELECT 'Voice' AS sim_type
+        UNION ALL SELECT 'Non Voice'
+        UNION ALL SELECT 'Camera SIM'
+    ) AS seed
+    WHERE NOT EXISTS (
+        SELECT 1 FROM sim_types existing
+        WHERE LOWER(TRIM(existing.sim_type)) = LOWER(TRIM(seed.sim_type))
+    )";
+if (!$conn->query($seedSimTypesSql)) {
+    echo "Error seeding SIM types: " . $conn->error . "\n";
+}
+
 $columnChecks = [
     ['users', 'employee_name', "ALTER TABLE users ADD COLUMN employee_name VARCHAR(150) DEFAULT NULL AFTER username"],
     ['users', 'mobile_no', "ALTER TABLE users ADD COLUMN mobile_no VARCHAR(20) DEFAULT NULL AFTER employee_name"],
@@ -821,7 +840,7 @@ $columnChecks = [
     ['stock_allocations', 'sim_expiry_date', "ALTER TABLE stock_allocations ADD COLUMN sim_expiry_date DATE DEFAULT NULL AFTER sim_validity_id"],
     ['stock_allocations', 'sim_deactivation_date', "ALTER TABLE stock_allocations ADD COLUMN sim_deactivation_date DATE DEFAULT NULL AFTER sim_expiry_date"],
     ['stock_allocations', 'sim_reactivation_date', "ALTER TABLE stock_allocations ADD COLUMN sim_reactivation_date DATE DEFAULT NULL AFTER sim_deactivation_date"],
-    ['stock_allocations', 'sim_status', "ALTER TABLE stock_allocations ADD COLUMN sim_status ENUM('Available', 'Active', 'Deactive', 'Expired', 'Safe Custody') DEFAULT 'Available' AFTER sim_reactivation_date"],
+    ['stock_allocations', 'sim_status', "ALTER TABLE stock_allocations ADD COLUMN sim_status ENUM('Available', 'Active', 'Renewed', 'Deactive', 'Expired', 'Safe Custody') DEFAULT 'Available' AFTER sim_reactivation_date"],
     ['renewal_history', 'allocation_id', "ALTER TABLE renewal_history ADD COLUMN allocation_id INT DEFAULT NULL AFTER renewal_id"],
     ['renewal_history', 'payment_date', "ALTER TABLE renewal_history ADD COLUMN payment_date DATE DEFAULT NULL AFTER payment_mode"],
     ['technicians', 'notes', "ALTER TABLE technicians ADD COLUMN notes TEXT NULL AFTER enrolled_date"],
@@ -905,7 +924,7 @@ if ($installationLeadClosureColumn && ($column = $installationLeadClosureColumn-
     }
 }
 
-$conn->query("ALTER TABLE stock_allocations MODIFY COLUMN sim_status ENUM('Available', 'Active', 'Deactive', 'Expired', 'Safe Custody') DEFAULT 'Available'");
+$conn->query("ALTER TABLE stock_allocations MODIFY COLUMN sim_status ENUM('Available', 'Active', 'Renewed', 'Deactive', 'Expired', 'Safe Custody') DEFAULT 'Available'");
 $paymentModeColumnUpdated = $conn->query("ALTER TABLE stock_allocations MODIFY COLUMN payment_mode ENUM('ET Gpay', 'ET Phonepe', 'ET Paytm', 'ET Account', '8002 Gpay', '8002 Phonepe', '8002 Paytm', 'Wati Gpay', 'Wati Phonepe', 'Wati Paytm', 'PG Gateway', 'Cash', 'UPI', 'Bank Transfer', 'Card', 'Other') DEFAULT NULL");
 if (!$paymentModeColumnUpdated) {
     echo "Error updating stock allocation payment modes: " . $conn->error . "\n";
