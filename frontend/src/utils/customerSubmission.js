@@ -44,6 +44,12 @@ export const buildPaymentPart2Payload = (paymentPart1 = {}, paymentPart2 = {}) =
     } : {}),
     total_amount: Number(paymentValue(paymentPart2, 'total_amount', 'totalAmount', 0)),
     amount_paid: Number(paymentValue(paymentPart2, 'amount_paid', 'amountPaid', 0)),
+    transaction_entries: paymentValue(
+        paymentPart2,
+        'transaction_entries',
+        'transactionEntries',
+        []
+    ),
     amount_pending: Number(paymentValue(paymentPart2, 'amount_pending', 'amountPending', 0)),
     payment_status: paymentValue(paymentPart2, 'payment_status', 'paymentStatus', '')
 });
@@ -148,7 +154,14 @@ export const commitCustomerSubmission = async (submission, submissionId, onProgr
             }]
             : [];
     let vehicleId = 0;
-    const savePaymentParts = async (currentVehicleId, paymentPart1, paymentPart2, changed, existingPaymentId = 0) => {
+    const savePaymentParts = async (
+        currentVehicleId,
+        paymentPart1,
+        paymentPart2,
+        changed,
+        existingPaymentId = 0,
+        vehicleIndex = null
+    ) => {
         let currentPaymentId = Number(existingPaymentId || 0);
         if (changed.paymentPart1 && paymentPart1) {
             const part1Result = ensureSuccess(await api.post('/customers/payments/create.php', {
@@ -159,12 +172,30 @@ export const commitCustomerSubmission = async (submission, submissionId, onProgr
                 total_sale_amount: Number(paymentValue(paymentPart1, 'total_sale_amount', 'totalSaleAmount')),
                 transaction_id: paymentValue(paymentPart1, 'transaction_id', 'transactionId', null),
                 payment_mode: paymentValue(paymentPart1, 'payment_mode', 'paymentMode', null),
+                transaction_type: paymentValue(paymentPart1, 'transaction_type', 'transactionType', ''),
+                original_transaction_amount: paymentValue(
+                    paymentPart1,
+                    'original_transaction_amount',
+                    'originalTransactionAmount',
+                    null
+                ),
+                allocation_amount: paymentValue(
+                    paymentPart1,
+                    'allocation_amount',
+                    'allocationAmount',
+                    null
+                ),
                 payment_status: 'Pending',
                 verification_submission_id: submissionId
             }), 'Failed to save Payment Part 1.');
             currentPaymentId = Number(part1Result.payment_id || currentPaymentId || 0);
             paymentId = currentPaymentId;
-            await onProgress?.({ customer_id: customerId, vehicle_id: currentVehicleId, payment_id: paymentId });
+            await onProgress?.({
+                customer_id: customerId,
+                vehicle_id: currentVehicleId,
+                payment_id: paymentId,
+                ...(vehicleIndex === null ? {} : { vehicle_index: vehicleIndex })
+            });
         }
 
         if (changed.paymentPart2 && paymentPart2) {
@@ -178,11 +209,16 @@ export const commitCustomerSubmission = async (submission, submissionId, onProgr
             }), 'Failed to save Payment Part 2.');
             currentPaymentId = Number(result.payment_id || currentPaymentId || 0);
             paymentId = currentPaymentId;
-            await onProgress?.({ customer_id: customerId, vehicle_id: currentVehicleId, payment_id: paymentId });
+            await onProgress?.({
+                customer_id: customerId,
+                vehicle_id: currentVehicleId,
+                payment_id: paymentId,
+                ...(vehicleIndex === null ? {} : { vehicle_index: vehicleIndex })
+            });
         }
     };
 
-    for (const vehicle of vehicles) {
+    for (const [vehicleIndex, vehicle] of vehicles.entries()) {
         const changed = vehicle.changed || {};
         let currentVehicleId = Number(vehicle.vehicle_record_id || vehicle.id || 0);
         const hasMissingAssetRelationship = currentVehicleId > 0 && (
@@ -221,7 +257,11 @@ export const commitCustomerSubmission = async (submission, submissionId, onProgr
         }
         if (currentVehicleId > 0) {
             vehicleId = currentVehicleId;
-            await onProgress?.({ customer_id: customerId, vehicle_id: currentVehicleId });
+            await onProgress?.({
+                customer_id: customerId,
+                vehicle_id: currentVehicleId,
+                vehicle_index: vehicleIndex
+            });
         }
 
         const installation = vehicle.installation || submission.installation;
@@ -251,7 +291,14 @@ export const commitCustomerSubmission = async (submission, submissionId, onProgr
                 : 0) ||
             0
         );
-        await savePaymentParts(currentVehicleId, paymentPart1, paymentPart2, changed, vehiclePaymentId);
+        await savePaymentParts(
+            currentVehicleId,
+            paymentPart1,
+            paymentPart2,
+            changed,
+            vehiclePaymentId,
+            vehicleIndex
+        );
     }
 
     if (vehicles.length === 0) {

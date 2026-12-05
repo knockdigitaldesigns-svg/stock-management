@@ -7,7 +7,7 @@ import { softwareDropdownOptions } from '../../constants/software';
 import { PAYMENT_MODES } from '../../constants/paymentModes';
 import { showGlobalError } from '../../context/ErrorContext';
 import { getTodayDate } from '../../utils/date';
-import { UserPlus, Car, Wrench, CreditCard, DollarSign, MapPin } from 'lucide-react';
+import { UserPlus, Car, Wrench, CreditCard, DollarSign, MapPin, Plus, Trash2 } from 'lucide-react';
 
 const getDealerAssignedSoftware = (dealer) => {
     if (!dealer) return [];
@@ -155,6 +155,315 @@ const initialCourierPayment = {
     payment_notes: ''
 };
 
+const createCourierTransactionEntry = () => ({
+    request_key: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    transaction_type: 'new',
+    transaction_id: '',
+    original_transaction_amount: '',
+    amount: '',
+    payment_mode: '',
+    payment_date: getTodayDate(),
+    lookup: null
+});
+
+const getTransactionAllocationTotal = (entries) => {
+    const totalCents = entries.reduce(
+        (total, entry) => total + (currencyToCents(entry.amount) || 0),
+        0
+    );
+    return (totalCents / 100).toFixed(2);
+};
+
+const createCourierVehicleForm = (vehicle = {}) => {
+    const transactionEntries = Array.isArray(vehicle.payment_part2?.transaction_entries)
+        ? vehicle.payment_part2.transaction_entries.map((entry) => ({
+            ...createCourierTransactionEntry(),
+            ...entry,
+            request_key: entry.request_key || createCourierTransactionEntry().request_key,
+            payment_date: entry.payment_date || getTodayDate(),
+            original_transaction_amount: entry.original_transaction_amount
+                ?? entry.originalTransactionAmount
+                ?? (entry.transaction_type === 'new' ? entry.amount : '')
+        }))
+        : [createCourierTransactionEntry()];
+    const transactionTotal = transactionEntries.reduce(
+        (total, entry) => total + (Number(entry.amount) || 0),
+        0
+    );
+
+    return {
+        vehicle_record_id: vehicle.vehicle_record_id || vehicle.id || null,
+        vehicle_no: vehicle.vehicle_no || '',
+        vehicle_type_id: vehicle.vehicle_type_id ? String(vehicle.vehicle_type_id) : '',
+        device_model_id: vehicle.device_model_id ? String(vehicle.device_model_id) : '',
+        imei_no: vehicle.imei_no || '',
+        sim_no_1: vehicle.sim_no_1 || '',
+        sim_no_2: vehicle.sim_no_2 || '',
+        validity_id: vehicle.validity_id ? String(vehicle.validity_id) : '',
+        installation_person_type: vehicle.installation?.installation_person_type || vehicle.installation_person_type || 'Direct',
+        installation_person_id: vehicle.installation?.installation_person_id
+            ? String(vehicle.installation.installation_person_id)
+            : vehicle.installation_person_id ? String(vehicle.installation_person_id) : '',
+        installation_date: vehicle.installation?.installation_date || vehicle.installation_date || getTodayDate(),
+        lead_closure_by_user_id: vehicle.installation?.lead_closure_by_user_id
+            ? String(vehicle.installation.lead_closure_by_user_id)
+            : vehicle.lead_closure_by_user_id ? String(vehicle.lead_closure_by_user_id) : '',
+        totalSaleAmount: vehicle.payment_part1?.total_sale_amount
+            ?? vehicle.payment_part1?.totalSaleAmount
+            ?? vehicle.totalSaleAmount
+            ?? '',
+        deviceCharge: vehicle.payment_part2?.device_charge
+            ?? vehicle.payment_part2?.deviceCharge
+            ?? vehicle.deviceCharge
+            ?? '',
+        softwareCharge: vehicle.payment_part2?.software_charge
+            ?? vehicle.payment_part2?.softwareCharge
+            ?? vehicle.softwareCharge
+            ?? '',
+        technicianCharge: vehicle.payment_part2?.technician_charge
+            ?? vehicle.payment_part2?.technicianCharge
+            ?? vehicle.technicianCharge
+            ?? '',
+        simCharge: vehicle.payment_part2?.sim_charge
+            ?? vehicle.payment_part2?.simCharge
+            ?? vehicle.simCharge
+            ?? '',
+        courierCharge: vehicle.payment_part2?.courier_charge
+            ?? vehicle.payment_part2?.courierCharge
+            ?? vehicle.courierCharge
+            ?? '',
+        amountPaid: String(
+            vehicle.payment_part2?.amount_paid
+            ?? vehicle.payment_part2?.amountPaid
+            ?? transactionTotal
+        ),
+        transaction_entries: transactionEntries
+    };
+};
+
+const getCourierVehiclePaymentTotals = (vehicle) => {
+    const totalAmount = calculatePaymentTotals(vehicle).totalAmount;
+    const amountPaid = Number(vehicle.amountPaid) || 0;
+    const total = Number(totalAmount) || 0;
+    return {
+        totalAmount: total,
+        amountPaid,
+        amountPending: Math.max(0, total - amountPaid),
+        paymentStatus: amountPaid <= 0
+            ? 'Pending'
+            : amountPaid < total
+                ? 'Partially Paid'
+                : 'Paid'
+    };
+};
+
+const CourierVehicleWorkflow = ({
+    vehicle,
+    index,
+    saving,
+    isCreatingNewCustomer,
+    vehicleTypesList,
+    deviceModels,
+    validitiesList,
+    techniciansList,
+    dealersList,
+    closureUsersList,
+    paymentModes,
+    onChange,
+    onTransactionChange,
+    onAddTransaction,
+    onRemoveTransaction,
+    onLookupTransaction
+}) => {
+    const totals = getCourierVehiclePaymentTotals(vehicle);
+    const update = (field, value) => onChange(index, field, value);
+
+    return (
+        <div className="card p-3 mb-3 border shadow-sm" style={{ backgroundColor: '#f8fafc', borderColor: '#cbd5e1' }}>
+            <h6 className="font-weight-bold text-primary mb-3">VEHICLE {index + 1}</h6>
+            <div className="row">
+                <div className="col-md-6 mb-3">
+                    <label className="form-label small font-weight-bold">Vehicle No *</label>
+                    <input className="form-control" value={vehicle.vehicle_no} onChange={(event) => update('vehicle_no', event.target.value)} disabled={saving} />
+                </div>
+                <div className="col-md-6 mb-3">
+                    <label className="form-label small font-weight-bold">Vehicle Type *</label>
+                    <select className="form-control" value={vehicle.vehicle_type_id} onChange={(event) => update('vehicle_type_id', event.target.value)} disabled={saving}>
+                        <option value="">Select Vehicle Type</option>
+                        {vehicleTypesList.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                    </select>
+                </div>
+                <div className="col-md-6 mb-3">
+                    <label className="form-label small font-weight-bold">Device Model *</label>
+                    <select className="form-control" value={vehicle.device_model_id} onChange={(event) => update('device_model_id', event.target.value)} disabled={saving}>
+                        <option value="">Select Device Model</option>
+                        {deviceModels.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                    </select>
+                </div>
+                <div className="col-md-6 mb-3">
+                    <label className="form-label small font-weight-bold">IMEI No *</label>
+                    <input className="form-control" value={vehicle.imei_no} onChange={(event) => update('imei_no', event.target.value.replace(/\D/g, '').slice(0, 15))} maxLength={15} disabled={saving} />
+                </div>
+                <div className="col-md-6 mb-3">
+                    <label className="form-label small font-weight-bold">SIM No 1 *</label>
+                    <input className="form-control" value={vehicle.sim_no_1} onChange={(event) => update('sim_no_1', event.target.value.replace(/\D/g, '').slice(0, 13))} disabled={saving} />
+                </div>
+                <div className="col-md-6 mb-3">
+                    <label className="form-label small font-weight-bold">SIM No 2</label>
+                    <input className="form-control" value={vehicle.sim_no_2} onChange={(event) => update('sim_no_2', event.target.value.replace(/\D/g, '').slice(0, 13))} disabled={saving} />
+                </div>
+                <div className="col-md-6 mb-3">
+                    <label className="form-label small font-weight-bold">Validity *</label>
+                    <select className="form-control" value={vehicle.validity_id} onChange={(event) => update('validity_id', event.target.value)} disabled={saving}>
+                        <option value="">Select Validity</option>
+                        {validitiesList.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                    </select>
+                </div>
+            </div>
+
+            <h6 className="font-weight-bold text-primary mt-2 mb-3">INSTALLATION DETAILS</h6>
+            <div className="row">
+                <div className="col-md-6 mb-3">
+                    <label className="form-label small font-weight-bold">Installation Type</label>
+                    <select
+                        className="form-control"
+                        value={isCreatingNewCustomer ? 'Direct' : vehicle.installation_person_type}
+                        onChange={(event) => update('installation_person_type', event.target.value)}
+                        disabled={saving || isCreatingNewCustomer}
+                    >
+                        <option value="Direct">Direct</option>
+                        {!isCreatingNewCustomer && <option value="Technician">Technician</option>}
+                        {!isCreatingNewCustomer && <option value="Onsite Dealer">Onsite Dealer</option>}
+                        {!isCreatingNewCustomer && <option value="Offsite Dealer">Offsite Dealer</option>}
+                    </select>
+                </div>
+                {!isCreatingNewCustomer && vehicle.installation_person_type !== 'Direct' && (
+                    <div className="col-md-6 mb-3">
+                        <label className="form-label small font-weight-bold">Installation Person *</label>
+                        <select className="form-control" value={vehicle.installation_person_id} onChange={(event) => update('installation_person_id', event.target.value)} disabled={saving}>
+                            <option value="">Select Person</option>
+                            {(vehicle.installation_person_type === 'Technician'
+                                ? techniciansList.map((person) => ({ id: person.id, name: person.technician_name }))
+                                : dealersList.filter((person) => String(person.installation_status || '').toLowerCase() ===
+                                    (vehicle.installation_person_type === 'Onsite Dealer' ? 'onsite' : 'offsite'))
+                                    .map((person) => ({ id: person.id, name: person.dealer_name }))
+                            ).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
+                        </select>
+                    </div>
+                )}
+                <div className="col-md-6 mb-3">
+                    <label className="form-label small font-weight-bold">Installation Date *</label>
+                    <DateInput className="form-control" value={vehicle.installation_date} onChange={(value) => update('installation_date', value)} disabled={saving} />
+                </div>
+                <div className="col-md-6 mb-3">
+                    <label className="form-label small font-weight-bold">Lead Closure By</label>
+                    <select className="form-control" value={vehicle.lead_closure_by_user_id} onChange={(event) => update('lead_closure_by_user_id', event.target.value)} disabled={saving}>
+                        <option value="">Select User</option>
+                        {closureUsersList.map((item) => <option key={item.id} value={item.id}>{item.employee_name || item.username}</option>)}
+                    </select>
+                </div>
+            </div>
+
+            <h6 className="font-weight-bold text-primary mt-2 mb-3">PAYMENT PART 1 — TRANSACTIONS</h6>
+            <div className="form-group">
+                <label className="form-label small font-weight-bold">Total Sale Amount *</label>
+                <input type="number" min="0" step="0.01" className="form-control" value={vehicle.totalSaleAmount} onChange={(event) => update('totalSaleAmount', event.target.value)} disabled={saving} />
+            </div>
+            {(vehicle.transaction_entries || []).map((entry, entryIndex) => (
+                <div key={entry.request_key} className="row align-items-end border rounded p-2 mb-2 bg-white">
+                    <div className="col-md-1 mb-2">
+                        <label className="form-label small">Type</label>
+                        <select className="form-control" value={entry.transaction_type} onChange={(event) => onTransactionChange(index, entryIndex, 'transaction_type', event.target.value)} disabled={saving}>
+                            <option value="new">New Transaction</option>
+                            <option value="existing">Existing Transaction</option>
+                            <option value="none">Cash / No Transaction ID</option>
+                        </select>
+                    </div>
+                    <div className="col-md-2 mb-2">
+                        <label className="form-label small">Transaction ID</label>
+                        <input className="form-control" value={entry.transaction_id} onChange={(event) => onTransactionChange(index, entryIndex, 'transaction_id', event.target.value.replace(/\D/g, '').slice(0, 6))} onBlur={() => onLookupTransaction(index, entryIndex)} disabled={saving || entry.transaction_type === 'none'} maxLength={6} inputMode="numeric" />
+                    </div>
+                    {entry.transaction_type === 'new' && (
+                        <div className="col-md-2 mb-2">
+                            <label className="form-label small">Original Amount</label>
+                            <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                className="form-control"
+                                value={entry.original_transaction_amount}
+                                onChange={(event) => onTransactionChange(index, entryIndex, 'original_transaction_amount', event.target.value)}
+                                disabled={saving}
+                            />
+                        </div>
+                    )}
+                    <div className="col-md-2 mb-2">
+                        <label className="form-label small">Allocation Amount</label>
+                        <input type="number" min="0" step="0.01" className="form-control" value={entry.amount} onChange={(event) => onTransactionChange(index, entryIndex, 'amount', event.target.value)} disabled={saving || (entry.transaction_type === 'existing' && Number(entry.lookup?.available_balance) <= 0)} />
+                    </div>
+                    <div className="col-md-2 mb-2">
+                        <label className="form-label small">Payment Mode</label>
+                        <select className="form-control" value={entry.payment_mode} onChange={(event) => onTransactionChange(index, entryIndex, 'payment_mode', event.target.value)} disabled={saving}>
+                            <option value="">Select Mode</option>
+                            {paymentModes.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+                        </select>
+                    </div>
+                    <div className="col-md-2 mb-2">
+                        <label className="form-label small">Payment Date</label>
+                        <DateInput className="form-control" value={entry.payment_date} onChange={(value) => onTransactionChange(index, entryIndex, 'payment_date', value)} disabled={saving} />
+                    </div>
+                    <div className="col-md-1 mb-2 d-flex gap-2">
+                        <button type="button" className="btn btn-outline-danger" onClick={() => onRemoveTransaction(index, entryIndex)} disabled={saving || vehicle.transaction_entries.length <= 1} aria-label="Remove transaction">
+                            <Trash2 size={16} />
+                        </button>
+                    </div>
+                    {entry.lookup && entry.transaction_type === 'existing' && (
+                        <div className="col-12 small text-muted">
+                            Original: ₹{Number(entry.lookup.original_amount).toFixed(2)} · Allocated: ₹{Number(entry.lookup.already_allocated).toFixed(2)} · Available: ₹{Number(entry.lookup.available_balance).toFixed(2)}
+                        </div>
+                    )}
+                </div>
+            ))}
+            <button type="button" className="btn btn-outline-primary btn-sm mb-3" onClick={() => onAddTransaction(index)} disabled={saving}>
+                <Plus size={15} /> Add Transaction ID
+            </button>
+
+            <h6 className="font-weight-bold text-primary mt-2 mb-3">PAYMENT PART 2 — CHARGES</h6>
+            <div className="row">
+                {[
+                    ['Device Charge', 'deviceCharge'],
+                    ['Technician Charge', 'technicianCharge'],
+                    ['SIM Charge', 'simCharge'],
+                    ['Software Charge', 'softwareCharge'],
+                    ['Courier Charge', 'courierCharge']
+                ].map(([label, field]) => (
+                    <div className="col-md-4 mb-3" key={field}>
+                        <label className="form-label small font-weight-bold">{label}</label>
+                        <input type="number" min="0" step="0.01" className="form-control" value={vehicle[field]} onChange={(event) => update(field, event.target.value)} disabled={saving} />
+                    </div>
+                ))}
+                <div className="col-md-4 mb-3"><strong>Total Amount</strong><div>₹{totals.totalAmount.toFixed(2)}</div></div>
+                <div className="col-md-4 mb-3">
+                    <label className="form-label small font-weight-bold">Amount Paid</label>
+                    <input
+                        type="number"
+                        min="0"
+                        max={totals.totalAmount}
+                        step="0.01"
+                        className="form-control"
+                        value={vehicle.amountPaid}
+                        onChange={(event) => update('amountPaid', event.target.value)}
+                        disabled={saving}
+                    />
+                    <small className="text-muted">Must match the transaction allocations.</small>
+                </div>
+                <div className="col-md-4 mb-3"><strong>Amount Pending</strong><div>₹{totals.amountPending.toFixed(2)}</div></div>
+                <div className="col-md-4 mb-3"><strong>Payment Status</strong><div>{totals.paymentStatus}</div></div>
+            </div>
+        </div>
+    );
+};
+
 const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
     const isEdit = Boolean(editData);
 
@@ -179,17 +488,20 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
 
     // New Customer Form State
     const [newCustomerForm, setNewCustomerForm] = useState(initialNewCustomerForm);
+    const [vehicleCount, setVehicleCount] = useState(1);
+    const [vehicleForms, setVehicleForms] = useState([createCourierVehicleForm()]);
+    const [existingCustomerVehicles, setExistingCustomerVehicles] = useState([]);
 
     // Device Fields
     const [deviceCount, setDeviceCount]         = useState(1);
     const [deviceRows, setDeviceRows]           = useState([
-        { id: 1, device_model_id: '', device_id: '' }
+        { id: 1, device_model_id: '', device_id: '', vehicle_index: 0 }
     ]);
     
     // SIM Fields
     const [simCount, setSimCount]               = useState(1);
     const [simRows, setSimRows]                 = useState([
-        { id: 1, sim_type: '', sim_id: '' }
+        { id: 1, sim_type: '', sim_id: '', vehicle_index: 0 }
     ]);
 
     // Shared / Metadata Fields
@@ -226,7 +538,9 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
     const showPaymentWorkflowSections = showCustomerWorkflowSections ||
         courierToPerson === 'Dealer' || courierToPerson === 'Technician';
     const selectedCustomerDetails = customersList.find((customer) => String(customer.id) === String(selectedCustomer));
-    const paymentMismatchError = getPaymentMismatchError(newCustomerForm);
+    const paymentMismatchError = showCustomerWorkflowSections
+        ? vehicleForms.map(getPaymentMismatchError).find(Boolean) || ''
+        : getPaymentMismatchError(newCustomerForm);
 
     const triggerError = (msg) => {
         setError(msg);
@@ -294,10 +608,13 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
         );
     };
 
-    const handleCustomerSelection = (value) => {
+    const handleCustomerSelection = async (value) => {
         setSelectedCustomer(value);
+        setExistingCustomerVehicles([]);
         if (value === '__create_new__') {
             setNewCustomerForm(initialNewCustomerForm);
+            setVehicleCount(1);
+            setVehicleForms([createCourierVehicleForm()]);
             setDeliveryAddress({
                 ...initialDeliveryAddress,
                 delivery_city: '',
@@ -310,6 +627,8 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
         const customer = customersList.find((item) => String(item.id) === String(value));
         if (!customer) {
             setNewCustomerForm(initialNewCustomerForm);
+            setVehicleCount(1);
+            setVehicleForms([createCourierVehicleForm()]);
             setDeliveryAddress(initialDeliveryAddress);
             setSameAsCustomerDetailsAddress(false);
             return;
@@ -326,7 +645,19 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             pincode: customer.pincode || '',
             installation_person_type: 'Direct'
         });
+        setVehicleCount(1);
+        setVehicleForms([createCourierVehicleForm()]);
         populateDeliveryAddress('Customer', value);
+        try {
+            const response = await api.get(`/customers/details.php?customer_id=${encodeURIComponent(value)}`);
+            if (!response.data?.success) {
+                throw new Error(response.data?.message || 'Failed to load the selected customer details.');
+            }
+            const details = response.data?.data || {};
+            setExistingCustomerVehicles(Array.isArray(details.vehicles) ? details.vehicles : []);
+        } catch (requestError) {
+            triggerError(requestError.response?.data?.message || requestError.message || 'Failed to load the selected customer details.');
+        }
     };
 
     const handleRecipientTypeChange = (type) => {
@@ -334,8 +665,127 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
         setSelectedDealer('');
         setSelectedTechnician('');
         setSelectedCustomer('');
+        setExistingCustomerVehicles([]);
+        setVehicleCount(1);
+        setVehicleForms([createCourierVehicleForm()]);
         setDeliveryAddress(initialDeliveryAddress);
         setSameAsCustomerDetailsAddress(false);
+    };
+
+    const handleVehicleCountChange = (value) => {
+        const digits = String(value).replace(/\D/g, '');
+        setVehicleCount(digits);
+        const count = Number(digits);
+        if (!Number.isSafeInteger(count) || count < 1) return;
+        setVehicleForms((previous) => {
+            if (previous.length === count) return previous;
+            if (count < previous.length) return previous.slice(0, count);
+            return [
+                ...previous,
+                ...Array.from({ length: count - previous.length }, () => createCourierVehicleForm())
+            ];
+        });
+    };
+
+    const handleVehicleChange = (vehicleIndex, field, value) => {
+        setVehicleForms((previous) => previous.map((vehicle, index) => (
+            index === vehicleIndex ? { ...vehicle, [field]: value } : vehicle
+        )));
+        setError('');
+    };
+
+    const handleVehicleTransactionChange = (vehicleIndex, entryIndex, field, value) => {
+        setVehicleForms((previous) => previous.map((vehicle, index) => {
+            if (index !== vehicleIndex) return vehicle;
+            const transactionEntries = vehicle.transaction_entries.map((entry, currentEntryIndex) => (
+                currentEntryIndex === entryIndex
+                    ? {
+                        ...entry,
+                        [field]: value,
+                        ...(field === 'transaction_type'
+                            ? {
+                                lookup: null,
+                                original_transaction_amount: value === 'new' ? '' : null
+                            }
+                            : field === 'transaction_id'
+                                ? { lookup: null }
+                                : field === 'amount' &&
+                                    entry.transaction_type === 'new' &&
+                                    !entry.original_transaction_amount
+                                    ? { original_transaction_amount: value }
+                                    : {})
+                    }
+                    : entry
+            ));
+            return {
+                ...vehicle,
+                transaction_entries: transactionEntries,
+                amountPaid: getTransactionAllocationTotal(transactionEntries)
+            };
+        }));
+        setError('');
+    };
+
+    const addVehicleTransaction = (vehicleIndex) => {
+        setVehicleForms((previous) => previous.map((vehicle, index) => (
+            index === vehicleIndex
+                ? {
+                    ...vehicle,
+                    transaction_entries: [...vehicle.transaction_entries, createCourierTransactionEntry()],
+                    amountPaid: getTransactionAllocationTotal(vehicle.transaction_entries)
+                }
+                : vehicle
+        )));
+    };
+
+    const removeVehicleTransaction = (vehicleIndex, entryIndex) => {
+        setVehicleForms((previous) => previous.map((vehicle, index) => {
+            if (index !== vehicleIndex || vehicle.transaction_entries.length <= 1) return vehicle;
+            const transactionEntries = vehicle.transaction_entries.filter(
+                (_, currentIndex) => currentIndex !== entryIndex
+            );
+            return {
+                ...vehicle,
+                transaction_entries: transactionEntries,
+                amountPaid: getTransactionAllocationTotal(transactionEntries)
+            };
+        }));
+    };
+
+    const lookupVehicleTransaction = async (vehicleIndex, entryIndex) => {
+        const entry = vehicleForms[vehicleIndex]?.transaction_entries?.[entryIndex];
+        if (!entry || entry.transaction_type !== 'existing' || !entry.transaction_id) return;
+        if (!/^\d{6}$/.test(entry.transaction_id)) {
+            handleVehicleTransactionChange(vehicleIndex, entryIndex, 'lookup', null);
+            return;
+        }
+        try {
+            const response = await api.get(`/courier/lookup_transaction.php?transaction_id=${encodeURIComponent(entry.transaction_id)}`);
+            if (!response.data?.success) {
+                throw new Error(response.data?.message || 'Transaction could not be found.');
+            }
+            const transaction = response.data?.data || {};
+            setVehicleForms((previous) => previous.map((vehicle, index) => index === vehicleIndex
+                ? {
+                    ...vehicle,
+                    transaction_entries: vehicle.transaction_entries.map((currentEntry, currentEntryIndex) => (
+                        currentEntryIndex === entryIndex && currentEntry.transaction_id === entry.transaction_id
+                            ? {
+                                ...currentEntry,
+                                lookup: transaction,
+                                original_transaction_amount: transaction.original_amount,
+                                amount: currentEntry.amount || '',
+                                payment_mode: currentEntry.payment_mode || transaction.payment_mode || ''
+                            }
+                            : currentEntry
+                    ))
+                }
+                : vehicle
+            ));
+        } catch (requestError) {
+            handleVehicleTransactionChange(vehicleIndex, entryIndex, 'lookup', null);
+            triggerError(requestError.response?.data?.message || requestError.message || 'Transaction could not be found.');
+        }
     };
 
     const handleNewCustomerChange = (e) => {
@@ -395,7 +845,8 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                     newRows.push({
                         id: Date.now() + i,
                         device_model_id: '',
-                        device_id: ''
+                        device_id: '',
+                        vehicle_index: 0
                     });
                 }
                 return newRows;
@@ -419,7 +870,8 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                     newRows.push({
                         id: Date.now() + i,
                         sim_type: '',
-                        sim_id: ''
+                        sim_id: '',
+                        vehicle_index: 0
                     });
                 }
                 return newRows;
@@ -505,6 +957,37 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             } catch (e) {
                 console.error('Failed to parse saved courier workflow data', e);
             }
+            const legacyTransactionEntries = savedRequestData.step4?.transactionId
+                ? [{
+                    transaction_type: 'new',
+                    transaction_id: savedRequestData.step4.transactionId,
+                    amount: savedRequestData.step5?.amountPaid || '',
+                    payment_mode: savedRequestData.step4.paymentMode || '',
+                    payment_date: savedRequestData.step5?.paymentDate || getTodayDate()
+                }]
+                : [];
+            const savedVehicles = Array.isArray(savedRequestData.vehicles) && savedRequestData.vehicles.length
+                ? savedRequestData.vehicles
+                : (savedRequestData.step2 ? [{
+                    ...savedRequestData.step2,
+                    installation: savedRequestData.step3,
+                    payment_part1: savedRequestData.step4 ? {
+                        total_sale_amount: savedRequestData.step4.totalSaleAmount,
+                        transaction_id: savedRequestData.step4.transactionId,
+                        payment_mode: savedRequestData.step4.paymentMode
+                    } : null,
+                    payment_part2: savedRequestData.step5 ? {
+                        ...savedRequestData.step5,
+                        transaction_entries: legacyTransactionEntries
+                    } : null
+                }] : []);
+            if (savedVehicles.length) {
+                setVehicleCount(Number(savedRequestData.vehicle_count || savedVehicles.length));
+                setVehicleForms(savedVehicles.map(createCourierVehicleForm));
+            } else {
+                setVehicleCount(1);
+                setVehicleForms([createCourierVehicleForm()]);
+            }
             const savedPayment = savedRequestData.payment_workflow || savedRequestData;
             if (toPerson === 'Dealer' || toPerson === 'Technician') {
                 setNewCustomerForm({
@@ -574,6 +1057,18 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                 }
             } else if (toPerson === 'Customer') {
                 setSelectedCustomer(editData.customer_id ? String(editData.customer_id) : '');
+                if (editData.customer_id) {
+                    api.get(`/customers/details.php?customer_id=${encodeURIComponent(editData.customer_id)}`)
+                        .then((response) => {
+                            if (response.data?.success) {
+                                const details = response.data?.data || {};
+                                setExistingCustomerVehicles(Array.isArray(details.vehicles) ? details.vehicles : []);
+                            }
+                        })
+                        .catch((requestError) => {
+                            console.error('Failed to load customer vehicles for courier edit', requestError);
+                        });
+                }
                 try {
                     const parsed = typeof editData.new_customer_data === 'string'
                         ? JSON.parse(editData.new_customer_data)
@@ -624,10 +1119,20 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             setSimCount(editData.sim_count ? Number(editData.sim_count) : 1);
 
             setDeviceRows([
-                { id: 1, device_model_id: editData.device_model_id ? String(editData.device_model_id) : '', device_id: editData.device_id ? String(editData.device_id) : '' }
+                {
+                    id: 1,
+                    device_model_id: editData.device_model_id ? String(editData.device_model_id) : '',
+                    device_id: editData.device_id ? String(editData.device_id) : '',
+                    vehicle_index: Number(editData.device_vehicle_index || 0)
+                }
             ]);
             setSimRows([
-                { id: 1, sim_type: editData.sim_type || '', sim_id: editData.sim_id ? String(editData.sim_id) : '' }
+                {
+                    id: 1,
+                    sim_type: editData.sim_type || '',
+                    sim_id: editData.sim_id ? String(editData.sim_id) : '',
+                    vehicle_index: Number(editData.sim_vehicle_index || 0)
+                }
             ]);
 
             setSoftware(editData.software || '');
@@ -661,15 +1166,18 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             setSelectedTechnician('');
             setSelectedCustomer('');
             setNewCustomerForm(initialNewCustomerForm);
+            setVehicleCount(1);
+            setVehicleForms([createCourierVehicleForm()]);
+            setExistingCustomerVehicles([]);
             setSameAsCustomerDetailsAddress(false);
             setAssetType('device');
             setDeviceCount(1);
             setSimCount(1);
             setDeviceRows([
-                { id: 1, device_model_id: '', device_id: '' }
+                { id: 1, device_model_id: '', device_id: '', vehicle_index: 0 }
             ]);
             setSimRows([
-                { id: 1, sim_type: '', sim_id: '' }
+                { id: 1, sim_type: '', sim_id: '', vehicle_index: 0 }
             ]);
             setSoftware('');
             setCourierDate(getTodayDate());
@@ -715,6 +1223,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
     }, [selectedDealer, courierToPerson]);
 
     const isApproved = isEdit && editData?.approval_status === 'Approved';
+    const isVerificationLinked = Boolean(editData?.requires_customer_verification);
     const isSupportedPerson = true;
 
     const handleSubmit = async (e) => {
@@ -781,6 +1290,110 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             return;
         }
 
+        if (showCustomerWorkflowSections) {
+            if (!/^[1-9]\d*$/.test(String(vehicleCount)) || !Number.isSafeInteger(Number(vehicleCount)) ||
+                vehicleForms.length !== Number(vehicleCount)) {
+                triggerError('Total Vehicle Count must be a positive integer.');
+                return;
+            }
+            for (let index = 0; index < vehicleForms.length; index += 1) {
+                const vehicle = vehicleForms[index];
+                if (!vehicle.vehicle_no.trim() || !vehicle.vehicle_type_id || !vehicle.device_model_id ||
+                    !/^\d{15}$/.test(vehicle.imei_no) || !vehicle.sim_no_1 || !vehicle.validity_id) {
+                    triggerError(`Complete the required vehicle details for Vehicle ${index + 1}.`);
+                    return;
+                }
+                if (!vehicle.installation_date ||
+                    (vehicle.installation_person_type !== 'Direct' && !vehicle.installation_person_id)) {
+                    triggerError(`Complete the installation details for Vehicle ${index + 1}.`);
+                    return;
+                }
+
+                const saleCents = currencyToCents(vehicle.totalSaleAmount);
+                const chargeCents = [
+                    vehicle.deviceCharge,
+                    vehicle.softwareCharge,
+                    vehicle.technicianCharge,
+                    vehicle.simCharge,
+                    vehicle.courierCharge
+                ].map(currencyToCents);
+                if (saleCents === null || saleCents <= 0 || chargeCents.some((amount) => amount === null || amount < 0)) {
+                    triggerError(`Enter valid non-negative payment amounts for Vehicle ${index + 1}.`);
+                    return;
+                }
+                const payableCents = chargeCents.reduce((total, amount) => total + amount, 0) || saleCents;
+                const enteredTransactions = vehicle.transaction_entries.filter((entry) => (
+                    String(entry.amount || '').trim() !== '' ||
+                    String(entry.transaction_id || '').trim() !== '' ||
+                    String(entry.payment_mode || '').trim() !== ''
+                ));
+                const allocationsCents = enteredTransactions.reduce((total, entry) => {
+                    const amount = currencyToCents(entry.amount);
+                    return amount === null ? null : total + amount;
+                }, 0);
+                if (allocationsCents === null || allocationsCents < 0 || allocationsCents > payableCents) {
+                    triggerError(`Transaction allocations cannot exceed the payable amount for Vehicle ${index + 1}.`);
+                    return;
+                }
+                const amountPaidCents = currencyToCents(vehicle.amountPaid);
+                if (amountPaidCents === null || amountPaidCents < 0 || amountPaidCents !== allocationsCents) {
+                    triggerError(`Amount Paid must match the transaction allocations for Vehicle ${index + 1}.`);
+                    return;
+                }
+                for (let entryIndex = 0; entryIndex < vehicle.transaction_entries.length; entryIndex += 1) {
+                    const entry = vehicle.transaction_entries[entryIndex];
+                    if (!String(entry.amount || '').trim() &&
+                        !String(entry.transaction_id || '').trim() &&
+                        !String(entry.payment_mode || '').trim()) continue;
+                    const amountCents = currencyToCents(entry.amount);
+                    if (amountCents === null || amountCents <= 0 || !entry.payment_mode) {
+                        triggerError(`Enter a valid amount and payment mode for Vehicle ${index + 1}, transaction ${entryIndex + 1}.`);
+                        return;
+                    }
+                    if (entry.transaction_type === 'none') {
+                        if (entry.payment_mode !== 'Cash' || entry.transaction_id) {
+                            triggerError(`Cash / No Transaction ID can only use Cash mode for Vehicle ${index + 1}.`);
+                            return;
+                        }
+                    } else if (!/^\d{6}$/.test(entry.transaction_id)) {
+                        triggerError(`Transaction ID must contain exactly 6 digits for Vehicle ${index + 1}, transaction ${entryIndex + 1}.`);
+                        return;
+                    } else if (entry.payment_mode === 'Cash') {
+                        triggerError('Cash payments must use the Cash / No Transaction ID option.');
+                        return;
+                    }
+                    if (entry.transaction_type === 'new') {
+                        const originalAmountCents = currencyToCents(entry.original_transaction_amount);
+                        if (originalAmountCents === null || originalAmountCents < amountCents) {
+                            triggerError(`Original transaction amount must cover the allocation for Vehicle ${index + 1}, transaction ${entryIndex + 1}.`);
+                            return;
+                        }
+                    }
+                    if (entry.transaction_type === 'existing' &&
+                        (!entry.lookup || amountCents > currencyToCents(entry.lookup.available_balance))) {
+                        triggerError(`Existing transaction ${entry.transaction_id} has insufficient or unverified balance.`);
+                        return;
+                    }
+                }
+            }
+            if (paymentMismatchError) {
+                triggerError(paymentMismatchError);
+                return;
+            }
+            if ((assetType === 'device' || assetType === 'both') &&
+                deviceRows.some((row) => !Number.isInteger(Number(row.vehicle_index)) ||
+                    Number(row.vehicle_index) < 0 || Number(row.vehicle_index) >= Number(vehicleCount))) {
+                triggerError('Assign every selected device to a vehicle.');
+                return;
+            }
+            if ((assetType === 'sim' || assetType === 'both') &&
+                simRows.some((row) => !Number.isInteger(Number(row.vehicle_index)) ||
+                    Number(row.vehicle_index) < 0 || Number(row.vehicle_index) >= Number(vehicleCount))) {
+                triggerError('Assign every selected SIM to a vehicle.');
+                return;
+            }
+        }
+
         const saleAmountCents = currencyToCents(newCustomerForm.totalSaleAmount);
         const amountPaidCents = currencyToCents(newCustomerForm.amountPaid);
         const chargeValuesCents = [
@@ -805,39 +1418,42 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
         const amountPaid = Number(newCustomerForm.amountPaid) || 0;
         const hasPaymentData = saleAmount > 0 || paymentMode || transactionId ||
             totalCharges > 0 || amountPaid > 0;
-        if (saleAmountCents === null || amountPaidCents === null || chargeValuesCents.some((amount) => amount === null)) {
+        if (!showCustomerWorkflowSections &&
+            (saleAmountCents === null || amountPaidCents === null || chargeValuesCents.some((amount) => amount === null))) {
             triggerError('Payment amounts and charges must be valid currency amounts.');
             return;
         }
-        if (saleAmount < 0 || chargeValues.some((charge) => charge < 0) || amountPaid < 0) {
+        if (!showCustomerWorkflowSections &&
+            (saleAmount < 0 || chargeValues.some((charge) => charge < 0) || amountPaid < 0)) {
             triggerError('Payment amounts and charges cannot be negative.');
             return;
         }
-        if (paymentMismatchError) {
+        if (!showCustomerWorkflowSections && paymentMismatchError) {
             triggerError(paymentMismatchError);
             return;
         }
-        if (hasPaymentData && saleAmount <= 0) {
+        if (!showCustomerWorkflowSections && hasPaymentData && saleAmount <= 0) {
             triggerError('Total Sale Amount is required when entering payment details.');
             return;
         }
-        if (chargeValuesCents.some((charge) => charge > saleAmountCents)) {
+        if (!showCustomerWorkflowSections && chargeValuesCents.some((charge) => charge > saleAmountCents)) {
             triggerError('An individual charge cannot exceed Total Sale Amount.');
             return;
         }
-        if (amountPaidCents > (totalChargesCents > 0 ? totalChargesCents : saleAmountCents)) {
+        if (!showCustomerWorkflowSections &&
+            amountPaidCents > (totalChargesCents > 0 ? totalChargesCents : saleAmountCents)) {
             triggerError('Amount Paid cannot exceed Total Amount.');
             return;
         }
-        if (transactionId && !/^\d{6}$/.test(transactionId)) {
+        if (!showCustomerWorkflowSections && transactionId && !/^\d{6}$/.test(transactionId)) {
             triggerError('Transaction ID must contain exactly 6 digits.');
             return;
         }
-        if (transactionId && !paymentMode) {
+        if (!showCustomerWorkflowSections && transactionId && !paymentMode) {
             triggerError('Payment Mode is required when Transaction ID is entered.');
             return;
         }
-        if (paymentMode && paymentMode !== 'Cash' && !transactionId) {
+        if (!showCustomerWorkflowSections && paymentMode && paymentMode !== 'Cash' && !transactionId) {
             triggerError('Transaction ID is required for the selected Payment Mode.');
             return;
         }
@@ -913,11 +1529,19 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
 
         try {
             const devicesPayload = (assetType === 'device' || assetType === 'both')
-                ? deviceRows.map(r => ({ device_model_id: Number(r.device_model_id), device_id: Number(r.device_id) }))
+                ? deviceRows.map(r => ({
+                    device_model_id: Number(r.device_model_id),
+                    device_id: Number(r.device_id),
+                    vehicle_index: Number(r.vehicle_index)
+                }))
                 : [];
 
             const simsPayload = (assetType === 'sim' || assetType === 'both')
-                ? simRows.map(r => ({ sim_type: r.sim_type, sim_id: Number(r.sim_id) }))
+                ? simRows.map(r => ({
+                    sim_type: r.sim_type,
+                    sim_id: Number(r.sim_id),
+                    vehicle_index: Number(r.vehicle_index)
+                }))
                 : [];
 
             const paymentWorkflowData = {
@@ -943,6 +1567,74 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                     cashToEt: Boolean(newCustomerForm.cashToEt)
                 }
             };
+            const vehicleWorkflowData = vehicleForms.map((vehicle) => {
+                const totals = getCourierVehiclePaymentTotals(vehicle);
+                const transactionEntries = vehicle.transaction_entries.filter((entry) => (
+                    String(entry.amount || '').trim() !== '' ||
+                    String(entry.transaction_id || '').trim() !== '' ||
+                    String(entry.payment_mode || '').trim() !== ''
+                )).map((entry) => ({
+                    request_key: entry.request_key,
+                    transaction_type: entry.transaction_type,
+                    transaction_id: entry.transaction_type === 'none' ? null : entry.transaction_id,
+                    original_transaction_amount: entry.transaction_type === 'none'
+                        ? null
+                        : entry.transaction_type === 'new'
+                            ? Number(entry.original_transaction_amount || entry.amount)
+                            : Number(entry.lookup?.original_amount),
+                    allocation_amount: Number(entry.amount),
+                    amount: Number(entry.amount),
+                    payment_mode: entry.payment_mode,
+                    payment_date: entry.payment_date
+                }));
+                const firstTransaction = transactionEntries[0] || {};
+                return {
+                    vehicle_record_id: vehicle.vehicle_record_id,
+                    vehicle_no: vehicle.vehicle_no.trim(),
+                    vehicle_type_id: Number(vehicle.vehicle_type_id),
+                    device_model_id: Number(vehicle.device_model_id),
+                    imei_no: vehicle.imei_no,
+                    sim_no_1: vehicle.sim_no_1,
+                    sim_no_2: vehicle.sim_no_2 || '',
+                    validity_id: Number(vehicle.validity_id),
+                    changed: { vehicle: true, installation: true, paymentPart1: true, paymentPart2: true },
+                    installation: {
+                        installation_person_type: isCreatingNewCustomer ? 'Direct' : vehicle.installation_person_type,
+                        installation_person_id: isCreatingNewCustomer || !vehicle.installation_person_id
+                            ? null
+                            : Number(vehicle.installation_person_id),
+                        installation_date: vehicle.installation_date,
+                        lead_closure_by_user_id: vehicle.lead_closure_by_user_id
+                            ? Number(vehicle.lead_closure_by_user_id)
+                            : null
+                    },
+                    payment_part1: {
+                        total_sale_amount: Number(vehicle.totalSaleAmount),
+                        transaction_id: firstTransaction.transaction_id || null,
+                        payment_mode: firstTransaction.payment_mode || null,
+                        transaction_type: firstTransaction.transaction_type === 'none'
+                            ? ''
+                            : firstTransaction.transaction_type || '',
+                        original_transaction_amount: firstTransaction.original_transaction_amount ?? null,
+                        allocation_amount: firstTransaction.allocation_amount ?? null
+                    },
+                    payment_part2: {
+                        total_sale_amount: Number(vehicle.totalSaleAmount),
+                        transaction_id: firstTransaction.transaction_id || null,
+                        payment_mode: firstTransaction.payment_mode || null,
+                        device_charge: Number(vehicle.deviceCharge) || 0,
+                        software_charge: Number(vehicle.softwareCharge) || 0,
+                        technician_charge: Number(vehicle.technicianCharge) || 0,
+                        sim_charge: Number(vehicle.simCharge) || 0,
+                        courier_charge: Number(vehicle.courierCharge) || 0,
+                        total_amount: totals.totalAmount,
+                        amount_paid: totals.amountPaid,
+                        amount_pending: totals.amountPending,
+                        payment_status: totals.paymentStatus,
+                        transaction_entries: transactionEntries
+                    }
+                };
+            });
             const customerWorkflowData = showCustomerWorkflowSections ? {
                 step1: {
                     platform_id: getSoftwarePlatformId() ? Number(getSoftwarePlatformId()) : null,
@@ -953,30 +1645,13 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                     location: isCreatingNewCustomer ? newCustomerForm.location.trim() : selectedCustomerDetails?.location || '',
                     pincode: isCreatingNewCustomer ? newCustomerForm.pincode.trim() : selectedCustomerDetails?.pincode || ''
                 },
-                step2: {
-                    vehicle_no: newCustomerForm.vehicle_no.trim(),
-                    vehicle_type_id: newCustomerForm.vehicle_type_id ? Number(newCustomerForm.vehicle_type_id) : null,
-                    device_model_id: newCustomerForm.vehicle_device_model_id ? Number(newCustomerForm.vehicle_device_model_id) : null,
-                    imei_no: newCustomerForm.vehicle_imei_no.trim(),
-                    sim_no_1: newCustomerForm.vehicle_sim_no_1.trim(),
-                    sim_no_2: newCustomerForm.vehicle_sim_no_2.trim(),
-                    validity_id: newCustomerForm.validity_id ? Number(newCustomerForm.validity_id) : null
-                },
-                step3: {
-                    installation_person_type: isCreatingNewCustomer ? 'Direct' : newCustomerForm.installation_person_type,
-                    installation_person_id: isCreatingNewCustomer || !newCustomerForm.installation_person_id
-                        ? null
-                        : Number(newCustomerForm.installation_person_id),
-                    installation_date: newCustomerForm.installation_date,
-                    lead_closure_by_user_id: newCustomerForm.lead_closure_by_user_id ? Number(newCustomerForm.lead_closure_by_user_id) : null
-                },
-                ...paymentWorkflowData
+                vehicle_count: Number(vehicleCount),
+                vehicles: vehicleWorkflowData
             } : null;
             const requestWorkflowData = customerWorkflowData ||
                 ((courierToPerson === 'Dealer' || courierToPerson === 'Technician') && (hasPaymentData || isEdit)
                     ? { payment_workflow: paymentWorkflowData }
                     : null);
-
             const payload = {
                 courier_to_person: courierToPerson,
                 dealer_id: courierToPerson === 'Dealer' ? Number(selectedDealer) : null,
@@ -1037,6 +1712,15 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                 <form onSubmit={handleSubmit} className="courier-modal-form">
                     
                     {error && <div className="alert alert-danger mb-3">{error}</div>}
+                    {isApproved && (
+                        <div className="alert alert-info mb-3">
+                            {isVerificationLinked
+                                ? (isApproved
+                                    ? 'This request is linked to customer verification. Saving reopens it for Admin review; existing customer data stays in place until approval, and recipient and assets cannot be changed here.'
+                                    : 'This request is linked to customer verification. Saving updates the pending verification for Admin review; recipient and assets cannot be changed here.')
+                                : 'Saving this edit will send the request back for Admin approval. Existing allocations stay unchanged until approval.'}
+                        </div>
+                    )}
 
                     <section className="card p-3 mb-3 bg-light border">
                     <h6 className="font-weight-bold text-primary mb-3">Recipient Details</h6>
@@ -1048,7 +1732,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                             className="form-control"
                             value={courierToPerson}
                             onChange={(e) => handleRecipientTypeChange(e.target.value)}
-                            disabled={isEdit || saving}
+                            disabled={(isEdit && (!isApproved || isVerificationLinked)) || saving}
                         >
                             {personOptions.map((opt) => (
                                 <option key={opt.value} value={opt.value}>
@@ -1071,7 +1755,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                     populateDeliveryAddress('Dealer', val);
                                 }}
                                 placeholder="Search & select dealer..."
-                                disabled={isEdit || saving}
+                                disabled={(isEdit && (!isApproved || isVerificationLinked)) || saving}
                             />
                         </div>
                     )}
@@ -1089,7 +1773,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                     populateDeliveryAddress('Technician', val);
                                 }}
                                 placeholder="Search & select technician..."
-                                disabled={isEdit || saving}
+                                disabled={(isEdit && (!isApproved || isVerificationLinked)) || saving}
                             />
                         </div>
                     )}
@@ -1104,7 +1788,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                 value={selectedCustomer}
                                 onChange={handleCustomerSelection}
                                 placeholder="Search & select customer or create new..."
-                                disabled={isEdit || saving}
+                                disabled={(isEdit && (!isApproved || isVerificationLinked)) || saving}
                             />
                         </div>
                     )}
@@ -1263,8 +1947,53 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                 )}
                             </div>
 
-                            {/* SECTION 2: VEHICLE DETAILS */}
                             <div className="card p-3 mb-3 border shadow-sm" style={{ backgroundColor: '#f8fafc', borderColor: '#cbd5e1' }}>
+                                <label className="form-label font-weight-bold">
+                                    Total Vehicle Count <span className="text-danger">*</span>
+                                </label>
+                                <input
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    className="form-control"
+                                    value={vehicleCount}
+                                    onChange={(event) => handleVehicleCountChange(event.target.value)}
+                                    onKeyDown={(event) => {
+                                        if (['.', '-', 'e', 'E', '+'].includes(event.key)) event.preventDefault();
+                                    }}
+                                    disabled={saving}
+                                />
+                                {isExistingCustomer && existingCustomerVehicles.length > 0 && (
+                                    <div className="small text-muted mt-2">
+                                        Existing vehicles: {existingCustomerVehicles.map((vehicle) => vehicle.vehicle_no).filter(Boolean).join(', ')}
+                                    </div>
+                                )}
+                            </div>
+                            {vehicleForms.map((vehicle, index) => (
+                                <CourierVehicleWorkflow
+                                    key={vehicle.vehicle_record_id || index}
+                                    vehicle={vehicle}
+                                    index={index}
+                                    saving={saving}
+                                    isCreatingNewCustomer={isCreatingNewCustomer}
+                                    vehicleTypesList={vehicleTypesList}
+                                    deviceModels={deviceModels}
+                                    validitiesList={validitiesList}
+                                    techniciansList={techniciansList}
+                                    dealersList={dealersList}
+                                    closureUsersList={closureUsersList}
+                                    paymentModes={PAYMENT_MODES}
+                                    onChange={handleVehicleChange}
+                                    onTransactionChange={handleVehicleTransactionChange}
+                                    onAddTransaction={addVehicleTransaction}
+                                    onRemoveTransaction={removeVehicleTransaction}
+                                    onLookupTransaction={lookupVehicleTransaction}
+                                />
+                            ))}
+                            </>}
+                            {!showCustomerWorkflowSections && <>
+                            {/* SECTION 2: VEHICLE DETAILS */}
+                            <div hidden={!showCustomerWorkflowSections} className="card p-3 mb-3 border shadow-sm" style={{ backgroundColor: '#f8fafc', borderColor: '#cbd5e1' }}>
                                 <div className="d-flex align-items-center gap-2 mb-3 text-primary font-weight-bold" style={{ fontSize: '15px' }}>
                                     <Car size={18} />
                                     <span>STEP 2 – VEHICLE DETAILS</span>
@@ -1368,7 +2097,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                             </div>
 
                             {/* SECTION 3: INSTALLATION DETAILS */}
-                            <div className="card p-3 mb-3 border shadow-sm" style={{ backgroundColor: '#f8fafc', borderColor: '#cbd5e1' }}>
+                            <div hidden={!showCustomerWorkflowSections} className="card p-3 mb-3 border shadow-sm" style={{ backgroundColor: '#f8fafc', borderColor: '#cbd5e1' }}>
                                 <div className="d-flex align-items-center gap-2 mb-3 text-primary font-weight-bold" style={{ fontSize: '15px' }}>
                                     <Wrench size={18} />
                                     <span>STEP 3 – INSTALLATION DETAILS</span>
@@ -1459,7 +2188,6 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                 </div>
                             </div>
 
-                            </>}
                             {/* SECTION 4: PAYMENT – PART 1 */}
                             <div className="card p-3 mb-3 border shadow-sm" style={{ backgroundColor: '#f8fafc', borderColor: '#cbd5e1' }}>
                                 <div className="d-flex align-items-center gap-2 mb-3 text-primary font-weight-bold" style={{ fontSize: '15px' }}>
@@ -1674,6 +2402,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                 </div>
                             </div>
 
+                            </>}
                         </div>
                     )}
 
@@ -1780,7 +2509,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                 onChange={(e) => {
                                     setAssetType(e.target.value);
                                 }}
-                                disabled={isApproved || saving}
+                                disabled={isVerificationLinked || saving}
                             >
                                 {assetTypeOptions.map((opt) => (
                                     <option key={opt.value} value={opt.value}>
@@ -1817,7 +2546,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                             e.preventDefault();
                                         }
                                     }}
-                                    disabled={isApproved || saving}
+                                    disabled={isVerificationLinked || saving}
                                 />
                             </div>
 
@@ -1840,7 +2569,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                     if (!rowImeiOptions.some(opt => opt.value === String(editData.device_id))) {
                                         rowImeiOptions.unshift({
                                             value: String(editData.device_id),
-                                            label: `${editData.imei_no} (Current Reserved)`
+                                            label: `${editData.imei_no} (${isApproved ? 'Current Allocation' : 'Current Reserved'})`
                                         });
                                     }
                                 }
@@ -1858,7 +2587,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                                     value={row.device_model_id}
                                                     onChange={(val) => handleRowDeviceModelChange(index, val)}
                                                     placeholder="Select Device Model"
-                                                    disabled={isApproved || saving}
+                                                    disabled={isVerificationLinked || saving}
                                                 />
                                             </div>
 
@@ -1874,10 +2603,29 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                                         value={row.device_id}
                                                         onChange={(val) => handleRowDeviceIdChange(index, val)}
                                                         placeholder={rowImeiOptions.length === 0 ? "No available IMEIs" : "Search & select IMEI"}
-                                                        disabled={isApproved || saving || rowImeiOptions.length === 0}
+                                                        disabled={isVerificationLinked || saving || rowImeiOptions.length === 0}
                                                     />
                                                 )}
                                             </div>
+                                            {showCustomerWorkflowSections && (
+                                                <div className="col-md-6 mb-2">
+                                                    <label className="form-label font-weight-bold small">Assign to Vehicle *</label>
+                                                    <select
+                                                        className="form-control"
+                                                        value={row.vehicle_index}
+                                                        onChange={(event) => setDeviceRows((previous) => previous.map((item, rowIndex) => (
+                                                            rowIndex === index ? { ...item, vehicle_index: Number(event.target.value) } : item
+                                                        )))}
+                                                        disabled={saving}
+                                                    >
+                                                        {vehicleForms.map((vehicle, vehicleIndex) => (
+                                                            <option key={vehicleIndex} value={vehicleIndex}>
+                                                                Vehicle {vehicleIndex + 1}{vehicle.vehicle_no ? ` — ${vehicle.vehicle_no}` : ''}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                            )}
                                         </div>
                                     </div>
                                 );
@@ -1911,7 +2659,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                             e.preventDefault();
                                         }
                                     }}
-                                    disabled={isApproved || saving}
+                                    disabled={isVerificationLinked || saving}
                                 />
                             </div>
 
@@ -1934,7 +2682,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                     if (!rowSimOptions.some(opt => opt.value === String(editData.sim_id))) {
                                         rowSimOptions.unshift({
                                             value: String(editData.sim_id),
-                                            label: `${editData.sim_no} (Current Reserved)`
+                                            label: `${editData.sim_no} (${isApproved ? 'Current Allocation' : 'Current Reserved'})`
                                         });
                                     }
                                 }
@@ -1952,7 +2700,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                                     value={row.sim_type}
                                                     onChange={(val) => handleRowSimTypeChange(index, val)}
                                                     placeholder="Select SIM Type"
-                                                    disabled={isApproved || saving}
+                                                    disabled={isVerificationLinked || saving}
                                                 />
                                             </div>
 
@@ -1968,10 +2716,29 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                                         value={row.sim_id}
                                                         onChange={(val) => handleRowSimIdChange(index, val)}
                                                         placeholder={rowSimOptions.length === 0 ? "No available SIMs" : "Search & select SIM No"}
-                                                        disabled={isApproved || saving || rowSimOptions.length === 0}
+                                                        disabled={isVerificationLinked || saving || rowSimOptions.length === 0}
                                                     />
                                                 )}
                                             </div>
+                                            {showCustomerWorkflowSections && (
+                                                <div className="col-md-6 mb-2">
+                                                    <label className="form-label font-weight-bold small">Assign to Vehicle *</label>
+                                                    <select
+                                                        className="form-control"
+                                                        value={row.vehicle_index}
+                                                        onChange={(event) => setSimRows((previous) => previous.map((item, rowIndex) => (
+                                                            rowIndex === index ? { ...item, vehicle_index: Number(event.target.value) } : item
+                                                        )))}
+                                                        disabled={saving}
+                                                    >
+                                                        {vehicleForms.map((vehicle, vehicleIndex) => (
+                                                            <option key={vehicleIndex} value={vehicleIndex}>
+                                                                Vehicle {vehicleIndex + 1}{vehicle.vehicle_no ? ` — ${vehicle.vehicle_no}` : ''}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                            )}
                                         </div>
                                     </div>
                                 );

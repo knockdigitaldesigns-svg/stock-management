@@ -1161,6 +1161,9 @@ $row['display_data'] = [
     'installation' => $displayInstallations,
     'payment_part1' => $displayPaymentPart1,
     'payment_part2' => $displayPaymentPart2,
+    'replacement' => ($snapshot['source'] ?? '') === 'customer_vehicle_replacement'
+        ? ($snapshot['replacement_display'] ?? [])
+        : null,
     'installment_request' => ($snapshot['source'] ?? '') === 'payment_installment'
         ? [
             'Installment Amount' => $snapshot['payment_installment']['amount'] ?? null,
@@ -1184,6 +1187,8 @@ if (($snapshot['source'] ?? '') === 'courier') {
     $row['submission_type'] = 'Additional Customer Vehicle';
 } elseif (($snapshot['source'] ?? '') === 'crm_installation') {
     $row['submission_type'] = 'CRM Installation Device';
+} elseif (($snapshot['source'] ?? '') === 'customer_vehicle_replacement') {
+    $row['submission_type'] = 'Vehicle Replacement';
 }
 $row['is_own_submission'] = $reviewerId > 0
     && (int) $row['submitter_user_id'] === $reviewerId;

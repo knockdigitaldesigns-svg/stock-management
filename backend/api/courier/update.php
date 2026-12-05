@@ -15,7 +15,15 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $currentUser = authenticate();
-ensurePermissionDefinitions(['courier.edit', 'courier.view']);
+ensurePermissionDefinitions(['courier.edit', 'courier.approve', 'courier.view']);
+$userId = (int) ($currentUser['user_id'] ?? 0);
+$isSuperAdmin = isSuperAdminUser($userId);
+$userPermissions = getUserPermissions($userId);
+$canEditCourier = $isSuperAdmin || in_array('courier.edit', $userPermissions, true);
+$canApproveCourier = $isSuperAdmin || in_array('courier.approve', $userPermissions, true);
+if (!$canEditCourier && !$canApproveCourier) {
+    sendResponse(false, 'Unauthorized: You do not have permission to edit or approve courier requests.', [], [], 403);
+}
 
 $data = json_decode(file_get_contents("php://input"));
 if (!$data || !is_object($data)) {
@@ -49,6 +57,11 @@ if (!$existing) {
     $conn->close();
     sendResponse(false, "Courier request not found", [], [], 404);
 }
+if ($existing['approval_status'] !== 'Approved' && !$canEditCourier) {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, 'Only users with courier edit permission can change requests before approval.', [], [], 403);
+}
 
 try {
     $courierDetails = courierRequestDetails($data, $existing);
@@ -66,6 +79,13 @@ try {
 }
 
 $currentApprovalStatus = $existing['approval_status'];
+$isApprovedEdit = $currentApprovalStatus === 'Approved';
+$storedWorkflowData = json_decode((string) ($existing['new_customer_data'] ?? ''), true);
+$verificationLink = is_array($storedWorkflowData)
+    ? ($storedWorkflowData['_verification'] ?? [])
+    : [];
+$verificationSubmissionId = (int) ($verificationLink['submission_id'] ?? 0);
+$isApprovedLinkedVerificationEdit = $isApprovedEdit && $verificationSubmissionId > 0;
 $newTrackingId = trim((string)($data->tracking_id ?? $existing['tracking_id']));
 $newCourierSendVia = trim((string)($data->courier_send_via ?? $existing['courier_send_via']));
 $validSendVias = ['St Courier', 'ST Courier', 'Professional', 'Delhivery', 'DTDC', 'Trackon'];
@@ -111,77 +131,26 @@ if (isFutureDate($newRequestDate) || isFutureDate($newCourierDate)) {
 }
 
 // Check if request is Approved
-if ($currentApprovalStatus === 'Approved') {
-    // Section 14: Approved request - Do not allow changing the approved Device/SIM to another asset.
-    $newDeviceId = (int)($data->device_id ?? $existing['device_id']);
-    $newSimId = (int)($data->sim_id ?? $existing['sim_id']);
-    if ($newDeviceId !== (int)$existing['device_id'] || $newSimId !== (int)$existing['sim_id']) {
-        $conn->close();
-        sendResponse(false, "Approved requests cannot change the allocated Device or SIM.", [], [], 400);
-    }
-
-    // Only update non-asset fields
-    try {
-        $approvedRequestDataJson = $existing['new_customer_data'];
-        if (
-            in_array($existing['courier_to_person'], ['Dealer', 'Technician'], true)
-            && isset($data->new_customer_data)
-            && is_object($data->new_customer_data)
-        ) {
-            $approvedRequestDataJson = json_encode($data->new_customer_data);
-        }
-        $updStmt = $conn->prepare("
-            UPDATE courier_requests 
-            SET tracking_id = ?, courier_send_via = ?, courier_status = ?, courier_reason = ?, notes = ?, software = ?, courier_date = ?, request_date = ?, new_customer_data = ?
-            WHERE id = ?
-        ");
-        $updStmt->bind_param("sssssssssi", $newTrackingId, $newCourierSendVia, $newCourierStatus, $newCourierReason, $newNotes, $newSoftware, $newCourierDate, $newRequestDate, $approvedRequestDataJson, $id);
-        if (!$updStmt->execute()) {
-            throw new Exception('Failed to update courier request: ' . $updStmt->error);
-        }
-        $updStmt->close();
-        saveCourierRequestDetails($conn, $id, $courierDetails);
-
-        // Audit Log
-        writeAudit($conn, $id, 'Courier', 'Courier Request Edited', 'courier_info', $existing, [
-            'tracking_id' => $newTrackingId,
-            'courier_send_via' => $newCourierSendVia,
-            'courier_status' => $newCourierStatus,
-            'courier_reason' => $newCourierReason,
-            'notes' => $newNotes,
-            'software' => $newSoftware,
-            'courier_date' => $newCourierDate,
-            'request_date' => $newRequestDate,
-            ...$courierDetails
-        ], $currentUser);
-
-        $conn->commit();
-        $conn->close();
-        sendResponse(true, "Courier request updated successfully.");
-    } catch (Exception $e) {
-        $conn->rollback();
-        $conn->close();
-        sendResponse(false, $e->getMessage(), [], [], 500);
-    }
-    exit;
-}
-
 // For Pending Approval or Rejected requests
 $newCourierTo = trim((string)($data->courier_to_person ?? $existing['courier_to_person']));
 if (!in_array($newCourierTo, ['Dealer', 'Technician', 'Customer'], true)) {
     $newCourierTo = 'Dealer';
 }
 
+$newIsNewCustomer = $newCourierTo === 'Customer'
+    && filter_var($data->is_new_customer ?? ($existing['is_new_customer'] ?? false), FILTER_VALIDATE_BOOLEAN);
 $newDealerId = $newCourierTo === 'Dealer' ? (int)($data->dealer_id ?? $existing['dealer_id']) : null;
 $newTechnicianId = $newCourierTo === 'Technician' ? (int)($data->technician_id ?? $existing['technician_id']) : null;
-$newCustomerId = $newCourierTo === 'Customer' ? (int)($data->customer_id ?? $existing['customer_id']) : null;
+$newCustomerId = $newCourierTo === 'Customer' && !$newIsNewCustomer
+    ? (int)($data->customer_id ?? $existing['customer_id'])
+    : null;
 $newCustomerDataJson = $existing['new_customer_data'];
 $newCustomerData = null;
 if ($newCourierTo === 'Customer' && isset($data->new_customer_data)) {
     $newCustomerData = json_decode(json_encode($data->new_customer_data), true) ?: [];
     try {
         $newCustomerData = mapCourierSoftwareToCustomerPlatform($conn, $newCustomerData, $newSoftware);
-        if (!empty($existing['is_new_customer'])) {
+        if ($newIsNewCustomer) {
             $step1 = $newCustomerData['step1'];
             $step1 = validateCourierNewCustomerProfile($step1);
             $newCustomerData['step1'] = array_merge($newCustomerData['step1'], $step1);
@@ -191,7 +160,7 @@ if ($newCourierTo === 'Customer' && isset($data->new_customer_data)) {
         $conn->close();
         sendResponse(false, $e->getMessage(), [], [], 400);
     }
-    if (!empty($existing['is_new_customer'])) {
+    if ($newIsNewCustomer) {
         $step1 = $newCustomerData['step1'];
         $platformId = $step1['platform_id'];
         $platformStmt = $conn->prepare("SELECT id FROM platforms WHERE id = ? AND status = 'Active' LIMIT 1");
@@ -213,11 +182,8 @@ if ($newCourierTo === 'Customer' && isset($data->new_customer_data)) {
     $newCustomerDataJson = json_encode($data->new_customer_data);
 }
 
-$storedWorkflowData = json_decode((string) ($existing['new_customer_data'] ?? ''), true);
-$verificationLink = is_array($storedWorkflowData)
-    ? ($storedWorkflowData['_verification'] ?? [])
-    : [];
-$verificationSubmissionId = (int) ($verificationLink['submission_id'] ?? 0);
+$verificationRevisionSnapshot = null;
+$reopenApprovedVerification = false;
 if ($verificationSubmissionId > 0) {
     if ($newCourierTo !== 'Customer') {
         $conn->rollback();
@@ -225,7 +191,9 @@ if ($verificationSubmissionId > 0) {
         sendResponse(false, 'A customer verification request cannot change recipient type.', [], [], 400);
     }
     $verificationStmt = $conn->prepare(
-        'SELECT status, submission_data FROM customer_payment_verification_submissions
+        'SELECT status, existing_customer_id, linked_customer_id, linked_vehicle_id,
+                linked_payment_id, reviewer_user_id, rejection_reason, decided_at, submission_data
+         FROM customer_payment_verification_submissions
          WHERE id = ? FOR UPDATE'
     );
     if (!$verificationStmt) {
@@ -242,10 +210,71 @@ if ($verificationSubmissionId > 0) {
     }
     $verificationRow = $verificationStmt->get_result()->fetch_assoc();
     $verificationStmt->close();
-    if (!$verificationRow || $verificationRow['status'] !== 'Pending Verification') {
+    $reopenApprovedVerification = $isApprovedEdit
+        && ($verificationRow['status'] ?? '') === 'Approved';
+    if (!$verificationRow || (
+        $verificationRow['status'] !== 'Pending Verification'
+        && !$reopenApprovedVerification
+    )) {
         $conn->rollback();
         $conn->close();
-        sendResponse(false, 'Only a pending customer verification request can be edited.', [], [], 400);
+        sendResponse(false, 'Only pending verification requests or approved courier edits can be edited.', [], [], 400);
+    }
+
+    $originalSubmissionData = json_decode((string) $verificationRow['submission_data'], true);
+    if (!is_array($originalSubmissionData)
+        || ($originalSubmissionData['source'] ?? '') !== 'courier') {
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'The linked courier verification data is invalid.', [], [], 500);
+    }
+    $linkedRequestIds = array_values(array_unique(array_filter(
+        array_map(
+            'intval',
+            is_array($originalSubmissionData['courier_request_ids'] ?? null)
+                ? $originalSubmissionData['courier_request_ids']
+                : []
+        ),
+        static function (int $requestId): bool {
+            return $requestId > 0;
+        }
+    )));
+    if (!in_array($id, $linkedRequestIds, true)) {
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'This courier request is not linked to the customer verification.', [], [], 409);
+    }
+
+    if ($reopenApprovedVerification) {
+        if ($newCustomerData === null) {
+            $conn->rollback();
+            $conn->close();
+            sendResponse(false, 'Customer details are required to reopen the approved verification.', [], [], 400);
+        }
+        $verificationCustomerId = (int) ($verificationRow['linked_customer_id'] ?? 0);
+        if ($verificationCustomerId <= 0) {
+            $verificationCustomerId = (int) ($verificationRow['existing_customer_id'] ?? 0);
+        }
+        if ($verificationCustomerId <= 0) {
+            $verificationCustomerId = (int) ($existing['customer_id'] ?? 0);
+        }
+        if ($verificationCustomerId <= 0) {
+            $conn->rollback();
+            $conn->close();
+            sendResponse(false, 'The approved verification has no linked customer to update safely.', [], [], 409);
+        }
+        $verificationRevisionSnapshot = [
+            'submission_id' => $verificationSubmissionId,
+            'status' => (string) $verificationRow['status'],
+            'existing_customer_id' => (int) ($verificationRow['existing_customer_id'] ?? 0),
+            'linked_customer_id' => (int) ($verificationRow['linked_customer_id'] ?? 0),
+            'linked_vehicle_id' => (int) ($verificationRow['linked_vehicle_id'] ?? 0),
+            'linked_payment_id' => (int) ($verificationRow['linked_payment_id'] ?? 0),
+            'reviewer_user_id' => (int) ($verificationRow['reviewer_user_id'] ?? 0),
+            'rejection_reason' => $verificationRow['rejection_reason'],
+            'decided_at' => $verificationRow['decided_at'],
+            'submission_data' => $originalSubmissionData
+        ];
     }
 
     if ($newCustomerData !== null) {
@@ -256,15 +285,71 @@ if ($verificationSubmissionId > 0) {
             $conn->close();
             sendResponse(false, 'Updated courier workflow data could not be encoded.', [], [], 400);
         }
-        $submissionData = json_decode((string) $verificationRow['submission_data'], true);
-        if (!is_array($submissionData)) {
-            $conn->rollback();
-            $conn->close();
-            sendResponse(false, 'The linked customer verification data is invalid.', [], [], 500);
+        $submissionData = $originalSubmissionData;
+        if ($reopenApprovedVerification) {
+            $submissionData['existing_customer_id'] = $verificationCustomerId;
+            $submissionData['linked_customer_id'] = $verificationCustomerId;
+            $submissionData['linked_vehicle_id'] = (int) ($verificationRow['linked_vehicle_id'] ?? 0) ?: null;
+            $submissionData['linked_payment_id'] = (int) ($verificationRow['linked_payment_id'] ?? 0) ?: null;
+            $submissionData['customer_changed'] = true;
+            $submissionData['_reopened_approved_verification'] = true;
+            unset($submissionData['_rejection_snapshot']);
+            $finalizedRequestIds = array_values(array_filter(
+                array_map('intval', is_array($submissionData['courier_finalized_request_ids'] ?? null)
+                    ? $submissionData['courier_finalized_request_ids']
+                    : []),
+                static function (int $requestId) use ($id): bool {
+                    return $requestId > 0 && $requestId !== $id;
+                }
+            ));
+            $submissionData['courier_finalized_request_ids'] = $finalizedRequestIds;
         }
         $submissionData['step1'] = $newCustomerData['step1'] ?? [];
         $submissionData['customer'] = $submissionData['step1'];
         unset($submissionData['payment_part1'], $submissionData['payment_part2']);
+        $submittedVehicles = $newCustomerData['vehicles'] ?? null;
+        if (is_array($submittedVehicles) && $submittedVehicles) {
+            $previousVehicles = is_array($submissionData['vehicles'] ?? null)
+                ? $submissionData['vehicles']
+                : [];
+            $submissionVehicles = [];
+            foreach (array_values($submittedVehicles) as $vehicleIndex => $vehicle) {
+                if (!is_array($vehicle)) {
+                    $conn->rollback();
+                    $conn->close();
+                    sendResponse(false, 'Courier vehicle details are invalid.', [], [], 400);
+                }
+                $previousVehicle = $previousVehicles[$vehicleIndex] ?? [];
+                if ($reopenApprovedVerification) {
+                    $vehicle['vehicle_record_id'] = (int)($previousVehicle['vehicle_record_id'] ?? 0) ?: null;
+                    $vehicle['payment_id'] = (int)($previousVehicle['payment_id'] ?? 0) ?: null;
+                }
+                $vehicle['changed'] = array_replace(
+                    is_array($vehicle['changed'] ?? null) ? $vehicle['changed'] : [],
+                    ['vehicle' => true, 'installation' => true, 'paymentPart1' => true, 'paymentPart2' => true]
+                );
+                $submissionVehicles[] = $vehicle;
+            }
+            $submissionData['vehicle_count'] = (int)($newCustomerData['vehicle_count'] ?? count($submissionVehicles));
+            $submissionData['vehicles'] = $submissionVehicles;
+            $firstVehicle = $submissionVehicles[0];
+            $submissionData['step2'] = [
+                'vehicle_no' => $firstVehicle['vehicle_no'] ?? '',
+                'vehicle_type_id' => $firstVehicle['vehicle_type_id'] ?? 0,
+                'device_model_id' => $firstVehicle['device_model_id'] ?? 0,
+                'imei_no' => $firstVehicle['imei_no'] ?? '',
+                'sim_no_1' => $firstVehicle['sim_no_1'] ?? '',
+                'sim_no_2' => $firstVehicle['sim_no_2'] ?? '',
+                'validity_id' => $firstVehicle['validity_id'] ?? 0
+            ];
+            $submissionData['step3'] = $firstVehicle['installation'] ?? [];
+            if (is_array($firstVehicle['payment_part1'] ?? null)) {
+                $submissionData['payment_part1'] = $firstVehicle['payment_part1'];
+            }
+            if (is_array($firstVehicle['payment_part2'] ?? null)) {
+                $submissionData['payment_part2'] = $firstVehicle['payment_part2'];
+            }
+        } else {
         foreach (['step2', 'step3', 'step4', 'step5'] as $workflowStep) {
             if (array_key_exists($workflowStep, $newCustomerData)) {
                 $submissionData[$workflowStep] = $newCustomerData[$workflowStep];
@@ -313,9 +398,14 @@ if ($verificationSubmissionId > 0) {
                 $vehicle['payment_part1'] = $step4;
                 $vehicle['payment_part2'] = buildCourierPaymentPart2($step4, $step5);
             }
+            if ($reopenApprovedVerification) {
+                $vehicle['vehicle_record_id'] = (int) ($verificationRow['linked_vehicle_id'] ?? 0) ?: null;
+                $vehicle['payment_id'] = (int) ($verificationRow['linked_payment_id'] ?? 0) ?: null;
+            }
             $submissionData['vehicles'] = [$vehicle];
         } else {
             unset($submissionData['vehicles']);
+        }
         }
         unset($submissionData['courier'], $submissionData['courier_request_code']);
         $submissionJson = json_encode($submissionData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -324,17 +414,36 @@ if ($verificationSubmissionId > 0) {
             $conn->close();
             sendResponse(false, 'Updated courier verification details are too large or could not be encoded.', [], [], 400);
         }
-        $updateVerification = $conn->prepare(
-            'UPDATE customer_payment_verification_submissions
-             SET submission_data = ?, updated_at = CURRENT_TIMESTAMP
-             WHERE id = ? AND status = \'Pending Verification\''
-        );
+        if ($reopenApprovedVerification) {
+            $updateVerification = $conn->prepare(
+                "UPDATE customer_payment_verification_submissions
+                 SET status = 'Pending Verification', existing_customer_id = NULLIF(?, 0),
+                     reviewer_user_id = NULL, rejection_reason = NULL, decided_at = NULL,
+                     submission_data = ?, updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ? AND status = 'Approved'"
+            );
+        } else {
+            $updateVerification = $conn->prepare(
+                'UPDATE customer_payment_verification_submissions
+                 SET submission_data = ?, updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ? AND status = \'Pending Verification\''
+            );
+        }
         if (!$updateVerification) {
             $conn->rollback();
             $conn->close();
             sendResponse(false, 'Unable to prepare the linked verification update.', [], [], 500);
         }
-        $updateVerification->bind_param('si', $submissionJson, $verificationSubmissionId);
+        if ($reopenApprovedVerification) {
+            $updateVerification->bind_param(
+                'isi',
+                $verificationCustomerId,
+                $submissionJson,
+                $verificationSubmissionId
+            );
+        } else {
+            $updateVerification->bind_param('si', $submissionJson, $verificationSubmissionId);
+        }
         if (!$updateVerification->execute()) {
             $updateVerification->close();
             $conn->rollback();
@@ -346,10 +455,38 @@ if ($verificationSubmissionId > 0) {
 }
 
 $newAssetType = trim((string)($data->asset_type ?? $existing['asset_type']));
-$newDeviceModelId = (int)($data->device_model_id ?? 0);
-$newDeviceId = (int)($data->device_id ?? 0);
-$newSimType = trim((string)($data->sim_type ?? ''));
-$newSimId = (int)($data->sim_id ?? 0);
+$deviceInput = isset($data->devices) && is_array($data->devices) && count($data->devices) > 0
+    ? $data->devices[0]
+    : $data;
+$simInput = isset($data->sims) && is_array($data->sims) && count($data->sims) > 0
+    ? $data->sims[0]
+    : $data;
+$newDeviceModelId = (int)($deviceInput->device_model_id ?? $data->device_model_id ?? 0);
+$newDeviceId = (int)($deviceInput->device_id ?? $data->device_id ?? 0);
+$newSimType = trim((string)($simInput->sim_type ?? $data->sim_type ?? ''));
+$newSimId = (int)($simInput->sim_id ?? $data->sim_id ?? 0);
+$newDeviceVehicleIndex = (int)($deviceInput->vehicle_index ?? 0);
+$newSimVehicleIndex = (int)($simInput->vehicle_index ?? 0);
+
+if ($newCourierTo === 'Customer' && $newCustomerData !== null) {
+    $workflowVehicles = $newCustomerData['vehicles'] ?? [];
+    $vehicleCount = (int)($newCustomerData['vehicle_count'] ?? count($workflowVehicles));
+    if (!$workflowVehicles || $vehicleCount <= 0 || count($workflowVehicles) !== $vehicleCount) {
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'Total Vehicle Count must match the submitted vehicle details.', [], [], 400);
+    }
+    if ($newDeviceId > 0 && ($newDeviceVehicleIndex < 0 || $newDeviceVehicleIndex >= $vehicleCount)) {
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'Device must be assigned to a valid vehicle.', [], [], 400);
+    }
+    if ($newSimId > 0 && ($newSimVehicleIndex < 0 || $newSimVehicleIndex >= $vehicleCount)) {
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'SIM must be assigned to a valid vehicle.', [], [], 400);
+    }
+}
 
 if ($verificationSubmissionId > 0 && (
     $newAssetType !== $existing['asset_type']
@@ -382,6 +519,118 @@ if ($newAssetType === 'sim' || $newAssetType === 'both') {
 }
 
 try {
+    $originalDeviceAllocationId = null;
+    $originalSimAllocationId = null;
+    if ($isApprovedEdit) {
+        $originalOwnerType = strtolower((string) $existing['courier_to_person']);
+        $originalOwnerId = (int) ($existing['dealer_id']
+            ?? $existing['technician_id']
+            ?? $existing['customer_id']
+            ?? 0);
+        $findAllocationId = static function (string $assetColumn, int $assetId) use (
+            $conn,
+            $originalOwnerType,
+            $originalOwnerId
+        ): ?int {
+            if ($assetId <= 0 || $originalOwnerId <= 0) {
+                return null;
+            }
+            $allocationStmt = $conn->prepare(
+                "SELECT id FROM stock_allocations
+                 WHERE owner_type = ? AND owner_id = ? AND `$assetColumn` = ?
+                 ORDER BY id DESC LIMIT 1 FOR UPDATE"
+            );
+            if (!$allocationStmt) {
+                throw new Exception('Unable to prepare the original courier allocation lookup: ' . $conn->error);
+            }
+            $allocationStmt->bind_param('sii', $originalOwnerType, $originalOwnerId, $assetId);
+            if (!$allocationStmt->execute()) {
+                $error = $allocationStmt->error;
+                $allocationStmt->close();
+                throw new Exception('Unable to load the original courier allocation: ' . $error);
+            }
+            $allocation = $allocationStmt->get_result()->fetch_assoc();
+            $allocationStmt->close();
+            return $allocation ? (int) $allocation['id'] : null;
+        };
+        $originalDeviceId = (int) ($existing['device_id'] ?? 0);
+        $originalSimId = (int) ($existing['sim_id'] ?? 0);
+        $originalDeviceAllocationId = $findAllocationId('device_id', $originalDeviceId);
+        $originalSimAllocationId = $findAllocationId('sim_id', $originalSimId);
+        foreach ([
+            ['devices', $originalDeviceId, $originalDeviceAllocationId],
+            ['sims', $originalSimId, $originalSimAllocationId]
+        ] as [$inventoryTable, $assetId, $allocationId]) {
+            if ($assetId <= 0 || $allocationId !== null) {
+                continue;
+            }
+            $inventoryStmt = $conn->prepare("SELECT status FROM `$inventoryTable` WHERE id = ? FOR UPDATE");
+            if (!$inventoryStmt) {
+                throw new Exception('Unable to verify the existing courier asset: ' . $conn->error);
+            }
+            $inventoryStmt->bind_param('i', $assetId);
+            if (!$inventoryStmt->execute()) {
+                $error = $inventoryStmt->error;
+                $inventoryStmt->close();
+                throw new Exception('Unable to verify the existing courier asset: ' . $error);
+            }
+            $inventory = $inventoryStmt->get_result()->fetch_assoc();
+            $inventoryStmt->close();
+            if (!$inventory) {
+                throw new Exception('An existing courier asset could not be found; no edit was saved.');
+            }
+            if (in_array($inventory['status'], ['allocated', 'used'], true)) {
+                throw new Exception('The existing allocated courier asset could not be matched to its stock allocation; no edit was saved.');
+            }
+        }
+
+        $originalRequest = $existing;
+        $assignmentSnapshotStmt = $conn->prepare(
+            'SELECT asset_type, vehicle_index, customer_vehicle_id, stock_allocation_id
+             FROM courier_request_asset_assignments WHERE request_id = ?'
+        );
+        if (!$assignmentSnapshotStmt) {
+            throw new Exception('Unable to prepare the original courier asset assignment snapshot.');
+        }
+        $assignmentSnapshotStmt->bind_param('i', $id);
+        if (!$assignmentSnapshotStmt->execute()) {
+            $assignmentSnapshotStmt->close();
+            throw new Exception('Unable to load the original courier asset assignments.');
+        }
+        $originalRequest['_asset_assignments'] = $assignmentSnapshotStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $assignmentSnapshotStmt->close();
+        if ($verificationRevisionSnapshot !== null) {
+            $originalRequest['_verification_revision'] = $verificationRevisionSnapshot;
+        }
+        $originalRequestJson = json_encode($originalRequest, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($originalRequestJson === false) {
+            throw new Exception('The approved courier request could not be saved for approval review.');
+        }
+        $revisionStmt = $conn->prepare(
+            'INSERT INTO courier_request_edit_revisions
+                (request_id, original_request_data, original_device_allocation_id,
+                 original_sim_allocation_id, created_by_user_id)
+             VALUES (?, ?, NULLIF(?, 0), NULLIF(?, 0), ?)'
+        );
+        if (!$revisionStmt) {
+            throw new Exception('Unable to prepare the approved courier edit revision: ' . $conn->error);
+        }
+        $revisionStmt->bind_param(
+            'isiii',
+            $id,
+            $originalRequestJson,
+            $originalDeviceAllocationId,
+            $originalSimAllocationId,
+            $userId
+        );
+        if (!$revisionStmt->execute()) {
+            $error = $revisionStmt->error;
+            $revisionStmt->close();
+            throw new Exception('Unable to save the approved courier edit revision: ' . $error);
+        }
+        $revisionStmt->close();
+    }
+
     // 1. Release old device reservation if device changed
     if ((int)$existing['device_id'] > 0 && (int)$existing['device_id'] !== $newDeviceId) {
         if ($existing['approval_status'] === 'Pending Approval') {
@@ -495,7 +744,9 @@ try {
     }
 
     // If rejected request is edited, reset approval_status to 'Pending Approval'
-    $newApprovalStatus = $currentApprovalStatus === 'Rejected' ? 'Pending Approval' : $currentApprovalStatus;
+    $newApprovalStatus = ($currentApprovalStatus === 'Rejected' || $isApprovedEdit)
+        ? 'Pending Approval'
+        : $currentApprovalStatus;
 
     $updSql = "
         UPDATE courier_requests SET
@@ -503,6 +754,7 @@ try {
             dealer_id = NULLIF(?, 0),
             technician_id = NULLIF(?, 0),
             customer_id = NULLIF(?, 0),
+            is_new_customer = ?,
             new_customer_data = ?,
             asset_type = ?,
             device_count = ?,
@@ -524,11 +776,12 @@ try {
     ";
     $updStmt = $conn->prepare($updSql);
     $updStmt->bind_param(
-        "siiissiiiisisssssssssi",
+        "siiiissiiiisisssssssssi",
         $newCourierTo,
         $newDealerId,
         $newTechnicianId,
         $newCustomerId,
+        $newIsNewCustomer,
         $newCustomerDataJson,
         $newAssetType,
         $newDeviceCount,
@@ -552,6 +805,40 @@ try {
         throw new Exception("Failed to update courier request: " . $updStmt->error);
     }
     $updStmt->close();
+    if ($newCourierTo === 'Customer') {
+        foreach ([
+            ['device', $newDeviceId, $newDeviceVehicleIndex],
+            ['sim', $newSimId, $newSimVehicleIndex]
+        ] as [$assignedType, $assignedAssetId, $vehicleIndex]) {
+            if ($assignedAssetId <= 0) {
+                $removeAssignment = $conn->prepare(
+                    'DELETE FROM courier_request_asset_assignments WHERE request_id = ? AND asset_type = ?'
+                );
+                $removeAssignment->bind_param('is', $id, $assignedType);
+                if (!$removeAssignment->execute()) {
+                    $removeAssignment->close();
+                    throw new Exception('Unable to remove the courier asset vehicle assignment.');
+                }
+                $removeAssignment->close();
+                continue;
+            }
+            $assignmentStmt = $conn->prepare(
+                'INSERT INTO courier_request_asset_assignments
+                    (request_id, asset_type, vehicle_index)
+                 VALUES (?, ?, ?)
+                 ON DUPLICATE KEY UPDATE vehicle_index = VALUES(vehicle_index)'
+            );
+            if (!$assignmentStmt) {
+                throw new Exception('Unable to prepare courier asset vehicle assignment.');
+            }
+            $assignmentStmt->bind_param('isi', $id, $assignedType, $vehicleIndex);
+            if (!$assignmentStmt->execute()) {
+                $assignmentStmt->close();
+                throw new Exception('Unable to update courier asset vehicle assignment.');
+            }
+            $assignmentStmt->close();
+        }
+    }
     if ($verificationSubmissionId > 0 && $newCustomerDataJson !== null) {
         $linkedRequestIds = array_values(array_unique(array_filter(
             array_map('intval', is_array($verificationLink['request_ids'] ?? null) ? $verificationLink['request_ids'] : []),
@@ -563,7 +850,7 @@ try {
             $linkedIdsSql = implode(',', $linkedRequestIds);
             $syncWorkflow = $conn->prepare(
                 "UPDATE courier_requests SET new_customer_data = ?
-                 WHERE id IN ({$linkedIdsSql}) AND approval_status = 'Pending Approval'"
+                 WHERE id IN ({$linkedIdsSql}) AND approval_status IN ('Pending Approval', 'Approved')"
             );
             $syncWorkflow->bind_param('s', $newCustomerDataJson);
             if (!$syncWorkflow->execute()) {
@@ -574,6 +861,21 @@ try {
         }
     }
     saveCourierRequestDetails($conn, $id, $courierDetails);
+    if (!empty($existing['request_code']) && $newCustomerDataJson !== null) {
+        $syncGroupWorkflow = $conn->prepare(
+            'UPDATE courier_requests SET new_customer_data = ?
+             WHERE request_code = ? AND id <> ?'
+        );
+        if (!$syncGroupWorkflow) {
+            throw new Exception('Unable to prepare courier group workflow synchronization.');
+        }
+        $syncGroupWorkflow->bind_param('ssi', $newCustomerDataJson, $existing['request_code'], $id);
+        if (!$syncGroupWorkflow->execute()) {
+            $syncGroupWorkflow->close();
+            throw new Exception('Unable to synchronize courier workflow data across the request group.');
+        }
+        $syncGroupWorkflow->close();
+    }
 
     // Audit Log
     $actionName = ($existing['courier_status'] !== $newCourierStatus) ? 'Courier Status Changed' : 'Courier Request Edited';
@@ -582,6 +884,7 @@ try {
         'dealer_id' => $newDealerId,
         'technician_id' => $newTechnicianId,
         'customer_id' => $newCustomerId,
+        'is_new_customer' => $newIsNewCustomer,
         'asset_type' => $newAssetType,
         'device_count' => $newDeviceCount,
         'device_model_id' => $newDeviceModelId,
@@ -604,7 +907,14 @@ try {
     $conn->commit();
     $conn->close();
 
-    sendResponse(true, "Courier request updated successfully.");
+    sendResponse(
+        true,
+        $isApprovedEdit
+            ? ($isApprovedLinkedVerificationEdit
+                ? 'Courier edit submitted for Admin verification. The original request remains protected until review.'
+                : 'Courier edit submitted for Admin approval. The existing allocation remains unchanged until approval.')
+            : 'Courier request updated successfully.'
+    );
 
 } catch (Exception $e) {
     $conn->rollback();

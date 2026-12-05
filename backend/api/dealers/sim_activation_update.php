@@ -141,12 +141,8 @@ try {
     if ($paymentAmount < 0 || $paymentPaid < 0 || $paymentAmount > 99999999.99 || $paymentPaid > 99999999.99) {
         throw new InvalidArgumentException('Payment amounts must be between ₹0.00 and ₹99,999,999.99.');
     }
-    if (in_array($action, ['renew', 'reactivate'], true) && $paymentAmount <= 0) {
-        throw new InvalidArgumentException(
-            $action === 'renew'
-                ? 'New renewal Total Amount must be greater than zero.'
-                : 'New reactivation Total Amount must be greater than zero.'
-        );
+    if ($action === 'renew' && $paymentAmount <= 0) {
+        throw new InvalidArgumentException('New renewal Total Amount must be greater than zero.');
     }
     if ($paymentPaid > $paymentAmount) {
         throw new InvalidArgumentException('Amount Paid cannot exceed Total Amount.');
@@ -286,7 +282,7 @@ try {
             $months = getValidityMonths($conn, $renewalValidityId);
             
             $newExpiry = calculateDealerSimExpiryDate($renewalDate, $months);
-            $newStatus = 'Active';
+            $newStatus = 'Renewed';
             $newValidityId = $renewalValidityId;
             
             $actionTypeLog = 'Renew SIM';

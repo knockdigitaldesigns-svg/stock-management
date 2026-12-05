@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import api from '../../../services/api';
 import Modal from '../../../components/Modal/Modal';
 import DateInput from '../../../components/DateInput';
+import FilterSelect from '../../../components/FilterSelect/FilterSelect';
 import { PAYMENT_MODES } from '../../../constants/paymentModes';
 import { formatDate } from '../../../utils/date';
 import { fetchAllPaginatedRecords } from '../../../utils/fetchAllPaginatedRecords';
@@ -128,7 +129,7 @@ const DealerSimActivationEditModal = ({
     const canEditActivationDetails = isAdminEdit || isActivationOnlyEdit;
     const hasDeactivationDate = Boolean(allocation?.deactivation_date);
     const hasReactivationDate = Boolean(allocation?.reactivation_date);
-    const showLifecyclePayment = isLifecycle && ['renew', 'reactivate'].includes(lifecycleAction);
+    const showLifecyclePayment = isLifecycle && lifecycleAction === 'renew';
     const totalAmount = Number(isAdminEdit ? paymentDetails?.total_amount : allocation?.total_amount || 0);
     const amountPaid = Number(isAdminEdit ? paymentDetails?.amount_paid : allocation?.amount_paid || 0);
     const amountPending = Math.max(0, totalAmount - amountPaid);
@@ -225,7 +226,7 @@ const DealerSimActivationEditModal = ({
                     return;
                 }
             }
-            if (['renew', 'reactivate'].includes(lifecycleAction) && closeLifecyclePayment) {
+            if (lifecycleAction === 'renew' && closeLifecyclePayment) {
                 if (!Number.isFinite(previousPendingPaid) || previousPendingPaid <= 0) {
                     setError('Enter an old pending payment greater than zero.');
                     return;
@@ -319,7 +320,7 @@ const DealerSimActivationEditModal = ({
                     transaction_id: lifecyclePayment.transactionId,
                     request_key: lifecyclePaymentRequestKey
                 } : undefined,
-                previous_pending_payment: ['renew', 'reactivate'].includes(lifecycleAction) && closeLifecyclePayment ? {
+                previous_pending_payment: lifecycleAction === 'renew' && closeLifecyclePayment ? {
                     amount_paid: previousPendingPaid,
                     payment_mode: previousPendingPayment.paymentMode,
                     payment_date: previousPendingPayment.paymentDate,
@@ -807,10 +808,10 @@ const DealerSimActivationEditModal = ({
                                 </div>
                                 <div className="form-group">
                                     <label className="form-label">Renewal Validity *</label>
-                                    <select className="form-control" value={form.renewal_validity_id} onChange={(event) => update('renewal_validity_id', event.target.value)}>
+                                    <FilterSelect value={form.renewal_validity_id} onChange={(event) => update('renewal_validity_id', event.target.value)}>
                                         <option value="">Select Validity</option>
                                         {simValidities.map((validity) => <option key={validity.id} value={validity.id}>{validity.months} Months</option>)}
-                                    </select>
+                                    </FilterSelect>
                                 </div>
                                 <div className="form-group"><label className="form-label">New Expiry Date</label><input className="form-control" value={calculateExpiry(allocation.expiry_date, form.renewal_validity_id)} readOnly /></div>
                             </>
@@ -853,10 +854,10 @@ const DealerSimActivationEditModal = ({
                         <div className="form-group">
                             <label className="form-label">Validity</label>
                             {canEditActivationDetails ? (
-                                <select className="form-control" value={form.sim_validity_id} onChange={(event) => update('sim_validity_id', event.target.value)}>
+                                <FilterSelect value={form.sim_validity_id} onChange={(event) => update('sim_validity_id', event.target.value)}>
                                     <option value="">Select Validity</option>
                                     {simValidities.map((validity) => <option key={validity.id} value={validity.id}>{validity.months} Months</option>)}
-                                </select>
+                                </FilterSelect>
                             ) : <input className="form-control" value={allocation.validity_months ? `${allocation.validity_months} Months` : '-'} readOnly />}
                         </div>
                         <div className="form-group"><label className="form-label">Next Renewal Date</label><input className="form-control" value={canEditActivationDetails || isAvailable ? calculateExpiry(form.activation_date, form.sim_validity_id) : formatDate(allocation.expiry_date)} readOnly /></div>

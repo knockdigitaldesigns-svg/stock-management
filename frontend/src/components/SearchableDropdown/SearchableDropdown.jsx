@@ -1,5 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import './SearchableDropdown.css';
+import useDropdownMenuPosition from '../../hooks/useDropdownMenuPosition';
 
 const SearchableDropdown = ({
     options,
@@ -7,19 +9,24 @@ const SearchableDropdown = ({
     onChange,
     placeholder = "Select an option...",
     disabled = false,
-    'aria-label': ariaLabel
+    'aria-label': ariaLabel,
+    menuClassName = ''
 }) => {
     const safeOptions = Array.isArray(options) ? options : [];
     const [isOpen, setIsOpen] = useState(false);
     const [searchTerm, setSearchTerm] = useState("");
-    const [menuStyle, setMenuStyle] = useState({ top: 0, left: 0, width: 0 });
     const [highlightedIndex, setHighlightedIndex] = useState(-1);
     const dropdownRef = useRef(null);
     const listRef = useRef(null);
+    const { menuRef, menuStyle } = useDropdownMenuPosition(isOpen, dropdownRef, () => setIsOpen(false));
 
     useEffect(() => {
         const handleClickOutside = (event) => {
-            if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
+            if (
+                dropdownRef.current &&
+                !dropdownRef.current.contains(event.target) &&
+                !(event.target instanceof Element && event.target.closest('.dropdown-menu'))
+            ) {
                 setIsOpen(false);
             }
         };
@@ -27,43 +34,6 @@ const SearchableDropdown = ({
         document.addEventListener("mousedown", handleClickOutside);
         return () => document.removeEventListener("mousedown", handleClickOutside);
     }, []);
-
-    useEffect(() => {
-        if (!isOpen || !dropdownRef.current) return;
-
-        const updateMenuPosition = () => {
-            const rect = dropdownRef.current.getBoundingClientRect();
-            const width = Math.max(rect.width, 220);
-            const menuHeight = 200;
-            const gap = 8;
-            const spaceBelow = window.innerHeight - rect.bottom;
-            const top = spaceBelow >= menuHeight ? rect.bottom + gap : Math.max(12, rect.top - menuHeight - gap);
-            const left = Math.min(rect.left, window.innerWidth - width - 12);
-
-            setMenuStyle({
-                top: `${top}px`,
-                left: `${left}px`,
-                width: `${width}px`,
-            });
-        };
-
-        const handleScroll = (e) => {
-            if (dropdownRef.current && dropdownRef.current.contains(e.target)) return;
-            setIsOpen(false);
-        };
-
-        updateMenuPosition();
-        window.addEventListener('resize', updateMenuPosition);
-        window.addEventListener('scroll', handleScroll, true);
-        return () => {
-            window.removeEventListener('resize', updateMenuPosition);
-            window.removeEventListener('scroll', handleScroll, true);
-        };
-    }, [isOpen]);
-
-    useEffect(() => {
-        setHighlightedIndex(-1);
-    }, [searchTerm]);
 
     const filteredOptions = safeOptions.filter(option =>
         String(option?.label ?? '').toLowerCase().includes(searchTerm.toLowerCase())
@@ -132,14 +102,17 @@ const SearchableDropdown = ({
                 <span className="arrow">{isOpen ? '▲' : '▼'}</span>
             </div>
 
-            {isOpen && (
-                <div className="dropdown-menu" style={menuStyle}>
+            {isOpen && createPortal(
+                <div ref={menuRef} className={`dropdown-menu ${menuClassName}`.trim()} style={menuStyle}>
                     <input 
                         type="text"
                         className="dropdown-search-input"
                         placeholder="Search..."
                         value={searchTerm}
-                        onChange={(e) => setSearchTerm(e.target.value)}
+                        onChange={(e) => {
+                            setSearchTerm(e.target.value);
+                            setHighlightedIndex(-1);
+                        }}
                         onKeyDown={handleKeyDown}
                         autoFocus
                     />
@@ -161,7 +134,8 @@ const SearchableDropdown = ({
                             <li className="dropdown-item no-results">No options found</li>
                         )}
                     </ul>
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     );

@@ -83,6 +83,17 @@ function findTransactionSubject(mysqli $conn, string $sourceType, string $source
                 $sourceId
             );
             return $row ? ['subject_type' => 'Customer', 'subject_name' => (string) $row['subject_name']] : null;
+        case 'customer_shared_payment_transactions':
+            $row = findTransactionLookupRow(
+                $conn,
+                'SELECT c.username AS subject_name
+                 FROM customer_shared_payment_transactions shared
+                 INNER JOIN customers c ON c.id = shared.customer_id
+                 WHERE shared.id = ?
+                 LIMIT 1',
+                $sourceId
+            );
+            return $row ? ['subject_type' => 'Customer', 'subject_name' => (string) $row['subject_name']] : null;
         case 'customer_cash_collections':
         case 'customer_cash_settlements':
             $collectionTable = $sourceType === 'customer_cash_collections'

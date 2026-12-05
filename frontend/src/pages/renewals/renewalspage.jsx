@@ -607,7 +607,7 @@ const RenewalsPage = () => {
                 {/* DATE FROM */}
                 <div className="filter-group">
                     <label className="filter-label">Renewal Date From</label>
-                    <DateInput className="form-control filter-input" value={filters.date_from || ''} onChange={(value) => {
+                    <DateInput className="form-control filter-input" value={filters.date_from || ''} allowFuture onChange={(value) => {
                         if (filters.date_to && value > filters.date_to) {
                             showGlobalError('From Date cannot be later than To Date.');
                             return;
@@ -619,7 +619,7 @@ const RenewalsPage = () => {
                 {/* DATE TO */}
                 <div className="filter-group">
                     <label className="filter-label">Renewal Date To</label>
-                    <DateInput className="form-control filter-input" value={filters.date_to || ''} onChange={(value) => {
+                    <DateInput className="form-control filter-input" value={filters.date_to || ''} allowFuture onChange={(value) => {
                         if (filters.date_from && value && value < filters.date_from) {
                             showGlobalError('From Date cannot be later than To Date.');
                             return;

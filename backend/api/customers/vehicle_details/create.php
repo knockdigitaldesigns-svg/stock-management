@@ -171,7 +171,7 @@ try {
                     }
                     foreach ($courierRows as $courierRow) {
                         $linkedWorkflow = json_decode((string) $courierRow['new_customer_data'], true);
-                        if ($courierRow['approval_status'] !== 'Approved'
+                        if (!in_array($courierRow['approval_status'], ['Approved', 'Pending Approval'], true)
                             || !is_array($linkedWorkflow)
                             || (int) ($linkedWorkflow['_verification']['submission_id'] ?? 0) !== $verificationSubmissionId) {
                             throw new RuntimeException('Courier stock is not reserved for this verification request.');

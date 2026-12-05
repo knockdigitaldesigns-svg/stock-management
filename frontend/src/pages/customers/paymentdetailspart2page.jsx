@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
     ArrowLeft,
+    Plus,
     RefreshCw,
     ReceiptText
 } from 'lucide-react';
@@ -20,6 +21,7 @@ import {
     saveCustomerDraft
 } from '../../utils/customerSubmission';
 import { isInstallationPersonRequired } from '../../utils/installationValidation';
+import { lookupSharedPaymentTransaction } from '../../utils/customerPaymentTransactionLookup';
 import './CustomerInstallments.css';
 
 const initialForm = {
@@ -39,6 +41,26 @@ const initialForm = {
 const createPaymentRequestKey = () =>
     globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
+const createPaymentEntry = (step4 = {}, amount = '') => {
+    const allocation = step4.transaction_allocation || step4.transactionAllocation || null;
+    const transactionId = String(
+        step4.transactionId || step4.transaction_id || allocation?.transaction_id || ''
+    );
+    const transactionType = transactionId
+        ? (step4.transactionType || step4.transaction_type || allocation?.transaction_type || 'legacy')
+        : 'none';
+    return {
+        request_key: createPaymentRequestKey(),
+        transaction_type: transactionType,
+        transaction_id: transactionId,
+        amount: amount === ''
+            ? String(step4.allocationAmount || step4.allocation_amount || allocation?.allocated_amount || '')
+            : String(amount),
+        payment_mode: step4.paymentMode || step4.payment_mode || allocation?.payment_mode || (transactionId ? '' : 'Cash'),
+        payment_date: getTodayDate()
+    };
+};
+
 const PaymentDetailsPart2Page = () => {
     const navigate = useNavigate();
     const { customerId } = useParams();
@@ -46,6 +68,8 @@ const PaymentDetailsPart2Page = () => {
     const { confirm, confirmationDialog } = useConfirmation();
 
     const [form, setForm] = useState(initialForm);
+    const [transactionEntries, setTransactionEntries] = useState([]);
+    const [transactionEntryLookups, setTransactionEntryLookups] = useState({});
 
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
@@ -174,6 +198,7 @@ const PaymentDetailsPart2Page = () => {
                 setIsEditMode(false);
                 const storedStep4 = stored.step4 || {};
                 setTotalSaleAmount(normalizeCurrency(storedStep4.totalSaleAmount));
+                setTransactionEntries([createPaymentEntry(storedStep4)]);
                 setForm({
                     ...initialForm,
                     paymentMode: storedStep4.paymentMode || '',
@@ -229,6 +254,16 @@ const PaymentDetailsPart2Page = () => {
                     cashToDealer: Boolean(savedPart2.cash_to_dealer),
                     cashToEt: Boolean(savedPart2.cash_to_et)
                 });
+                setTransactionEntries(Array.isArray(savedPart2.transaction_entries)
+                    ? savedPart2.transaction_entries.map((entry) => ({
+                        request_key: entry.request_key || createPaymentRequestKey(),
+                        transaction_type: entry.transaction_type || 'new',
+                        transaction_id: String(entry.transaction_id || ''),
+                        amount: String(entry.amount ?? ''),
+                        payment_mode: entry.payment_mode || '',
+                        payment_date: entry.payment_date || getTodayDate()
+                    }))
+                    : [createPaymentEntry(stored.step4 || {}, savedAmountPaid || '')]);
                 if (existingCustomerId > 0) {
                     const shouldLoadHistory = !stored.resumed_verification
                         || requestedPaymentId > 0
@@ -317,6 +352,10 @@ const PaymentDetailsPart2Page = () => {
                                 null
                             );
                             setPaymentTransactions(historyData.payment_transactions || []);
+                            if (!Array.isArray(savedPart2.transaction_entries)
+                                && (historyData.payment_transactions || []).length > 0) {
+                                setTransactionEntries([]);
+                            }
                             setPendingInstallmentRequests(historyData.payment_installment_requests || []);
                             setPaymentCanReceiveInstallments(
                                 historyData.customer?.verification_status === 'Approved'
@@ -324,6 +363,9 @@ const PaymentDetailsPart2Page = () => {
                         } else {
                             const { amountPaid } = applyPaymentHistory(response.data.data);
                             setForm((previous) => ({ ...previous, amountPaid: String(amountPaid) }));
+                            setTransactionEntries((response.data.data?.payment_transactions || []).length > 0
+                                ? []
+                                : [createPaymentEntry(stored.step4 || {}, amountPaid || '')]);
                         }
                     }
                 }
@@ -334,6 +376,7 @@ const PaymentDetailsPart2Page = () => {
                 setIsEditMode(false);
                 const storedStep4 = stored.step4 || {};
                 setTotalSaleAmount(normalizeCurrency(storedStep4.totalSaleAmount));
+                setTransactionEntries([createPaymentEntry(storedStep4)]);
                 setForm({
                     ...initialForm,
                     paymentMode: storedStep4.paymentMode || '',
@@ -363,6 +406,9 @@ const PaymentDetailsPart2Page = () => {
             const paymentPart2 =
                 response.data?.data?.payment_part2 || {};
             const { amountPaid: savedAmountPaid } = applyPaymentHistory(response.data.data);
+            setTransactionEntries((response.data.data?.payment_transactions || []).length > 0
+                ? []
+                : [createPaymentEntry(stored.step4 || paymentPart1, savedAmountPaid || '')]);
 
             const cashCollection =
                 response.data?.data?.cash_collection || {};
@@ -558,6 +604,83 @@ const PaymentDetailsPart2Page = () => {
         setSuccess('');
     };
 
+    const updateTransactionEntry = (index, field, value) => {
+        const next = transactionEntries.map((entry, entryIndex) => (
+            entryIndex === index
+                ? { ...entry, [field]: value }
+                : entry
+        ));
+        setTransactionEntries(next);
+        if (field === 'transaction_id' || field === 'transaction_type') {
+            setTransactionEntryLookups((previous) => ({
+                ...previous,
+                [next[index].request_key]: null
+            }));
+        }
+        setForm((current) => ({
+            ...current,
+            amountPaid: String(next.reduce((total, entry) => total + normalizeCurrency(entry.amount), 0))
+        }));
+        setError('');
+        setSuccess('');
+    };
+
+    const lookupExistingEntry = async (entry) => {
+        const transactionId = String(entry.transaction_id || '');
+        if (entry.transaction_type !== 'existing' || !/^[0-9]{6}$/.test(transactionId)) {
+            return;
+        }
+        try {
+            const stored = JSON.parse(sessionStorage.getItem(storageKey) || '{}');
+            const result = await lookupSharedPaymentTransaction({
+                transactionId,
+                customerId: Number(stored.existing_customer_id || customerId || 0),
+                paymentId,
+                submissionId: Number(stored.draft_id || 0)
+            });
+            setTransactionEntryLookups((previous) => ({
+                ...previous,
+                [entry.request_key]: { data: result, error: '' }
+            }));
+        } catch (lookupError) {
+            setTransactionEntryLookups((previous) => ({
+                ...previous,
+                [entry.request_key]: {
+                    data: null,
+                    error: lookupError.response?.data?.message || lookupError.message
+                }
+            }));
+        }
+    };
+
+    const addTransactionEntry = () => {
+        const next = [
+            ...transactionEntries,
+            {
+                request_key: createPaymentRequestKey(),
+                transaction_type: 'new',
+                transaction_id: '',
+                amount: '',
+                payment_mode: '',
+                payment_date: getTodayDate()
+            }
+        ];
+        setTransactionEntries(next);
+        setForm((current) => ({
+            ...current,
+            amountPaid: String(next.reduce((total, entry) => total + normalizeCurrency(entry.amount), 0))
+        }));
+    };
+
+    const removeTransactionEntry = (index) => {
+        const next = transactionEntries.filter((_, entryIndex) => entryIndex !== index);
+        setTransactionEntries(next);
+        setForm((current) => ({
+            ...current,
+            amountPaid: String(next.reduce((total, entry) => total + normalizeCurrency(entry.amount), 0))
+        }));
+    };
+
     const handleInstallmentChange = (event) => {
         const { name, value } = event.target;
         setInstallment((previous) => ({
@@ -664,8 +787,12 @@ const PaymentDetailsPart2Page = () => {
             normalizeCurrency(form.simCharge) +
             normalizeCurrency(form.courierCharge);
 
-        const amountPaid =
-            normalizeCurrency(form.amountPaid);
+        const amountPaid = paymentTransactions.length > 0
+            ? normalizeCurrency(form.amountPaid)
+            : transactionEntries.reduce(
+                (total, entry) => total + normalizeCurrency(entry.amount),
+                0
+            );
 
         const amountPending = Math.max(
             totalAmount - amountPaid,
@@ -767,6 +894,43 @@ const PaymentDetailsPart2Page = () => {
 
         if (amountPaidError) return amountPaidError;
 
+        if (paymentTransactions.length === 0) {
+            for (const [index, entry] of transactionEntries.entries()) {
+                const amount = normalizeCurrency(entry.amount);
+                const transactionId = String(entry.transaction_id || '').trim();
+                if (amount <= 0) {
+                    if (transactionId) {
+                        return `Enter an amount for transaction entry ${index + 1}.`;
+                    }
+                    continue;
+                }
+                if (!entry.payment_mode) {
+                    return `Select a payment mode for transaction entry ${index + 1}.`;
+                }
+                if (!entry.payment_date || entry.payment_date > getTodayDate()) {
+                    return `Enter a valid payment date for transaction entry ${index + 1}.`;
+                }
+                if (entry.payment_mode !== 'Cash' && !/^[0-9]{6}$/.test(transactionId)) {
+                    return `Transaction entry ${index + 1} needs a 6-digit transaction ID.`;
+                }
+                if (transactionId && !/^[0-9]{6}$/.test(transactionId)) {
+                    return `Transaction entry ${index + 1} needs a 6-digit transaction ID.`;
+                }
+                if (transactionId && !['new', 'existing', 'legacy'].includes(entry.transaction_type)) {
+                    return `Select a transaction type for entry ${index + 1}.`;
+                }
+                if (entry.transaction_type === 'existing' && transactionId) {
+                    const lookup = transactionEntryLookups[entry.request_key];
+                    if (lookup?.error) {
+                        return lookup.error;
+                    }
+                    if (lookup?.data && amount > Number(lookup.data.available_balance || 0)) {
+                        return `Transaction entry ${index + 1} exceeds the available balance of ₹${Number(lookup.data.available_balance || 0).toLocaleString('en-IN')}.`;
+                    }
+                }
+            }
+        }
+
         return '';
     };
 
@@ -782,7 +946,7 @@ const PaymentDetailsPart2Page = () => {
         !form.cashToTechnician &&
         !form.cashToDealer &&
         !form.cashToEt &&
-        (!form.amountPaid || normalizeCurrency(form.amountPaid) === 0) &&
+        summary.amountPaid === 0 &&
         (!form.paymentMode || form.paymentMode === '' || form.paymentMode === '—') &&
         (!form.transactionId || form.transactionId === '' || form.transactionId === '—');
 
@@ -918,6 +1082,10 @@ const PaymentDetailsPart2Page = () => {
                 amount_paid:
                     summary.amountPaid,
 
+                transaction_entries: paymentTransactions.length > 0
+                    ? []
+                    : transactionEntries.filter((entry) => normalizeCurrency(entry.amount) > 0),
+
                 amount_pending:
                     summary.amountPending,
 
@@ -1052,6 +1220,7 @@ const PaymentDetailsPart2Page = () => {
             cashToDealer: false,
             cashToEt: false
         }));
+        setTransactionEntries([createPaymentEntry(getStoredStep4())]);
 
         setError('');
         setSuccess('');
@@ -1410,21 +1579,112 @@ const PaymentDetailsPart2Page = () => {
 
                                 <input
                                     type="text"
-                                    name="amountPaid"
-                                    value={
-                                        form.amountPaid
-                                    }
-                                    onChange={
-                                        handleChange
-                                    }
+                                    value={summary.amountPaid}
                                     className="form-control"
-                                    placeholder="Enter amount paid"
-                                    disabled={
-                                        isAmountPaidDisabled
-                                    }
+                                    readOnly
                                 />
                                 {amountPaidError && <small style={{ color: '#dc2626', display: 'block', marginTop: '4px' }}>✕ {amountPaidError}</small>}
                             </div>
+
+                            {paymentTransactions.length === 0 && (
+                                <section style={{ marginTop: '22px', borderTop: '1px solid #e5e7eb', paddingTop: '18px' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '14px' }}>
+                                        <div>
+                                            <h4 style={{ margin: 0 }}>Vehicle Transaction Entries</h4>
+                                            <small style={{ color: '#64748b' }}>Amount Paid is calculated from these entries.</small>
+                                        </div>
+                                        <button type="button" className="btn btn-secondary" onClick={addTransactionEntry} disabled={saving}>
+                                            <Plus size={16} /> Add transaction
+                                        </button>
+                                    </div>
+                                    {transactionEntries.map((entry, index) => (
+                                        <div key={entry.request_key} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', padding: '14px', marginBottom: '12px', border: '1px solid #e2e8f0', borderRadius: '12px' }}>
+                                            <label className="form-group">
+                                                <span className="form-label">Transaction Type</span>
+                                                <select
+                                                    className="form-control"
+                                                    value={entry.transaction_type}
+                                                    onChange={(event) => updateTransactionEntry(index, 'transaction_type', event.target.value)}
+                                                    disabled={saving || (index === 0 && Boolean(entry.transaction_id))}
+                                                >
+                                                    <option value="new">New Transaction</option>
+                                                    <option value="existing">Existing Transaction</option>
+                                                    {entry.transaction_type === 'legacy' && <option value="legacy">Saved Legacy Transaction</option>}
+                                                    <option value="none">No Transaction ID</option>
+                                                </select>
+                                            </label>
+                                            <label className="form-group">
+                                                <span className="form-label">Transaction ID</span>
+                                                <input
+                                                    className="form-control"
+                                                    value={entry.transaction_id}
+                                                    onChange={(event) => updateTransactionEntry(index, 'transaction_id', event.target.value.replace(/\D/g, '').slice(0, 6))}
+                                                    onBlur={() => lookupExistingEntry(entry)}
+                                                    disabled={saving || (index === 0 && Boolean(entry.transaction_id))}
+                                                    placeholder={entry.payment_mode === 'Cash' ? 'Optional for cash' : '6-digit ID'}
+                                                    maxLength={6}
+                                                />
+                                            </label>
+                                            <label className="form-group">
+                                                <span className="form-label">Amount</span>
+                                                <input
+                                                    className="form-control"
+                                                    type="number"
+                                                    min="0.01"
+                                                    step="0.01"
+                                                    value={entry.amount}
+                                                    onChange={(event) => updateTransactionEntry(index, 'amount', event.target.value.replace(/[^0-9.]/g, '').slice(0, 12))}
+                                                    disabled={saving || isAmountPaidDisabled || (index === 0 && ['new', 'existing'].includes(entry.transaction_type) && Boolean(entry.transaction_id))}
+                                                />
+                                            </label>
+                                            <label className="form-group">
+                                                <span className="form-label">Payment Mode</span>
+                                                <select
+                                                    className="form-control"
+                                                    value={entry.payment_mode}
+                                                    onChange={(event) => updateTransactionEntry(index, 'payment_mode', event.target.value)}
+                                                    disabled={saving || isAmountPaidDisabled || (index === 0 && ['new', 'existing'].includes(entry.transaction_type) && Boolean(entry.transaction_id))}
+                                                >
+                                                    <option value="">Select Payment Mode</option>
+                                                    {PAYMENT_MODES.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+                                                </select>
+                                            </label>
+                                            {entry.transaction_type === 'existing' && transactionEntryLookups[entry.request_key]?.data && (
+                                                <div style={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', gap: '12px', color: '#475569', fontSize: '13px' }}>
+                                                    <span>Original: ₹{Number(transactionEntryLookups[entry.request_key].data.original_amount || 0).toLocaleString('en-IN')}</span>
+                                                    <span>Already allocated: ₹{Number(transactionEntryLookups[entry.request_key].data.already_allocated || 0).toLocaleString('en-IN')}</span>
+                                                    <span>Available: ₹{Number(transactionEntryLookups[entry.request_key].data.available_balance || 0).toLocaleString('en-IN')}</span>
+                                                </div>
+                                            )}
+                                            {transactionEntryLookups[entry.request_key]?.error && (
+                                                <small style={{ gridColumn: '1 / -1', color: '#dc2626' }}>
+                                                    {transactionEntryLookups[entry.request_key].error}
+                                                </small>
+                                            )}
+                                            <label className="form-group">
+                                                <span className="form-label">Payment Date</span>
+                                                <DateInput
+                                                    className="form-control"
+                                                    value={entry.payment_date}
+                                                    onChange={(value) => updateTransactionEntry(index, 'payment_date', value)}
+                                                    max={getTodayDate()}
+                                                    disabled={saving || isAmountPaidDisabled}
+                                                />
+                                            </label>
+                                            <div style={{ display: 'flex', alignItems: 'end' }}>
+                                                <button
+                                                    type="button"
+                                                    className="btn btn-secondary"
+                                                    onClick={() => removeTransactionEntry(index)}
+                                                    disabled={saving || (index === 0 && Boolean(entry.transaction_id))}
+                                                >
+                                                    Remove
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </section>
+                            )}
 
                             <div className="form-group">
                                 <label className="form-label">

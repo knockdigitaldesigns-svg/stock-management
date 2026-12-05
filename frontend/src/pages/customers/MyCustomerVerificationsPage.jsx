@@ -14,7 +14,8 @@ const detailSections = [
     ['vehicle', 'Vehicle & Device Details'],
     ['installation', 'Installation Details'],
     ['payment_part1', 'Payment Details - Part 1'],
-    ['payment_part2', 'Payment Details - Part 2']
+    ['payment_part2', 'Payment Details - Part 2'],
+    ['replacement', 'Vehicle Replacement']
 ];
 const MY_VERIFICATION_RETURN_STATE_KEY = 'my_verification_return_state';
 
@@ -39,6 +40,7 @@ const getSectionData = (data, key) => {
         return data.payment_part2 || data.paymentPart2 || data.step5 ||
             (payments.length ? payments : null);
     }
+    if (key === 'replacement') return data.replacement_display || data.replacement;
     return data[key];
 };
 
@@ -180,7 +182,7 @@ const MyCustomerVerificationsPage = () => {
             const isLegacyCustomerReview = Boolean(data.legacy_customer_review) && linkedCustomerId > 0;
             const isLinkedExistingCustomerFlow = linkedCustomerId > 0 && (
                 isLegacyCustomerReview ||
-                ['customer_vehicle_addition', 'payment_installment', 'courier'].includes(data.source)
+                ['customer_vehicle_addition', 'customer_vehicle_replacement', 'payment_installment', 'courier'].includes(data.source)
             );
             const isExistingCustomerCorrection = existingCustomerId > 0 || isLinkedExistingCustomerFlow;
             const customerRouteId = existingCustomerId || (isLinkedExistingCustomerFlow ? linkedCustomerId : 0);
@@ -420,6 +422,7 @@ const MyCustomerVerificationsPage = () => {
                 >
                     <option value="">All request types</option>
                     <option value="customer_payment">Customer Payment</option>
+                    <option value="vehicle_replacement">Vehicle Replacement</option>
                     <option value="courier">Courier Request</option>
                 </select>
             </div>
@@ -483,7 +486,8 @@ const MyCustomerVerificationsPage = () => {
                                             <button type="button" className="btn btn-secondary" onClick={() => viewDetails(item.id)}>
                                                 <Eye size={16} /> View Details
                                             </button>
-                                            {item.status === 'Rejected' && item.submission_type !== 'Courier Request' && (
+                                            {item.status === 'Rejected'
+                                                && item.submission_type !== 'Courier Request' && (
                                                 <button type="button" className="btn btn-secondary" onClick={() => resumeDraft(item.id)}>
                                                     <RotateCcw size={16} /> Correct &amp; Resubmit
                                                 </button>

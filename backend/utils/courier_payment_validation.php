@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/payment_modes.php';
+
 function courierPaymentAmountToCents($value, string $label): int
 {
     if ($value !== null && !is_string($value) && !is_int($value) && !is_float($value)) {
@@ -61,6 +63,177 @@ function validateCourierPaymentWorkflow($requestData, string $recipientType): vo
         ? ($requestData['payment_workflow'] ?? null)
         : $requestData;
     if (!is_array($workflow)) {
+        return;
+    }
+
+    if (isset($workflow['vehicles']) && is_array($workflow['vehicles'])) {
+        $vehicles = $workflow['vehicles'];
+        $vehicleCount = filter_var(
+            $workflow['vehicle_count'] ?? count($vehicles),
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1]]
+        );
+        if ($vehicleCount === false || count($vehicles) !== $vehicleCount) {
+            throw new InvalidArgumentException('Total Vehicle Count must match the submitted vehicle details.');
+        }
+
+        $seenNewTransactionIds = [];
+        foreach ($vehicles as $vehicleIndex => $vehicle) {
+            if (!is_array($vehicle)) {
+                throw new InvalidArgumentException('Vehicle ' . ($vehicleIndex + 1) . ' details are invalid.');
+            }
+            foreach (['vehicle_no', 'vehicle_type_id', 'device_model_id', 'imei_no', 'sim_no_1', 'validity_id'] as $requiredField) {
+                if (trim((string)($vehicle[$requiredField] ?? '')) === '') {
+                    throw new InvalidArgumentException('Complete the required details for Vehicle ' . ($vehicleIndex + 1) . '.');
+                }
+            }
+            foreach (['vehicle_type_id', 'device_model_id', 'validity_id'] as $idField) {
+                if ((int)($vehicle[$idField] ?? 0) <= 0) {
+                    throw new InvalidArgumentException('Select valid vehicle, device and SIM validity options for Vehicle ' . ($vehicleIndex + 1) . '.');
+                }
+            }
+            if (!preg_match('/^\d{15}$/', trim((string)$vehicle['imei_no']))) {
+                throw new InvalidArgumentException('Vehicle ' . ($vehicleIndex + 1) . ' IMEI must contain exactly 15 digits.');
+            }
+            foreach (['sim_no_1', 'sim_no_2'] as $simField) {
+                $simNumber = trim((string)($vehicle[$simField] ?? ''));
+                if ($simNumber !== '' && !preg_match('/^(?:\d{10}|\d{13})$/', $simNumber)) {
+                    throw new InvalidArgumentException('Vehicle ' . ($vehicleIndex + 1) . ' ' . strtoupper(str_replace('_', ' ', $simField)) . ' must contain 10 or 13 digits.');
+                }
+            }
+
+            $installation = $vehicle['installation'] ?? [];
+            if (!is_array($installation) || trim((string)($installation['installation_date'] ?? '')) === '') {
+                throw new InvalidArgumentException('Installation date is required for Vehicle ' . ($vehicleIndex + 1) . '.');
+            }
+            $installationType = trim((string)($installation['installation_person_type'] ?? ''));
+            if ($installationType !== 'Direct' &&
+                (int)($installation['installation_person_id'] ?? 0) <= 0) {
+                throw new InvalidArgumentException('Select an installation person for Vehicle ' . ($vehicleIndex + 1) . '.');
+            }
+
+            $part1 = $vehicle['payment_part1'] ?? [];
+            $part2 = $vehicle['payment_part2'] ?? [];
+            if (!is_array($part1) || !is_array($part2)) {
+                throw new InvalidArgumentException('Vehicle ' . ($vehicleIndex + 1) . ' payment details are invalid.');
+            }
+            $saleCents = courierPaymentAmountToCents(
+                $part1['total_sale_amount'] ?? $part1['totalSaleAmount'] ?? '',
+                'Vehicle ' . ($vehicleIndex + 1) . ' Total Sale Amount'
+            );
+            if ($saleCents <= 0) {
+                throw new InvalidArgumentException('Total Sale Amount is required for Vehicle ' . ($vehicleIndex + 1) . '.');
+            }
+            $chargesCents = 0;
+            foreach ([
+                'device_charge' => 'deviceCharge',
+                'software_charge' => 'softwareCharge',
+                'technician_charge' => 'technicianCharge',
+                'sim_charge' => 'simCharge',
+                'courier_charge' => 'courierCharge'
+            ] as $snakeField => $camelField) {
+                $chargesCents += courierPaymentAmountToCents(
+                    $part2[$snakeField] ?? $part2[$camelField] ?? '',
+                    'Vehicle ' . ($vehicleIndex + 1) . ' ' . ucfirst(str_replace('_', ' ', $snakeField))
+                );
+            }
+            if ($chargesCents !== $saleCents) {
+                throw new InvalidArgumentException(
+                    'Payment amount mismatch for Vehicle ' . ($vehicleIndex + 1) . ': Payment Part 1 Total Amount (' .
+                    courierFormatInrCents($saleCents) . ') must match Payment Part 2 Total Charges (' .
+                    courierFormatInrCents($chargesCents) . ').'
+                );
+            }
+
+            $entries = $part2['transaction_entries'] ?? [];
+            if (!is_array($entries)) {
+                throw new InvalidArgumentException('Vehicle ' . ($vehicleIndex + 1) . ' transaction entries must be a list.');
+            }
+            $entryTotalCents = 0;
+            $requestKeys = [];
+            $transactionIds = [];
+            foreach ($entries as $entryIndex => $entry) {
+                if (!is_array($entry)) {
+                    throw new InvalidArgumentException('Transaction ' . ($entryIndex + 1) . ' for Vehicle ' . ($vehicleIndex + 1) . ' is invalid.');
+                }
+                $entryAmount = courierPaymentAmountToCents(
+                    $entry['allocation_amount'] ?? $entry['amount'] ?? '',
+                    'Vehicle ' . ($vehicleIndex + 1) . ' transaction allocation'
+                );
+                if ($entryAmount <= 0) {
+                    throw new InvalidArgumentException('Transaction allocations must be greater than zero.');
+                }
+                $entryTotalCents += $entryAmount;
+                $entryType = strtolower(trim((string)($entry['transaction_type'] ?? '')));
+                $entryTransactionId = trim((string)($entry['transaction_id'] ?? ''));
+                $entryMode = trim((string)($entry['payment_mode'] ?? ''));
+                if ($entryMode === '') {
+                    throw new InvalidArgumentException('Payment Mode is required for every transaction allocation.');
+                }
+                if (!in_array($entryMode, getPaymentModes(), true)) {
+                    throw new InvalidArgumentException('Select a valid payment mode for every transaction allocation.');
+                }
+                if ($entryType === 'none') {
+                    if ($entryTransactionId !== '' || $entryMode !== 'Cash') {
+                        throw new InvalidArgumentException('Cash / No Transaction ID entries must use Cash mode without a transaction ID.');
+                    }
+                } elseif (in_array($entryType, ['new', 'existing'], true)) {
+                    if (!preg_match('/^\d{6}$/', $entryTransactionId) || $entryMode === 'Cash') {
+                        throw new InvalidArgumentException('Each non-cash transaction must have a six-digit ID and a payment mode.');
+                    }
+                    if (isset($transactionIds[$entryTransactionId])) {
+                        throw new InvalidArgumentException('A transaction ID can appear only once in a vehicle payment.');
+                    }
+                    $transactionIds[$entryTransactionId] = true;
+                    if ($entryType === 'new') {
+                        $originalCents = courierPaymentAmountToCents(
+                            $entry['original_transaction_amount'] ?? '',
+                            'Original transaction amount'
+                        );
+                        if ($originalCents < $entryAmount) {
+                            throw new InvalidArgumentException('A new transaction allocation cannot exceed its original amount.');
+                        }
+                        if (isset($seenNewTransactionIds[$entryTransactionId])) {
+                            throw new InvalidArgumentException('A transaction ID can be created only once; select Existing Transaction for later allocations.');
+                        }
+                        $seenNewTransactionIds[$entryTransactionId] = true;
+                    }
+                } else {
+                    throw new InvalidArgumentException('Select New Transaction, Existing Transaction, or Cash / No Transaction ID.');
+                }
+                $paymentDate = trim((string)($entry['payment_date'] ?? ''));
+                $parsedPaymentDate = DateTime::createFromFormat('!Y-m-d', $paymentDate);
+                if (!$parsedPaymentDate || $parsedPaymentDate->format('Y-m-d') !== $paymentDate
+                    || $paymentDate > date('Y-m-d')) {
+                    throw new InvalidArgumentException('Payment Date must be valid and no later than today.');
+                }
+                $requestKey = trim((string)($entry['request_key'] ?? ''));
+                if ($requestKey !== '') {
+                    if (isset($requestKeys[$requestKey])) {
+                        throw new InvalidArgumentException('Transaction request keys must be unique within a vehicle.');
+                    }
+                    $requestKeys[$requestKey] = true;
+                }
+            }
+            if ($entryTotalCents > $saleCents) {
+                throw new InvalidArgumentException('Vehicle ' . ($vehicleIndex + 1) . ' transaction allocations exceed its payable amount.');
+            }
+            $amountPaidCents = courierPaymentAmountToCents(
+                $part2['amount_paid'] ?? $part2['amountPaid'] ?? 0,
+                'Vehicle ' . ($vehicleIndex + 1) . ' Amount Paid'
+            );
+            if ($amountPaidCents !== $entryTotalCents) {
+                throw new InvalidArgumentException('Vehicle ' . ($vehicleIndex + 1) . ' Amount Paid must equal its transaction allocations.');
+            }
+
+            $firstEntry = $entries[0] ?? null;
+            if (is_array($firstEntry) && !empty($firstEntry['transaction_id'])) {
+                $part1TransactionId = trim((string)($part1['transaction_id'] ?? $part1['transactionId'] ?? ''));
+                if ($part1TransactionId !== trim((string)$firstEntry['transaction_id'])) {
+                    throw new InvalidArgumentException('Payment Part 1 must reference the first transaction allocation for Vehicle ' . ($vehicleIndex + 1) . '.');
+                }
+            }
+        }
         return;
     }
 

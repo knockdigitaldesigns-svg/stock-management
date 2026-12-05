@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once '../../utils/customer_shared_payment_allocations.php';
 
 handlePreflight();
 
@@ -71,6 +72,40 @@ try {
         throw new Exception('Customer not found.');
     }
 
+    $sharedAllocationTablesInstalled = transactionIdTableExists($conn, 'customer_payment_allocations');
+    $vehicleTransactionIdSelect = 'vcp.transaction_id';
+    $vehicleSharedTransactionJoins = '';
+    $legacyTransactionIdSelect = 'cp.transaction_id';
+    $legacySharedTransactionJoins = '';
+    $historyTransactionIdSelect = 'history.transaction_id';
+    $historySharedTransactionJoins = '';
+    if ($sharedAllocationTablesInstalled) {
+        $vehicleTransactionIdSelect = 'COALESCE(vpt.transaction_id, vcp.transaction_id)';
+        $vehicleSharedTransactionJoins = "
+         LEFT JOIN customer_payment_allocations vpa
+            ON vpa.active_payment_id = vcp.id
+         LEFT JOIN customer_shared_payment_transactions vpt
+            ON vpt.id = vpa.shared_transaction_id";
+        $legacyTransactionIdSelect = 'COALESCE(lpt.transaction_id, cp.transaction_id)';
+        $legacySharedTransactionJoins = "
+         LEFT JOIN customer_payment_allocations lpa
+            ON lpa.active_payment_id = cp.id
+         LEFT JOIN customer_shared_payment_transactions lpt
+            ON lpt.id = lpa.shared_transaction_id";
+        $historyTransactionIdSelect = "COALESCE(
+            history.transaction_id,
+            CASE
+                WHEN history.notes = 'Initial customer payment' THEN master.transaction_id
+                ELSE NULL
+            END
+        )";
+        $historySharedTransactionJoins = "
+             LEFT JOIN customer_payment_allocations allocation
+                ON allocation.active_payment_id = history.payment_id
+             LEFT JOIN customer_shared_payment_transactions master
+                ON master.id = allocation.shared_transaction_id";
+    }
+
     $crmClosureColumnResult = $conn->query(
         "SHOW COLUMNS FROM customer_installations LIKE 'crm_closure_id'"
     );
@@ -104,6 +139,7 @@ try {
     $vehicleStmt = $conn->prepare(
         "SELECT
             cvd.id,
+            cvd.verification_submission_id,
             cvd.customer_id,
             cvd.vehicle_no,
             cvd.vehicle_type_id,
@@ -147,7 +183,7 @@ try {
             vci.installation_date AS vehicle_installation_date,
             vcp.id AS vehicle_payment_id,
             vcp.total_sale_amount AS vehicle_total_sale_amount,
-            vcp.transaction_id AS vehicle_transaction_id,
+            {$vehicleTransactionIdSelect} AS vehicle_transaction_id,
             vcp.payment_mode AS vehicle_payment_mode,
             vcp.device_charge AS vehicle_device_charge,
             vcp.software_charge AS vehicle_software_charge,
@@ -214,6 +250,7 @@ try {
                 ORDER BY latest_vcp.created_at DESC, latest_vcp.id DESC
                 LIMIT 1
             )
+         {$vehicleSharedTransactionJoins}
          LEFT JOIN customer_cash_collections vcc
             ON vcc.id = (
                 SELECT latest_vcc.id
@@ -352,7 +389,7 @@ try {
             cp.id,
             cp.vehicle_id,
             cp.total_sale_amount,
-            cp.transaction_id,
+            {$legacyTransactionIdSelect} AS transaction_id,
             cp.payment_mode,
             cp.device_charge,
             cp.software_charge,
@@ -374,6 +411,7 @@ try {
             ccc.payment_mode AS cash_payment_mode,
             ccc.transaction_id AS cash_transaction_id
          FROM customer_payments cp
+         {$legacySharedTransactionJoins}
          LEFT JOIN customer_cash_collections ccc
             ON ccc.id = (
                 SELECT latest_ccc.id
@@ -589,6 +627,49 @@ $installationStmt = $conn->prepare(
         throw new Exception('Payment record does not belong to the selected vehicle.');
     }
 
+    $transactionAllocation = null;
+    if ($payment && $selectedPaymentId > 0 && $sharedAllocationTablesInstalled) {
+        $allocationStmt = $conn->prepare(
+            "SELECT master.id AS shared_transaction_id, master.transaction_id,
+                    master.original_amount, master.payment_mode,
+                    allocation.allocated_amount
+             FROM customer_payment_allocations allocation
+             INNER JOIN customer_shared_payment_transactions master
+                ON master.id = allocation.shared_transaction_id
+             WHERE allocation.payment_id = ? AND allocation.status = 'Active'
+             LIMIT 1"
+        );
+        if (!$allocationStmt) {
+            throw new Exception('Failed to prepare shared transaction allocation query.');
+        }
+        $allocationStmt->bind_param('i', $selectedPaymentId);
+        if (!$allocationStmt->execute()) {
+            $allocationStmt->close();
+            throw new Exception('Failed to load shared transaction allocation.');
+        }
+        $allocation = $allocationStmt->get_result()->fetch_assoc();
+        $allocationStmt->close();
+        if ($allocation) {
+            $originalAmount = (float) $allocation['original_amount'];
+            $alreadyAllocated = customerSharedTransactionAvailableAmount(
+                $conn,
+                (int) $allocation['shared_transaction_id'],
+                $selectedPaymentId
+            ) / 100;
+            $transactionAllocation = [
+                'transaction_type' => 'existing',
+                'transaction_id' => (string) $allocation['transaction_id'],
+                'original_amount' => $originalAmount,
+                'allocated_amount' => (float) $allocation['allocated_amount'],
+                'already_allocated' => $alreadyAllocated,
+                'available_balance' => max(0, $originalAmount - $alreadyAllocated)
+            ];
+            $payment['transaction_id'] = (string) $allocation['transaction_id'];
+            $payment['payment_mode'] = (string) $allocation['payment_mode'];
+        }
+    }
+
+
     $collectionStmt = $conn->prepare(
         'SELECT
             ccc.id,
@@ -700,9 +781,11 @@ $installationStmt = $conn->prepare(
     $customer['vehicles'] = $vehicles;
 
     $paymentPart1 = [
+        'payment_id' => $payment ? (int) $payment['id'] : null,
         'total_sale_amount' => $payment ? (float) $payment['total_sale_amount'] : 0,
         'transaction_id' => $payment ? ($payment['transaction_id'] ?? '') : '',
-        'payment_mode' => $payment ? ($payment['payment_mode'] ?? '') : ''
+        'payment_mode' => $payment ? ($payment['payment_mode'] ?? '') : '',
+        'transaction_allocation' => $transactionAllocation
     ];
 
     $paymentPart2 = [
@@ -722,10 +805,13 @@ $installationStmt = $conn->prepare(
     $paymentInstallmentRequests = [];
     if ($selectedPaymentId > 0) {
         $transactionsStmt = $conn->prepare(
-            'SELECT id, amount, payment_mode, transaction_id, payment_date, payment_status, notes, created_at
-             FROM customer_payment_transactions
-             WHERE payment_id = ?
-             ORDER BY payment_date ASC, id ASC'
+            "SELECT history.id, history.amount, history.payment_mode,
+                    {$historyTransactionIdSelect} AS transaction_id,
+                    history.payment_date, history.payment_status, history.notes, history.created_at
+             FROM customer_payment_transactions history
+             {$historySharedTransactionJoins}
+             WHERE history.payment_id = ?
+             ORDER BY history.payment_date ASC, history.id ASC"
         );
         if (!$transactionsStmt) {
             throw new Exception('Failed to prepare customer payment history query.');
@@ -764,6 +850,108 @@ $installationStmt = $conn->prepare(
             $paymentInstallmentRequests[] = $installmentRequest;
         }
         $installmentRequestsStmt->close();
+    }
+
+    $replacementHistory = [];
+    $replacementHistoryPositions = [];
+    $replacementStmt = $conn->prepare(
+        "SELECT r.id, r.vehicle_id, r.replacement_type, r.replacement_date, r.replaced_by_name,
+                r.old_device_model_id, old_model.device_type AS old_device_model,
+                r.old_imei_no, r.new_device_model_id, new_model.device_type AS new_device_model,
+                r.new_imei_no, r.old_sim_no_1, r.new_sim_no_1,
+                r.old_sim_no_2, r.new_sim_no_2, r.old_installation_person_type,
+                r.old_installation_person_id,
+                COALESCE(old_technician.technician_name, old_dealer.dealer_name) AS old_installation_person,
+                r.old_lead_closure_by_user_id,
+                COALESCE(NULLIF(TRIM(old_closure.employee_name), ''), old_closure.username) AS old_lead_closure_by,
+                r.old_installation_date,
+                r.new_installation_person_type, r.new_installation_person_id, r.new_installation_date,
+                COALESCE(new_technician.technician_name, new_dealer.dealer_name) AS new_installation_person,
+                r.new_lead_closure_by_user_id,
+                COALESCE(NULLIF(TRIM(new_closure.employee_name), ''), new_closure.username) AS new_lead_closure_by,
+                r.replacement_total_amount, r.replacement_amount_paid,
+                r.replacement_amount_pending, r.replacement_payment_status
+         FROM customer_vehicle_replacements r
+         LEFT JOIN device_types old_model ON old_model.id = r.old_device_model_id
+         LEFT JOIN device_types new_model ON new_model.id = r.new_device_model_id
+         LEFT JOIN technicians old_technician
+            ON old_technician.id = r.old_installation_person_id
+            AND r.old_installation_person_type = 'Technician'
+         LEFT JOIN dealers old_dealer
+            ON old_dealer.id = r.old_installation_person_id
+            AND r.old_installation_person_type = 'Dealer'
+         LEFT JOIN technicians new_technician
+            ON new_technician.id = r.new_installation_person_id
+            AND r.new_installation_person_type = 'Technician'
+         LEFT JOIN dealers new_dealer
+            ON new_dealer.id = r.new_installation_person_id
+            AND r.new_installation_person_type IN ('Dealer', 'Onsite Dealer', 'Offsite Dealer')
+         LEFT JOIN users old_closure ON old_closure.id = r.old_lead_closure_by_user_id
+         LEFT JOIN users new_closure ON new_closure.id = r.new_lead_closure_by_user_id
+         WHERE r.customer_id = ?
+         ORDER BY r.replacement_date DESC, r.id DESC"
+    );
+    if (!$replacementStmt) {
+        throw new Exception('Failed to prepare vehicle replacement history query.');
+    }
+    $replacementStmt->bind_param('i', $customerId);
+    if (!$replacementStmt->execute()) {
+        $replacementStmt->close();
+        throw new Exception('Failed to load vehicle replacement history.');
+    }
+    $replacementResult = $replacementStmt->get_result();
+    $replacementIds = [];
+    while ($replacement = $replacementResult->fetch_assoc()) {
+        $replacement['id'] = (int) $replacement['id'];
+        $replacement['replacement_total_amount'] = (float) $replacement['replacement_total_amount'];
+        $replacement['replacement_amount_paid'] = (float) $replacement['replacement_amount_paid'];
+        $replacement['replacement_amount_pending'] = (float) $replacement['replacement_amount_pending'];
+        $replacement['payments'] = [];
+        $replacementIds[] = $replacement['id'];
+        $replacementVehicleId = (int) $replacement['vehicle_id'];
+        $replacementHistory[$replacementVehicleId] = $replacementHistory[$replacementVehicleId] ?? [];
+        $replacementHistoryPositions[$replacement['id']] = [
+            $replacementVehicleId,
+            count($replacementHistory[$replacementVehicleId])
+        ];
+        $replacementHistory[$replacementVehicleId][] = $replacement;
+    }
+    $replacementStmt->close();
+
+    if ($replacementIds) {
+        $replacementIdList = implode(',', array_map('intval', $replacementIds));
+        $replacementPayments = $conn->query(
+            "SELECT id, replacement_id, amount, payment_mode, transaction_id, payment_date,
+                    payment_status, notes, created_by_name
+             FROM customer_vehicle_replacement_payments
+             WHERE replacement_id IN ({$replacementIdList})
+             ORDER BY payment_date ASC, id ASC"
+        );
+        if (!$replacementPayments) {
+            throw new Exception('Failed to load replacement payment history.');
+        }
+        while ($replacementPayment = $replacementPayments->fetch_assoc()) {
+            $replacementPayment['amount'] = (float) $replacementPayment['amount'];
+            $replacementId = (int) $replacementPayment['replacement_id'];
+            if (isset($replacementHistoryPositions[$replacementId])) {
+                [$replacementVehicleId, $replacementIndex] = $replacementHistoryPositions[$replacementId];
+                $replacementHistory[$replacementVehicleId][$replacementIndex]['payments'][] = $replacementPayment;
+            }
+        }
+        $replacementPayments->free();
+    }
+
+    foreach ($vehicles as &$vehicleRow) {
+        $vehicleRow['replacement_history'] = $replacementHistory[(int) $vehicleRow['id']] ?? [];
+    }
+    unset($vehicleRow);
+    if ($vehicle) {
+        foreach ($vehicles as $vehicleRow) {
+            if ((int) $vehicleRow['id'] === (int) $vehicle['id']) {
+                $vehicle = $vehicleRow;
+                break;
+            }
+        }
     }
 
     $payment = [

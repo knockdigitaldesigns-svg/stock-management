@@ -3,6 +3,7 @@ require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../utils/audit.php';
 require_once '../../middleware/auth.php';
+require_once '../../utils/courier_request_revision.php';
 
 handlePreflight();
 
@@ -26,6 +27,8 @@ if (!$conn) {
     sendResponse(false, "Database connection failed", [], [], 500);
 }
 
+$conn->begin_transaction();
+
 // Fetch request
 $fetchStmt = $conn->prepare("SELECT * FROM courier_requests WHERE id = ? FOR UPDATE");
 $fetchStmt->bind_param("i", $id);
@@ -34,15 +37,28 @@ $request = $fetchStmt->get_result()->fetch_assoc();
 $fetchStmt->close();
 
 if (!$request) {
+    $conn->rollback();
     $conn->close();
     sendResponse(false, "Courier request not found", [], [], 404);
+}
+
+$editRevision = null;
+try {
+    $editRevision = loadCourierRequestEditRevision($conn, $id, true);
+} catch (Throwable $error) {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, $error->getMessage(), [], [], 500);
+}
+if ($editRevision) {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, 'A pending Admin review of this approved courier edit must be completed before deleting the request.', [], [], 409);
 }
 
 $approvalStatus = $request['approval_status'];
 $device_id = !empty($request['device_id']) ? (int)$request['device_id'] : null;
 $sim_id = !empty($request['sim_id']) ? (int)$request['sim_id'] : null;
-
-$conn->begin_transaction();
 
 try {
     if ($approvalStatus === 'Pending Approval') {

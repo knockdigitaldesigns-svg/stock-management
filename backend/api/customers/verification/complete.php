@@ -38,8 +38,12 @@ try {
         throw new RuntimeException('Verification submission not found.');
     }
     $submissionData = decodeCustomerPaymentSubmission((string) $row['submission_data']);
+    if (($submissionData['source'] ?? '') === 'customer_vehicle_replacement') {
+        throw new RuntimeException('Vehicle replacement approvals must be applied through the replacement workflow.');
+    }
     $isCourierSubmission = ($submissionData['source'] ?? '') === 'courier';
-    if ($paymentId <= 0 && !$isCourierSubmission) {
+    $isCustomerDetailsEdit = ($submissionData['source'] ?? '') === 'customer_details_edit';
+    if ($paymentId <= 0 && !$isCourierSubmission && !$isCustomerDetailsEdit) {
         throw new RuntimeException('Payment ID is required to complete this customer payment approval.');
     }
     if ($isCourierSubmission) {

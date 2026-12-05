@@ -295,6 +295,9 @@ const AdminLayout = () => {
 const canViewCustomerDetails =
     hasPermission('customers.view');
 
+const canManageCustomerVerification =
+    ['admin', 'superadmin'].includes(currentRole);
+
 const canViewCustomerReports =
     hasPermission('customer_reports.view');
 
@@ -306,9 +309,7 @@ const canViewSimLifecycle =
 
 const canViewCustomerVerification =
     hasPermission('customer_payment_verification.review') &&
-    ['admin', 'super admin', 'super_admin'].includes(
-        String(user?.role?.name || user?.role || '').trim().toLowerCase()
-    );
+    canManageCustomerVerification;
 
 const canViewMyCustomerVerifications =
     hasPermission('customers.add') || hasPermission('customers.edit') || hasPermission('courier.add');
@@ -317,7 +318,7 @@ const showCustomerManagement =
     canViewCustomerDetails ||
     canViewCustomerReports ||
     canViewCustomerRenewals ||
-    canViewSimLifecycle;
+    canViewSimLifecycle ||
     canViewCustomerVerification ||
     canViewMyCustomerVerifications;
 
@@ -716,7 +717,6 @@ const showCRM =
                         <span>Customer Details</span>
                     </NavLink>
                 )}
-
 
                 {canViewCustomerReports && (
                     <NavLink

@@ -21,6 +21,8 @@ if (!$conn) {
     sendResponse(false, "Database connection failed", [], [], 500);
 }
 
+require_once __DIR__ . '/setup_table.php';
+
 $userId = (int)($currentUser['user_id'] ?? 0);
 $isSuperAdmin = isSuperAdminUser($userId);
 $userPermissions = getUserPermissions($userId);
@@ -169,6 +171,8 @@ $sql = "
         cr.courier_send_via,
         cr.device_count,
         cr.sim_count,
+        device_assignment.vehicle_index AS device_vehicle_index,
+        sim_assignment.vehicle_index AS sim_vehicle_index,
         cr.courier_status,
         cr.courier_reason,
         cr.approval_status,
@@ -183,6 +187,10 @@ $sql = "
     LEFT JOIN device_types dt ON dt.id = cr.device_model_id
     LEFT JOIN devices d ON d.id = cr.device_id
     LEFT JOIN sims s ON s.id = cr.sim_id
+    LEFT JOIN courier_request_asset_assignments device_assignment
+        ON device_assignment.request_id = cr.id AND device_assignment.asset_type = 'device'
+    LEFT JOIN courier_request_asset_assignments sim_assignment
+        ON sim_assignment.request_id = cr.id AND sim_assignment.asset_type = 'sim'
     LEFT JOIN users u ON u.id = cr.requested_by_user_id
 ";
 
@@ -210,6 +218,10 @@ if ($paginated) {
         LEFT JOIN device_types dt ON dt.id = cr.device_model_id
         LEFT JOIN devices d ON d.id = cr.device_id
         LEFT JOIN sims s ON s.id = cr.sim_id
+        LEFT JOIN courier_request_asset_assignments device_assignment
+            ON device_assignment.request_id = cr.id AND device_assignment.asset_type = 'device'
+        LEFT JOIN courier_request_asset_assignments sim_assignment
+            ON sim_assignment.request_id = cr.id AND sim_assignment.asset_type = 'sim'
         LEFT JOIN users u ON u.id = cr.requested_by_user_id
         $whereSql
     ";

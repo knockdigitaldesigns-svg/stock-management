@@ -4,6 +4,7 @@ require_once '../../../config/database.php';
 require_once '../../../utils/response.php';
 require_once '../../../middleware/auth.php';
 require_once '../../../utils/customer_payment_verification.php';
+require_once '../../../utils/payment_modes.php';
 
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -44,6 +45,56 @@ foreach ($payments as &$payment) {
     if ($amountPaid < 0 || $amountPaid > $totalAmount) {
         sendResponse(false, 'Amount Paid must be between zero and Total Amount.', [], [], 400);
     }
+    $entries = $payment['transaction_entries'] ?? null;
+    if (is_array($entries) && $entries) {
+        $entryTotal = 0.0;
+        $entryIds = [];
+        $allowedModes = getPaymentModes();
+        foreach ($entries as $entry) {
+            if (!is_array($entry)) {
+                sendResponse(false, 'Each vehicle transaction entry must be an object.', [], [], 400);
+            }
+            $amount = $entry['amount'] ?? null;
+            $mode = trim((string) ($entry['payment_mode'] ?? ''));
+            $transactionId = trim((string) ($entry['transaction_id'] ?? ''));
+            $transactionType = strtolower(trim((string) ($entry['transaction_type'] ?? '')));
+            $paymentDate = trim((string) ($entry['payment_date'] ?? ''));
+            if (!is_numeric($amount) || (float) $amount <= 0) {
+                sendResponse(false, 'Each vehicle transaction entry must have a positive amount.', [], [], 400);
+            }
+            if (!in_array($mode, $allowedModes, true)) {
+                sendResponse(false, 'Select a valid payment mode for each vehicle transaction entry.', [], [], 400);
+            }
+            if ($mode !== 'Cash' && !preg_match('/^[0-9]{6}$/', $transactionId)) {
+                sendResponse(false, 'Each non-cash transaction entry requires a 6-digit transaction ID.', [], [], 400);
+            }
+            if ($transactionId !== '' && !preg_match('/^[0-9]{6}$/', $transactionId)) {
+                sendResponse(false, 'Transaction ID must contain exactly 6 digits.', [], [], 400);
+            }
+            if (!in_array($transactionType, ['new', 'existing', 'legacy', 'none'], true)
+                || ($transactionId !== '' && $transactionType === 'none')
+                || ($transactionId === '' && in_array($transactionType, ['new', 'existing', 'legacy'], true))) {
+                sendResponse(false, 'Each vehicle transaction entry needs a valid transaction type.', [], [], 400);
+            }
+            $date = DateTimeImmutable::createFromFormat('!Y-m-d', $paymentDate);
+            if (!$date || $date->format('Y-m-d') !== $paymentDate || $paymentDate > date('Y-m-d')) {
+                sendResponse(false, 'Each vehicle transaction entry needs a valid payment date.', [], [], 400);
+            }
+            if ($transactionId !== '') {
+                if (isset($entryIds[$transactionId])) {
+                    sendResponse(false, 'Each transaction ID can appear only once in the vehicle payment entries.', [], [], 400);
+                }
+                $entryIds[$transactionId] = true;
+            }
+            $entryTotal += round((float) $amount, 2);
+        }
+        if ($entryTotal > $totalAmount) {
+            sendResponse(false, 'The total transaction entries cannot exceed Total Amount.', [], [], 400);
+        }
+        if (abs($entryTotal - $amountPaid) > 0.005) {
+            sendResponse(false, 'Amount Paid must equal the sum of the vehicle transaction entries.', [], [], 400);
+        }
+    }
     $computedStatus = $amountPaid >= $totalAmount
         ? 'Paid'
         : ($amountPaid > 0
@@ -58,7 +109,7 @@ unset($payment);
 if ($firstPayment !== null) {
     $submissionData['payment_part2'] = $firstPayment;
 }
-if ($paymentCount === 0) {
+if ($paymentCount === 0 && ($submissionData['source'] ?? '') !== 'customer_details_edit') {
     $paymentPart1 = $submissionData['payment_part1'] ?? null;
     if (!is_array($paymentPart1) || !$paymentPart1) {
         $paymentPart1 = $submissionData['step4'] ?? null;
@@ -77,7 +128,22 @@ if ($paymentCount === 0) {
         $submissionData['payment_status'] = 'Pending';
     }
 }
-if ($paymentCount === 0) {
+if ($paymentCount === 0 && ($submissionData['source'] ?? '') === 'customer_details_edit') {
+    $hasCustomerChanges = !empty($submissionData['customer_changed']);
+    foreach (($submissionData['vehicles'] ?? []) as $vehicle) {
+        $changed = is_array($vehicle['changed'] ?? null) ? $vehicle['changed'] : [];
+        foreach (['vehicle', 'installation', 'paymentPart1', 'paymentPart2'] as $section) {
+            if (!empty($changed[$section])) {
+                $hasCustomerChanges = true;
+                break 2;
+            }
+        }
+    }
+    if (!$hasCustomerChanges) {
+        sendResponse(false, 'No customer changes were provided for verification.', [], [], 400);
+    }
+}
+if ($paymentCount === 0 && ($submissionData['source'] ?? '') !== 'customer_details_edit') {
     sendResponse(false, 'Payment details are required before submitting for verification.', [], [], 400);
 }
 $submissionJson = json_encode($submissionData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

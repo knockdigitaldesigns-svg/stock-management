@@ -4,7 +4,7 @@
 }
 
 .filter-select-wrapper.is-open {
-  z-index: 1000;
+  z-index: 2000;
 }
 
 .filter-select-trigger {
@@ -55,17 +55,13 @@
 }
 
 .filter-select-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
-  min-width: 100%;
+  position: fixed;
   background: #ffffff;
   border: 1px solid #dbe2ea;
   border-radius: 7px;
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
   z-index: 1000;
-  max-height: 176px;
+  max-height: 250px;
   overflow-y: auto;
   overflow-x: hidden;
   box-sizing: border-box;

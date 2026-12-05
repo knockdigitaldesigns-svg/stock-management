@@ -458,7 +458,7 @@ VALUES (1, NULL);
 -- =====================================================
 CREATE TABLE IF NOT EXISTS stock_alert_settings (
     id INT AUTO_INCREMENT PRIMARY KEY,
-    owner_type ENUM('dealer', 'technician') NOT NULL,
+    owner_type ENUM('dealer', 'technician', 'customer') NOT NULL,
     owner_id INT NOT NULL,
     asset_type ENUM('device', 'sim', 'both') NOT NULL DEFAULT 'device',
     device_model_id INT DEFAULT NULL,
@@ -480,6 +480,23 @@ CREATE TABLE IF NOT EXISTS device_types (
     device_type VARCHAR(100) NOT NULL UNIQUE,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS sim_types (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    sim_type VARCHAR(100) NOT NULL UNIQUE
+);
+
+INSERT INTO sim_types (sim_type)
+SELECT seed.sim_type
+FROM (
+    SELECT 'Voice' AS sim_type
+    UNION ALL SELECT 'Non Voice'
+    UNION ALL SELECT 'Camera SIM'
+) AS seed
+WHERE NOT EXISTS (
+    SELECT 1 FROM sim_types existing
+    WHERE LOWER(TRIM(existing.sim_type)) = LOWER(TRIM(seed.sim_type))
 );
 
 CREATE TABLE IF NOT EXISTS sim_validities (
@@ -565,11 +582,11 @@ CREATE TABLE IF NOT EXISTS technicians (
 -- =====================================================
 CREATE TABLE IF NOT EXISTS stock_allocations (
     id INT AUTO_INCREMENT PRIMARY KEY,
-    owner_type ENUM('dealer', 'technician') NOT NULL,
+    owner_type ENUM('dealer', 'technician', 'customer') NOT NULL,
     owner_id INT NOT NULL,
     device_id INT DEFAULT NULL,
     sim_id INT DEFAULT NULL,
-    allocation_type ENUM('ET', 'dealer', 'technician') DEFAULT 'ET',
+    allocation_type ENUM('ET', 'dealer', 'technician', 'customer') DEFAULT 'ET',
     allocation_date DATE NOT NULL,
     sim_given_date DATE DEFAULT NULL,
     sim_activation_date DATE DEFAULT NULL,
@@ -577,7 +594,7 @@ CREATE TABLE IF NOT EXISTS stock_allocations (
     sim_expiry_date DATE DEFAULT NULL,
     sim_deactivation_date DATE DEFAULT NULL,
     sim_reactivation_date DATE DEFAULT NULL,
-    sim_status ENUM('Available', 'Active', 'Deactive', 'Expired', 'Safe Custody') DEFAULT 'Available',
+    sim_status ENUM('Available', 'Active', 'Renewed', 'Deactive', 'Expired', 'Safe Custody') DEFAULT 'Available',
     device_amount DECIMAL(10,2) DEFAULT 0.00,
     sim_amount DECIMAL(10,2) DEFAULT 0.00,
     total_amount DECIMAL(10,2) DEFAULT 0.00,
@@ -1328,6 +1345,183 @@ CREATE TABLE IF NOT EXISTS customer_payment_transactions (
 DEFAULT CHARSET=utf8mb4
 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS customer_shared_payment_transactions (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    transaction_id CHAR(6) NOT NULL,
+    original_amount DECIMAL(12,2) NOT NULL,
+    payment_mode VARCHAR(50) NOT NULL,
+    customer_id INT NOT NULL,
+    created_by_user_id INT DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_customer_shared_payment_transaction_id (transaction_id),
+    KEY idx_customer_shared_payment_customer (customer_id, id),
+    CONSTRAINT fk_customer_shared_payment_customer
+        FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_customer_shared_payment_user
+        FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS customer_payment_allocations (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    shared_transaction_id BIGINT UNSIGNED NOT NULL,
+    payment_id INT NOT NULL,
+    customer_id INT NOT NULL,
+    vehicle_id INT DEFAULT NULL,
+    allocated_amount DECIMAL(12,2) NOT NULL,
+    status ENUM('Active', 'Released') NOT NULL DEFAULT 'Active',
+    active_payment_id INT GENERATED ALWAYS AS (
+        CASE WHEN status = 'Active' THEN payment_id ELSE NULL END
+    ) STORED,
+    created_by_user_id INT DEFAULT NULL,
+    released_by_user_id INT DEFAULT NULL,
+    released_at DATETIME DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_customer_payment_active_allocation (active_payment_id),
+    KEY idx_customer_payment_allocations_transaction (shared_transaction_id, status, id),
+    KEY idx_customer_payment_allocations_customer (customer_id, vehicle_id),
+    CONSTRAINT fk_customer_payment_allocation_transaction
+        FOREIGN KEY (shared_transaction_id)
+        REFERENCES customer_shared_payment_transactions(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_customer_payment_allocation_payment
+        FOREIGN KEY (payment_id) REFERENCES customer_payments(id) ON DELETE CASCADE,
+    CONSTRAINT fk_customer_payment_allocation_customer
+        FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE,
+    CONSTRAINT fk_customer_payment_allocation_vehicle
+        FOREIGN KEY (vehicle_id) REFERENCES customer_vehicle_details(id) ON DELETE SET NULL,
+    CONSTRAINT fk_customer_payment_allocation_created_by
+        FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_customer_payment_allocation_released_by
+        FOREIGN KEY (released_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS customer_payment_transaction_allocations (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    payment_transaction_id BIGINT NOT NULL,
+    shared_transaction_id BIGINT UNSIGNED NOT NULL,
+    payment_id INT NOT NULL,
+    customer_id INT NOT NULL,
+    vehicle_id INT DEFAULT NULL,
+    allocated_amount DECIMAL(12,2) NOT NULL,
+    status ENUM('Active', 'Released') NOT NULL DEFAULT 'Active',
+    created_by_user_id INT DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_customer_payment_transaction_allocation (payment_transaction_id),
+    KEY idx_customer_payment_transaction_allocations_transaction (shared_transaction_id, status, id),
+    KEY idx_customer_payment_transaction_allocations_payment (payment_id, customer_id, vehicle_id),
+    CONSTRAINT fk_customer_payment_transaction_allocation_history
+        FOREIGN KEY (payment_transaction_id)
+        REFERENCES customer_payment_transactions(id) ON DELETE CASCADE,
+    CONSTRAINT fk_customer_payment_transaction_allocation_shared
+        FOREIGN KEY (shared_transaction_id)
+        REFERENCES customer_shared_payment_transactions(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_customer_payment_transaction_allocation_payment
+        FOREIGN KEY (payment_id) REFERENCES customer_payments(id) ON DELETE CASCADE,
+    CONSTRAINT fk_customer_payment_transaction_allocation_customer
+        FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE,
+    CONSTRAINT fk_customer_payment_transaction_allocation_vehicle
+        FOREIGN KEY (vehicle_id) REFERENCES customer_vehicle_details(id) ON DELETE SET NULL,
+    CONSTRAINT fk_customer_payment_transaction_allocation_created_by
+        FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS customer_vehicle_replacements (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    request_key VARCHAR(64) NOT NULL,
+    customer_id INT DEFAULT NULL,
+    vehicle_id INT DEFAULT NULL,
+    replacement_type ENUM(
+        'Device Change',
+        'SIM Change',
+        'Both Change (Device + SIM)'
+    ) NOT NULL,
+    replacement_date DATE NOT NULL,
+    replaced_by_user_id INT DEFAULT NULL,
+    replaced_by_name VARCHAR(150) NOT NULL,
+    old_device_id INT DEFAULT NULL,
+    old_device_model_id INT DEFAULT NULL,
+    old_imei_no VARCHAR(15) DEFAULT NULL,
+    new_device_id INT DEFAULT NULL,
+    new_device_model_id INT DEFAULT NULL,
+    new_imei_no VARCHAR(15) DEFAULT NULL,
+    old_sim_id_1 INT DEFAULT NULL,
+    old_sim_no_1 VARCHAR(13) DEFAULT NULL,
+    new_sim_id_1 INT DEFAULT NULL,
+    new_sim_no_1 VARCHAR(13) DEFAULT NULL,
+    old_sim_id_2 INT DEFAULT NULL,
+    old_sim_no_2 VARCHAR(13) DEFAULT NULL,
+    new_sim_id_2 INT DEFAULT NULL,
+    new_sim_no_2 VARCHAR(13) DEFAULT NULL,
+    old_installation_person_type VARCHAR(50) DEFAULT NULL,
+    old_installation_person_id INT DEFAULT NULL,
+    old_lead_closure_by_user_id INT DEFAULT NULL,
+    old_installation_date DATE DEFAULT NULL,
+    new_installation_person_type VARCHAR(50) NOT NULL,
+    new_installation_person_id INT DEFAULT NULL,
+    new_lead_closure_by_user_id INT NOT NULL,
+    new_installation_date DATE NOT NULL,
+    replacement_total_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    replacement_amount_paid DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    replacement_amount_pending DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    replacement_payment_status ENUM('Paid', 'Partially Paid', 'Not Paid') NOT NULL DEFAULT 'Not Paid',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_customer_vehicle_replacement_request (request_key),
+    KEY idx_customer_vehicle_replacement_customer (customer_id, replacement_date),
+    KEY idx_customer_vehicle_replacement_vehicle (vehicle_id, replacement_date),
+    CONSTRAINT fk_customer_vehicle_replacement_customer
+        FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL,
+    CONSTRAINT fk_customer_vehicle_replacement_vehicle
+        FOREIGN KEY (vehicle_id) REFERENCES customer_vehicle_details(id) ON DELETE SET NULL,
+    CONSTRAINT fk_customer_vehicle_replacement_user
+        FOREIGN KEY (replaced_by_user_id) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_customer_vehicle_replacement_old_device
+        FOREIGN KEY (old_device_id) REFERENCES devices(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_customer_vehicle_replacement_new_device
+        FOREIGN KEY (new_device_id) REFERENCES devices(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_customer_vehicle_replacement_old_sim_1
+        FOREIGN KEY (old_sim_id_1) REFERENCES sims(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_customer_vehicle_replacement_new_sim_1
+        FOREIGN KEY (new_sim_id_1) REFERENCES sims(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_customer_vehicle_replacement_old_sim_2
+        FOREIGN KEY (old_sim_id_2) REFERENCES sims(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_customer_vehicle_replacement_new_sim_2
+        FOREIGN KEY (new_sim_id_2) REFERENCES sims(id) ON DELETE RESTRICT
+) ENGINE=InnoDB
+DEFAULT CHARSET=utf8mb4
+COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS customer_vehicle_replacement_payments (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    replacement_id BIGINT UNSIGNED NOT NULL,
+    request_key VARCHAR(64) NOT NULL,
+    amount DECIMAL(12,2) NOT NULL,
+    payment_mode VARCHAR(50) NOT NULL,
+    transaction_id CHAR(6) DEFAULT NULL,
+    payment_date DATE NOT NULL,
+    payment_status VARCHAR(30) NOT NULL DEFAULT 'Paid',
+    notes TEXT DEFAULT NULL,
+    created_by_user_id INT DEFAULT NULL,
+    created_by_name VARCHAR(150) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_customer_vehicle_replacement_payment_request (request_key),
+    KEY idx_customer_vehicle_replacement_payment (replacement_id, id),
+    KEY idx_customer_vehicle_replacement_payment_transaction (transaction_id),
+    CONSTRAINT fk_customer_vehicle_replacement_payment_replacement
+        FOREIGN KEY (replacement_id) REFERENCES customer_vehicle_replacements(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_customer_vehicle_replacement_payment_user
+        FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB
+DEFAULT CHARSET=utf8mb4
+COLLATE=utf8mb4_unicode_ci;
+
 
 -- =========================================================
 -- 5. CUSTOMER CASH COLLECTIONS
@@ -1566,3 +1760,90 @@ CREATE TABLE IF NOT EXISTS renewal_settings (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT IGNORE INTO renewal_settings (id, expired_to_safe_days, safe_to_deactive_days) VALUES (1, 10, 10);
+
+-- =========================================================
+-- COURIER REQUESTS AND VEHICLE ASSET LINKS
+-- =========================================================
+
+CREATE TABLE IF NOT EXISTS courier_requests (
+    id INT NOT NULL AUTO_INCREMENT,
+    request_code VARCHAR(50) DEFAULT NULL,
+    courier_to_person ENUM('Dealer', 'Technician', 'Customer') NOT NULL DEFAULT 'Dealer',
+    dealer_id INT DEFAULT NULL,
+    technician_id INT DEFAULT NULL,
+    customer_id INT DEFAULT NULL,
+    is_new_customer TINYINT(1) NOT NULL DEFAULT 0,
+    new_customer_data LONGTEXT DEFAULT NULL,
+    asset_type ENUM('device', 'sim', 'both') NOT NULL,
+    device_count INT DEFAULT 1,
+    device_model_id INT DEFAULT NULL,
+    device_id INT DEFAULT NULL,
+    sim_count INT DEFAULT 1,
+    sim_type VARCHAR(100) DEFAULT NULL,
+    sim_id INT DEFAULT NULL,
+    software VARCHAR(100) DEFAULT NULL,
+    request_date DATE NOT NULL,
+    notes TEXT DEFAULT NULL,
+    courier_date DATE NOT NULL,
+    tracking_id VARCHAR(100) DEFAULT NULL,
+    courier_send_via VARCHAR(100) DEFAULT NULL,
+    courier_status ENUM('Pending', 'Reached', 'Not Reached') NOT NULL DEFAULT 'Pending',
+    courier_reason TEXT DEFAULT NULL,
+    approval_status ENUM('Pending Approval', 'Approved', 'Rejected') NOT NULL DEFAULT 'Pending Approval',
+    requested_by_user_id INT DEFAULT NULL,
+    requested_by_name VARCHAR(150) DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    delivery_recipient_name VARCHAR(150) DEFAULT NULL,
+    delivery_mobile_no VARCHAR(20) DEFAULT NULL,
+    delivery_address_line1 VARCHAR(255) DEFAULT NULL,
+    delivery_address_line2 VARCHAR(255) DEFAULT NULL,
+    delivery_city VARCHAR(100) DEFAULT NULL,
+    delivery_district VARCHAR(100) DEFAULT NULL,
+    delivery_state VARCHAR(100) DEFAULT NULL,
+    delivery_pincode VARCHAR(10) DEFAULT NULL,
+    delivery_notes TEXT DEFAULT NULL,
+    payment_amount DECIMAL(12,2) DEFAULT NULL,
+    payment_status ENUM('Pending', 'Paid') NOT NULL DEFAULT 'Pending',
+    payment_method VARCHAR(50) DEFAULT NULL,
+    payment_transaction_id VARCHAR(100) DEFAULT NULL,
+    payment_date DATE DEFAULT NULL,
+    payment_notes TEXT DEFAULT NULL,
+    PRIMARY KEY (id),
+    KEY idx_courier_dealer (dealer_id),
+    KEY idx_courier_technician (technician_id),
+    KEY idx_courier_approval (approval_status),
+    KEY idx_courier_device (device_id),
+    KEY idx_courier_sim (sim_id),
+    KEY idx_courier_request_code (request_code),
+    CONSTRAINT fk_courier_request_dealer
+        FOREIGN KEY (dealer_id) REFERENCES dealers(id) ON DELETE SET NULL,
+    CONSTRAINT fk_courier_request_technician
+        FOREIGN KEY (technician_id) REFERENCES technicians(id) ON DELETE SET NULL,
+    CONSTRAINT fk_courier_request_customer
+        FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL,
+    CONSTRAINT fk_courier_request_device_model
+        FOREIGN KEY (device_model_id) REFERENCES device_types(id) ON DELETE SET NULL,
+    CONSTRAINT fk_courier_request_device
+        FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE SET NULL,
+    CONSTRAINT fk_courier_request_sim
+        FOREIGN KEY (sim_id) REFERENCES sims(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS courier_request_asset_assignments (
+    request_id INT NOT NULL,
+    asset_type ENUM('device', 'sim') NOT NULL,
+    vehicle_index SMALLINT UNSIGNED DEFAULT NULL,
+    customer_vehicle_id INT DEFAULT NULL,
+    stock_allocation_id INT DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (request_id, asset_type),
+    UNIQUE KEY uq_courier_asset_assignment_stock (stock_allocation_id),
+    KEY idx_courier_asset_assignment_vehicle (customer_vehicle_id),
+    CONSTRAINT fk_courier_asset_assignment_request
+        FOREIGN KEY (request_id) REFERENCES courier_requests(id) ON DELETE CASCADE,
+    CONSTRAINT fk_courier_asset_assignment_vehicle
+        FOREIGN KEY (customer_vehicle_id) REFERENCES customer_vehicle_details(id) ON DELETE SET NULL,
+    CONSTRAINT fk_courier_asset_assignment_stock
+        FOREIGN KEY (stock_allocation_id) REFERENCES stock_allocations(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

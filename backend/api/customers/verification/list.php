@@ -148,6 +148,9 @@ while ($row = $result->fetch_assoc()) {
         }
     }
     $vehicleCount = (int) ($row['vehicle_count'] ?? 0);
+    if (($detail['source'] ?? '') === 'customer_vehicle_replacement') {
+        $vehicleCount = 1;
+    }
     if ($vehicleCount === 0) {
         $submittedVehicles = $detail['vehicles'] ?? null;
         if (!is_array($submittedVehicles) || !$submittedVehicles) {
@@ -186,6 +189,8 @@ while ($row = $result->fetch_assoc()) {
         $submissionType = 'Additional Customer Vehicle';
     } elseif (($detail['source'] ?? '') === 'crm_installation') {
         $submissionType = 'CRM Installation Device';
+    } elseif (($detail['source'] ?? '') === 'customer_vehicle_replacement') {
+        $submissionType = 'Vehicle Replacement';
     }
     $submissions[] = [
         'id' => (int) $row['id'],

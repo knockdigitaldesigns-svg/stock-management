@@ -188,7 +188,7 @@ $watiToken = $watiConfig['token'];
 // IMPORTANT:
 // Use the EXACT approved template name
 // that you already successfully tested.
-$watiTemplateName = 'new_renewal_reminder_msg';
+$watiTemplateName = 'final_renewal_reminder_msg_template';
 
 
 // =====================================================

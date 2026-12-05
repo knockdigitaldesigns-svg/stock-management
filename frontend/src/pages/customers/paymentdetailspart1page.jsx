@@ -23,7 +23,10 @@ import { fetchAllPaginatedRecords } from '../../utils/fetchAllPaginatedRecords';
 const initialForm = {
     totalSaleAmount: '',
     transactionId: '',
-    paymentMode: ''
+    paymentMode: '',
+    transactionType: 'new',
+    originalTransactionAmount: '',
+    allocationAmount: ''
 };
 
 const paymentModeOptions = PAYMENT_MODES;
@@ -55,7 +58,17 @@ const PaymentDetailsPart1Page = () => {
         status: 'idle',
         message: ''
     });
+    const [transactionLookup, setTransactionLookup] = useState({
+        value: '',
+        status: 'idle',
+        message: '',
+        data: null
+    });
     const [originalTransactionId, setOriginalTransactionId] = useState('');
+    const [legacyTransactionId, setLegacyTransactionId] = useState(false);
+    const [targetCustomerId, setTargetCustomerId] = useState(0);
+    const [existingPaymentId, setExistingPaymentId] = useState(0);
+    const [verificationSubmissionId, setVerificationSubmissionId] = useState(0);
 
     const [newVehicleFlow, setNewVehicleFlow] = useState(false);
     const isEditMode = Boolean(customerId) && !newVehicleFlow;
@@ -82,8 +95,9 @@ const PaymentDetailsPart1Page = () => {
     const transactionIdCheckIsCurrent =
         transactionIdCheck.value === form.transactionId;
     const transactionIdCheckRequired =
+        form.transactionType === 'new' &&
         Boolean(form.transactionId) &&
-        form.transactionId !== originalTransactionId;
+        !(legacyTransactionId && form.transactionId === originalTransactionId);
     const transactionIdAlreadyUsed =
         transactionIdCheckRequired &&
         transactionIdCheckIsCurrent &&
@@ -97,6 +111,49 @@ const PaymentDetailsPart1Page = () => {
         (!transactionIdCheckIsCurrent ||
             transactionIdCheck.status === 'idle' ||
             transactionIdCheck.status === 'checking');
+    const transactionLookupIsCurrent =
+        transactionLookup.value === form.transactionId;
+    const transactionLookupPending =
+        form.transactionType === 'existing' &&
+        Boolean(form.transactionId) &&
+        (!transactionLookupIsCurrent ||
+                transactionLookup.status === 'idle' ||
+                transactionLookup.status === 'checking');
+    const isLegacyTransaction =
+        form.transactionType === 'legacy' &&
+        legacyTransactionId &&
+        form.transactionId === originalTransactionId;
+    const hasAllocationTransaction =
+        Boolean(form.transactionId) && !isLegacyTransaction;
+    const currentTransactionDetails =
+        transactionLookupIsCurrent && transactionLookup.status === 'available'
+                ? transactionLookup.data
+                : null;
+    const allocationLimit = form.transactionType === 'existing'
+        ? Number(currentTransactionDetails?.available_balance || 0)
+        : Number(form.originalTransactionAmount || 0);
+    const allocationAmount = Number(form.allocationAmount || 0);
+    const allocationErrors = {
+        originalAmount: form.transactionType === 'new' && hasAllocationTransaction
+                && (!Number.isFinite(Number(form.originalTransactionAmount))
+                    || Number(form.originalTransactionAmount) <= 0)
+                ? 'Original Transaction Amount must be greater than zero.'
+                : '',
+        allocationAmount: form.transactionType === 'existing'
+                && currentTransactionDetails
+                && Number(currentTransactionDetails.available_balance || 0) <= 0
+                ? 'Insufficient transaction balance: no amount remains to allocate.'
+                : hasAllocationTransaction
+                && (!Number.isFinite(allocationAmount) || allocationAmount <= 0)
+                ? 'Amount allocated to this vehicle must be greater than zero.'
+                : hasAllocationTransaction && allocationAmount > Number(form.totalSaleAmount || 0)
+                    ? 'Vehicle allocation cannot exceed Total Sale Amount.'
+                    : hasAllocationTransaction && allocationAmount > allocationLimit
+                        ? form.transactionType === 'existing'
+                            ? 'Vehicle allocation cannot exceed the available transaction balance.'
+                            : 'Vehicle allocation cannot exceed the original transaction amount.'
+                        : ''
+    };
 
     const paymentErrors = {
         totalSaleAmount: showValidation && !form.totalSaleAmount ? 'Total Sale Amount is required.' : '',
@@ -106,6 +163,10 @@ const PaymentDetailsPart1Page = () => {
                 ? 'Transaction ID is already in use.'
                 : transactionIdCheckFailed
                     ? transactionIdCheck.message || 'Unable to verify this transaction ID.'
+                    : form.transactionType === 'existing'
+                        && transactionLookupIsCurrent
+                        && transactionLookup.status === 'error'
+                        ? transactionLookup.message || 'Unable to load this transaction.'
                     : form.transactionId && !form.paymentMode
                         ? 'Payment Mode is required when Transaction ID is entered.'
                         : '',
@@ -167,6 +228,13 @@ const PaymentDetailsPart1Page = () => {
 
     const loadSavedPaymentPart1 = async () => {
         setOriginalTransactionId('');
+        setLegacyTransactionId(false);
+        setTransactionLookup({
+            value: '',
+            status: 'idle',
+            message: '',
+            data: null
+        });
         if (!customerId) {
             return;
         }
@@ -175,11 +243,34 @@ const PaymentDetailsPart1Page = () => {
             const stored = JSON.parse(
                 sessionStorage.getItem(storageKey) || '{}'
             );
+            const routeCustomerId = Number(customerId) > 0 ? Number(customerId) : 0;
+            const resolvedCustomerId = [
+                stored.existing_customer_id,
+                stored.linked_customer_id,
+                routeCustomerId,
+                stored.customer_id
+            ].map(Number).find((id) => Number.isSafeInteger(id) && id > 0) || 0;
+            setTargetCustomerId(resolvedCustomerId);
+            const storedDraftId = Number(stored.draft_id);
+            setVerificationSubmissionId(
+                Number.isSafeInteger(storedDraftId) && storedDraftId > 0
+                    ? storedDraftId
+                    : 0
+            );
+            setExistingPaymentId(Number(
+                stored.linked_payment_id ||
+                stored.step4?.paymentId ||
+                0
+            ));
 
             const isAddingVehicle = stored.append_vehicle || (stored.new_vehicle_flow && !stored.existing_customer_id);
             if (Number(customerId) < 0 || isAddingVehicle) {
                 setNewVehicleFlow(true);
-                setForm(stored.step4 || initialForm);
+                setForm({
+                    ...initialForm,
+                    ...(stored.step4 || {}),
+                    transactionType: stored.step4?.transactionType || 'new'
+                });
                 return;
             }
 
@@ -209,7 +300,14 @@ const PaymentDetailsPart1Page = () => {
             const paymentPart1 =
                 response.data?.data?.payment_part1 || {};
             const savedTransactionId = String(paymentPart1.transaction_id ?? '').trim();
+            const savedAllocation = paymentPart1.transaction_allocation || null;
             setOriginalTransactionId(savedTransactionId);
+            setExistingPaymentId(Number(
+                paymentPart1.payment_id ||
+                response.data?.data?.payment_part2?.payment_id ||
+                stored.linked_payment_id ||
+                0
+            ));
 
             const hasSavedPaymentRecord =
                 Number(
@@ -220,22 +318,41 @@ const PaymentDetailsPart1Page = () => {
 
             const nextForm = hasSavedPaymentRecord
                 ? {
+                    ...initialForm,
                     totalSaleAmount:
                         paymentPart1.total_sale_amount ?? '',
                     transactionId:
-                        paymentPart1.transaction_id ?? '',
+                        savedTransactionId,
                     paymentMode:
-                        paymentPart1.payment_mode ?? ''
+                        paymentPart1.payment_mode ?? '',
+                    transactionType: savedAllocation
+                        ? 'existing'
+                        : savedTransactionId
+                            ? 'legacy'
+                            : 'new',
+                    originalTransactionAmount: savedAllocation
+                        ? String(savedAllocation.original_amount ?? '')
+                        : '',
+                    allocationAmount: savedAllocation
+                        ? String(savedAllocation.allocated_amount ?? '')
+                        : ''
                 }
                 : {
+                    ...initialForm,
                     totalSaleAmount:
                         stored.step4?.totalSaleAmount ?? '',
                     transactionId:
                         stored.step4?.transactionId ?? '',
                     paymentMode:
-                        stored.step4?.paymentMode ?? ''
+                        stored.step4?.paymentMode ?? '',
+                    transactionType: stored.step4?.transactionType || 'new',
+                    originalTransactionAmount:
+                        stored.step4?.originalTransactionAmount ?? '',
+                    allocationAmount:
+                        stored.step4?.allocationAmount ?? ''
                 };
 
+            setLegacyTransactionId(Boolean(hasSavedPaymentRecord && savedTransactionId && !savedAllocation));
             setForm(nextForm);
 
             sessionStorage.setItem(
@@ -258,13 +375,22 @@ const PaymentDetailsPart1Page = () => {
                 );
 
                 if (stored.step4) {
+                    const transactionId = String(stored.step4.transactionId || '');
+                    const transactionType = stored.step4.transactionType || (transactionId ? 'legacy' : 'new');
+                    setOriginalTransactionId(transactionId);
+                    setLegacyTransactionId(transactionType === 'legacy');
                     setForm({
+                        ...initialForm,
                         totalSaleAmount:
                             stored.step4.totalSaleAmount ?? '',
-                        transactionId:
-                            stored.step4.transactionId ?? '',
+                        transactionId,
                         paymentMode:
-                            stored.step4.paymentMode ?? ''
+                            stored.step4.paymentMode ?? '',
+                        transactionType,
+                        originalTransactionAmount:
+                            stored.step4.originalTransactionAmount ?? '',
+                        allocationAmount:
+                            stored.step4.allocationAmount ?? ''
                     });
                 }
             } catch (fallbackErr) {
@@ -283,7 +409,9 @@ const PaymentDetailsPart1Page = () => {
 
     useEffect(() => {
         const transactionId = String(form.transactionId || '');
-        if (!/^[0-9]{6}$/.test(transactionId) || transactionId === originalTransactionId) {
+        if (form.transactionType !== 'new'
+            || !/^[0-9]{6}$/.test(transactionId)
+            || (legacyTransactionId && transactionId === originalTransactionId)) {
             return undefined;
         }
 
@@ -323,7 +451,96 @@ const PaymentDetailsPart1Page = () => {
             isCurrentRequest = false;
             window.clearTimeout(timer);
         };
-    }, [form.transactionId, originalTransactionId]);
+    }, [form.transactionId, form.transactionType, originalTransactionId, legacyTransactionId]);
+
+    useEffect(() => {
+        const transactionId = String(form.transactionId || '');
+        if (form.transactionType !== 'existing'
+            || !/^[0-9]{6}$/.test(transactionId)) {
+            return undefined;
+        }
+
+        const draftPreview = targetCustomerId <= 0;
+        if (draftPreview && verificationSubmissionId <= 0) {
+            return undefined;
+        }
+
+        let isCurrentRequest = true;
+        setTransactionLookup({
+            value: transactionId,
+            status: 'checking',
+            message: '',
+            data: null
+        });
+
+        const timer = window.setTimeout(async () => {
+            try {
+                const params = draftPreview
+                    ? {
+                        transaction_id: transactionId,
+                        submission_id: verificationSubmissionId
+                    }
+                    : {
+                        transaction_id: transactionId,
+                        customer_id: targetCustomerId,
+                        payment_id: existingPaymentId || undefined
+                    };
+                const endpoint = draftPreview
+                    ? '/customers/payments/lookup_shared_transaction_preview.php'
+                    : '/customers/payments/lookup_shared_transaction.php';
+                const response = await api.get(endpoint, {
+                    params,
+                    skipGlobalError: true
+                });
+                if (!response.data?.success) {
+                    throw new Error(response.data?.message || 'Unable to load this transaction.');
+                }
+                const transaction = response.data?.data || {};
+                if (isCurrentRequest) {
+                    setTransactionLookup({
+                        value: transactionId,
+                        status: 'available',
+                        message: '',
+                        data: transaction
+                    });
+                    setForm((previous) => previous.transactionType === 'existing'
+                        && previous.transactionId === transactionId
+                        ? {
+                            ...previous,
+                            paymentMode: transaction.payment_mode || previous.paymentMode,
+                            originalTransactionAmount: String(transaction.original_amount ?? ''),
+                            allocationAmount: Number(transaction.current_allocation || 0) > 0
+                                ? String(transaction.current_allocation)
+                                : previous.allocationAmount
+                        }
+                        : previous);
+                }
+            } catch (lookupError) {
+                console.error('Shared transaction lookup error:', lookupError);
+                if (isCurrentRequest) {
+                    setTransactionLookup({
+                        value: transactionId,
+                        status: 'error',
+                        message: lookupError.response?.data?.message
+                            || lookupError.message
+                            || 'Unable to load this transaction.',
+                        data: null
+                    });
+                }
+            }
+        }, 250);
+
+        return () => {
+            isCurrentRequest = false;
+            window.clearTimeout(timer);
+        };
+    }, [
+        form.transactionId,
+        form.transactionType,
+        targetCustomerId,
+        existingPaymentId,
+        verificationSubmissionId
+    ]);
 
     useEffect(() => {
         if (!form.totalSaleAmount) {
@@ -365,6 +582,30 @@ const PaymentDetailsPart1Page = () => {
 
         let updatedValue = value;
 
+        if (name === 'transactionType') {
+            setLegacyTransactionId(value === 'legacy' && legacyTransactionId);
+            setTransactionIdCheck({
+                value: '',
+                status: 'idle',
+                message: ''
+            });
+            setTransactionLookup({
+                value: '',
+                status: 'idle',
+                message: '',
+                data: null
+            });
+            setForm((previous) => ({
+                ...previous,
+                transactionType: value,
+                originalTransactionAmount: value === 'legacy' ? previous.originalTransactionAmount : '',
+                allocationAmount: value === 'legacy' ? previous.allocationAmount : ''
+            }));
+            setError('');
+            setSuccess('');
+            return;
+        }
+
         if (name === 'transactionId') {
             updatedValue = value
                 .replace(/\D/g, '')
@@ -374,12 +615,35 @@ const PaymentDetailsPart1Page = () => {
                 status: 'idle',
                 message: ''
             });
+            setTransactionLookup({
+                value: '',
+                status: 'idle',
+                message: '',
+                data: null
+            });
+            if (updatedValue !== originalTransactionId) {
+                setLegacyTransactionId(false);
+            }
         }
 
-        setForm((previous) => ({
-            ...previous,
-            [name]: updatedValue
-        }));
+        setForm((previous) => {
+            if (name === 'transactionId') {
+                const transactionChanged = updatedValue !== previous.transactionId;
+                return {
+                    ...previous,
+                    transactionId: updatedValue,
+                    transactionType: previous.transactionType === 'legacy' && transactionChanged
+                        ? 'new'
+                        : previous.transactionType,
+                    originalTransactionAmount: transactionChanged ? '' : previous.originalTransactionAmount,
+                    allocationAmount: transactionChanged ? '' : previous.allocationAmount
+                };
+            }
+            return {
+                ...previous,
+                [name]: updatedValue
+            };
+        });
 
         setError('');
         setSuccess('');
@@ -396,6 +660,19 @@ const PaymentDetailsPart1Page = () => {
 
         if (paymentErrors.transactionId) return paymentErrors.transactionId;
         if (transactionIdCheckPending) return 'Please wait while the transaction ID is checked.';
+        if (form.transactionType === 'existing' && !form.transactionId) {
+            return 'Enter the transaction ID to load an existing transaction.';
+        }
+        if (form.transactionType === 'existing'
+            && form.transactionId
+            && targetCustomerId <= 0
+            && verificationSubmissionId <= 0) {
+            return 'Save the customer details as a draft before looking up an existing transaction.';
+        }
+        if (transactionLookupPending) return 'Please wait while the existing transaction is loaded.';
+        if (form.transactionType === 'existing' && form.transactionId && !currentTransactionDetails) {
+            return transactionLookup.message || 'Load a valid existing transaction before saving.';
+        }
 
         /*
          * Transaction ID without Payment Mode
@@ -406,9 +683,23 @@ const PaymentDetailsPart1Page = () => {
          * Cash does NOT require Transaction ID.
          */
         if (paymentErrors.paymentMode) return paymentErrors.paymentMode;
+        if (allocationErrors.originalAmount) return allocationErrors.originalAmount;
+        if (allocationErrors.allocationAmount) return allocationErrors.allocationAmount;
 
         return '';
     };
+
+    const buildStep4Data = () => ({
+        totalSaleAmount: form.totalSaleAmount,
+        transactionType: form.transactionType,
+        transactionId: form.transactionId,
+        paymentMode: form.paymentMode,
+        originalTransactionAmount: form.transactionType === 'existing'
+            ? currentTransactionDetails?.original_amount ?? form.originalTransactionAmount
+            : form.originalTransactionAmount,
+        allocationAmount: form.allocationAmount,
+        paymentId: existingPaymentId || null
+    });
 
     const saveStep4ToSession = () => {
         try {
@@ -419,11 +710,7 @@ const PaymentDetailsPart1Page = () => {
             const nextSession = {
                 ...existing,
                 customer_id: Number(customerId),
-                step4: {
-                    totalSaleAmount: form.totalSaleAmount,
-                    transactionId: form.transactionId,
-                    paymentMode: form.paymentMode
-                }
+                step4: buildStep4Data()
             };
             sessionStorage.setItem(
                 storageKey,
@@ -447,11 +734,7 @@ const PaymentDetailsPart1Page = () => {
                 customerId
             );
 
-            const step4 = {
-                totalSaleAmount: form.totalSaleAmount,
-                transactionId: form.transactionId,
-                paymentMode: form.paymentMode
-            };
+            const step4 = buildStep4Data();
             const nextSession = {
                 ...stored,
                 customer_id: Number(customerId),
@@ -465,6 +748,7 @@ const PaymentDetailsPart1Page = () => {
                 existingCustomerId,
                 nextSession
             );
+            setVerificationSubmissionId(draftId);
             const persistedSession = {
                 ...nextSession,
                 draft_id: draftId,
@@ -605,6 +889,19 @@ const PaymentDetailsPart1Page = () => {
         }
 
         setForm(initialForm);
+        setOriginalTransactionId('');
+        setLegacyTransactionId(false);
+        setTransactionIdCheck({
+            value: '',
+            status: 'idle',
+            message: ''
+        });
+        setTransactionLookup({
+            value: '',
+            status: 'idle',
+            message: '',
+            data: null
+        });
         setError('');
         setSuccess('');
 
@@ -837,6 +1134,27 @@ const PaymentDetailsPart1Page = () => {
 
                         <div className="form-group">
                             <label className="form-label">
+                                Transaction Type
+                                <span className="required">*</span>
+                            </label>
+
+                            <select
+                                name="transactionType"
+                                value={form.transactionType}
+                                onChange={handleChange}
+                                className="form-control"
+                                disabled={saving}
+                            >
+                                <option value="new">New Transaction</option>
+                                <option value="existing">Existing Transaction</option>
+                                {form.transactionType === 'legacy' && legacyTransactionId && (
+                                    <option value="legacy">Saved Legacy Transaction (not shareable)</option>
+                                )}
+                            </select>
+                        </div>
+
+                        <div className="form-group">
+                            <label className="form-label">
                                 Transaction ID
                             </label>
 
@@ -846,7 +1164,9 @@ const PaymentDetailsPart1Page = () => {
                                 value={form.transactionId}
                                 onChange={handleChange}
                                 className="form-control"
-                                placeholder="Enter 6 digit transaction ID"
+                                placeholder={form.transactionType === 'existing'
+                                    ? 'Enter existing 6 digit transaction ID'
+                                    : 'Enter 6 digit transaction ID'}
                                 maxLength={6}
                                 inputMode="numeric"
                                 pattern="[0-9]{6}"
@@ -859,6 +1179,27 @@ const PaymentDetailsPart1Page = () => {
                                         Checking transaction ID...
                                     </small>
                                 )}
+                            {form.transactionType === 'existing'
+                                && transactionLookupIsCurrent
+                                && transactionLookup.status === 'checking' && (
+                                <small style={{ color: '#64748b', display: 'block', marginTop: '4px' }}>
+                                    Loading existing transaction...
+                                </small>
+                            )}
+                            {form.transactionType === 'existing'
+                                && transactionLookupIsCurrent
+                                && transactionLookup.status === 'error' && (
+                                <small style={{ color: '#dc2626', display: 'block', marginTop: '4px' }}>
+                                    {transactionLookup.message}
+                                </small>
+                            )}
+                            {form.transactionType === 'existing'
+                                && targetCustomerId <= 0
+                                && verificationSubmissionId <= 0 && (
+                                <small style={{ color: '#64748b', display: 'block', marginTop: '4px' }}>
+                                    Save the customer details as a draft before looking up an existing transaction.
+                                </small>
+                            )}
                             {paymentErrors.transactionId && <small style={{ color: '#dc2626', display: 'block', marginTop: '4px' }}>✕ {paymentErrors.transactionId}</small>}
                         </div>
 
@@ -872,7 +1213,7 @@ const PaymentDetailsPart1Page = () => {
                                 value={form.paymentMode}
                                 onChange={handleChange}
                                 className="form-control"
-                                disabled={saving}
+                                disabled={saving || Boolean(currentTransactionDetails)}
                             >
                                 <option value="">
                                     Select Payment Mode
@@ -891,6 +1232,146 @@ const PaymentDetailsPart1Page = () => {
                             </select>
                             {paymentErrors.paymentMode && <small style={{ color: '#dc2626', display: 'block', marginTop: '4px' }}>✕ {paymentErrors.paymentMode}</small>}
                         </div>
+
+                        {form.transactionType === 'new' && form.transactionId && (
+                            <>
+                                <div className="form-group">
+                                    <label className="form-label">
+                                        Original Transaction Amount
+                                        <span className="required">*</span>
+                                    </label>
+                                    <input
+                                        type="number"
+                                        name="originalTransactionAmount"
+                                        value={form.originalTransactionAmount}
+                                        onChange={handleChange}
+                                        className="form-control"
+                                        min="0.01"
+                                        step="0.01"
+                                        disabled={saving}
+                                    />
+                                    {showValidation && allocationErrors.originalAmount && (
+                                        <small style={{ color: '#dc2626', display: 'block', marginTop: '4px' }}>
+                                            {allocationErrors.originalAmount}
+                                        </small>
+                                    )}
+                                </div>
+
+                                <div className="form-group">
+                                    <label className="form-label">
+                                        Amount Allocated to This Vehicle
+                                        <span className="required">*</span>
+                                    </label>
+                                    <input
+                                        type="number"
+                                        name="allocationAmount"
+                                        value={form.allocationAmount}
+                                        onChange={handleChange}
+                                        className="form-control"
+                                        min="0.01"
+                                        step="0.01"
+                                        disabled={saving}
+                                    />
+                                    {showValidation && allocationErrors.allocationAmount && (
+                                        <small style={{ color: '#dc2626', display: 'block', marginTop: '4px' }}>
+                                            {allocationErrors.allocationAmount}
+                                        </small>
+                                    )}
+                                    {Number(form.originalTransactionAmount) > 0
+                                        && Number(form.allocationAmount) > 0 && (
+                                        <small style={{ color: '#475569', display: 'block', marginTop: '4px' }}>
+                                            Remaining after this allocation: ₹
+                                            {Math.max(
+                                                0,
+                                                Number(form.originalTransactionAmount) - Number(form.allocationAmount)
+                                            ).toLocaleString('en-IN')}
+                                        </small>
+                                    )}
+                                </div>
+                            </>
+                        )}
+
+                        {form.transactionType === 'existing' && currentTransactionDetails && (
+                            <>
+                                {currentTransactionDetails.ownership_pending && (
+                                    <div
+                                        className="alert alert-warning"
+                                        style={{ gridColumn: '1 / -1', marginBottom: 0 }}
+                                    >
+                                        This is a preview only. The transaction can be allocated after the customer record is created and ownership is verified.
+                                    </div>
+                                )}
+                                <div className="form-group">
+                                    <label className="form-label">Original Transaction Amount</label>
+                                    <input
+                                        type="text"
+                                        value={`₹${Number(currentTransactionDetails.original_amount || 0).toLocaleString('en-IN')}`}
+                                        className="form-control"
+                                        readOnly
+                                    />
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">Already Allocated Across All Customers</label>
+                                    <input
+                                        type="text"
+                                        value={`₹${Number(currentTransactionDetails.already_allocated || 0).toLocaleString('en-IN')}`}
+                                        className="form-control"
+                                        readOnly
+                                    />
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">Available Transaction Balance</label>
+                                    <input
+                                        type="text"
+                                        value={`₹${Number(currentTransactionDetails.available_balance || 0).toLocaleString('en-IN')}`}
+                                        className="form-control"
+                                        readOnly
+                                    />
+                                    {Number(currentTransactionDetails.available_balance || 0) <= 0 && (
+                                        <small style={{ color: '#dc2626', display: 'block', marginTop: '4px' }}>
+                                            Insufficient transaction balance: no amount remains to allocate.
+                                        </small>
+                                    )}
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">
+                                        Amount Allocated to This Vehicle
+                                        <span className="required">*</span>
+                                    </label>
+                                    <input
+                                        type="number"
+                                        name="allocationAmount"
+                                        value={form.allocationAmount}
+                                        onChange={handleChange}
+                                        className="form-control"
+                                        min="0.01"
+                                        step="0.01"
+                                        disabled={saving}
+                                    />
+                                    {showValidation && allocationErrors.allocationAmount && (
+                                        <small style={{ color: '#dc2626', display: 'block', marginTop: '4px' }}>
+                                            {allocationErrors.allocationAmount}
+                                        </small>
+                                    )}
+                                    {Number(currentTransactionDetails.current_allocation || 0) > 0 && (
+                                        <small style={{ color: '#475569', display: 'block', marginTop: '4px' }}>
+                                            Current vehicle allocation: ₹
+                                            {Number(currentTransactionDetails.current_allocation).toLocaleString('en-IN')}
+                                        </small>
+                                    )}
+                                </div>
+                            </>
+                        )}
+
+                        {isLegacyTransaction && (
+                            <div
+                                className="alert alert-warning"
+                                style={{ gridColumn: '1 / -1', marginBottom: 0 }}
+                            >
+                                This saved transaction predates shared allocations and remains linked to this vehicle only.
+                                Keep it unchanged, or select New Transaction to enter a new transaction record.
+                            </div>
+                        )}
 
                     </div>
 

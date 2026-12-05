@@ -19,6 +19,7 @@ import { fetchAllPaginatedRecords } from '../../../utils/fetchAllPaginatedRecord
 const simStatusBadgeClass = (status) => ({
     available: 'badge-info',
     active: 'badge-success',
+    renewed: 'badge-success',
     expired: 'badge-warning',
     'safe custody': 'badge-warning',
     deactive: 'badge-danger'
@@ -465,7 +466,7 @@ const DealerSimActivation = () => {
                     searchPlaceholder="Search SIM Number..."
                     dealerOptions={masters.dealers.map(d => ({ value: d.id, label: d.dealer_name }))}
                     simTypeOptions={masters.simTypes.map(t => t.sim_type)}
-                    statusOptions={['Available', 'Active', 'Expired', 'Safe Custody', 'Deactive']}
+                    statusOptions={['Available', 'Active', 'Renewed', 'Expired', 'Safe Custody', 'Deactive']}
                     statusPlaceholder="All Statuses"
                     showPaymentStatus
                     paymentStatusOptions={['Paid', 'Partially Paid', 'Not Paid']}
@@ -588,7 +589,7 @@ const DealerSimActivation = () => {
                                                 )}
                                                 {canEditActivation && (
                                                     <>
-                                                        {['active', 'expired'].includes(String(sim.sim_status || '').toLowerCase()) && (
+                                                        {['active', 'renewed', 'expired'].includes(String(sim.sim_status || '').toLowerCase()) && (
                                                             <>
                                                                 <button type="button" className="icon-btn" onClick={() => setActiveSimModal({ allocationId: sim.allocation_id, mode: 'lifecycle', action: 'renew' })} title="Renew SIM" aria-label={`Renew SIM ${sim.sim_no}`}><RotateCw size={16} /></button>
                                                                 <button type="button" className="icon-btn delete" onClick={() => setActiveSimModal({ allocationId: sim.allocation_id, mode: 'lifecycle', action: 'deactivate' })} title="Deactivate SIM" aria-label={`Deactivate SIM ${sim.sim_no}`}><Ban size={16} /></button>

@@ -1,5 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import './FilterSelect.css';
+import useDropdownMenuPosition from '../../hooks/useDropdownMenuPosition';
 
 const FilterSelect = ({
   value,
@@ -11,6 +13,7 @@ const FilterSelect = ({
 }) => {
   const [open, setOpen] = useState(false);
   const containerRef = useRef(null);
+  const { menuRef, menuStyle } = useDropdownMenuPosition(open, containerRef, () => setOpen(false));
 
   // Parse children options
   const options = useMemo(() => {
@@ -34,7 +37,11 @@ const FilterSelect = ({
   useEffect(() => {
     if (!open) return;
     const handleOutsideClick = (e) => {
-      if (containerRef.current && !containerRef.current.contains(e.target)) {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target) &&
+        !(e.target instanceof Element && e.target.closest('.filter-select-menu'))
+      ) {
         setOpen(false);
       }
     };
@@ -91,8 +98,8 @@ const FilterSelect = ({
         <span className={`filter-select-arrow ${open ? 'open' : ''}`}>▼</span>
       </div>
 
-      {open && (
-        <div className="filter-select-menu" role="listbox">
+      {open && createPortal(
+        <div ref={menuRef} className="filter-select-menu" style={menuStyle} role="listbox">
           {options.map((option) => {
             const isSelected = String(option.value) === String(value ?? '');
             return (
@@ -108,7 +115,8 @@ const FilterSelect = ({
               </div>
             );
           })}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

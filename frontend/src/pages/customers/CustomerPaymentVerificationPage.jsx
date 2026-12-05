@@ -21,6 +21,7 @@ const detailSections = [
     ['installation', 'Installation Details'],
     ['payment_part1', 'Payment Details — Part 1'],
     ['payment_part2', 'Payment Details — Part 2'],
+    ['replacement', 'Vehicle Replacement'],
     ['installment_request', 'Installment Request']
 ];
 
@@ -125,6 +126,7 @@ const formatDetailValue = (label, value) => {
         ['Total Sale Amount', 'Device Charge', 'Software Charge', 'Technician Charge',
             'SIM Charge', 'Courier Charge', 'Courier Payment Amount', 'Total Amount',
             'Amount Paid', 'Amount Pending', 'Installment Amount',
+            'Replacement Total Amount', 'Replacement Device Charge', 'Replacement SIM Charge',
             'Current Total Amount', 'Current Amount Paid', 'Current Amount Pending'].includes(label) &&
         Number.isFinite(Number(parsed))
     ) {
@@ -322,6 +324,16 @@ const CustomerPaymentVerificationPage = () => {
                 throw new Error(decision.data?.message || 'Unable to start approval.');
             }
             approvalStarted = decision.data?.data?.status === 'Applying';
+            if (submission.submission_data?.source === 'customer_vehicle_replacement') {
+                const applied = await api.post('/customers/replacements/create.php', {
+                    action: 'apply',
+                    submission_id: submission.id
+                });
+                if (!applied.data?.success) {
+                    throw new Error(applied.data?.message || 'Unable to apply the approved vehicle replacement.');
+                }
+                return { outcome: 'approved' };
+            }
             const commit = submission.submission_data?.source === 'payment_installment'
                 ? {
                     customerId: Number(submission.existing_customer_id || submission.linked_customer_id || 0),
@@ -387,6 +399,15 @@ const CustomerPaymentVerificationPage = () => {
             const failureReason = approvalError.response?.data?.message
                 || approvalError.message
                 || 'Unable to complete verification approval.';
+            if (
+                approvalStarted
+                && submission.submission_data?._reopened_approved_verification
+            ) {
+                return {
+                    outcome: 'failed',
+                    reason: `${failureReason} The existing approval is being preserved; retry approval after resolving the issue.`
+                };
+            }
             if (!approvalStarted || !failureReason.trim()) {
                 return { outcome: 'failed', reason: failureReason };
             }
@@ -422,12 +443,14 @@ const CustomerPaymentVerificationPage = () => {
             setDecisionError('');
             setNotice('');
             if (action === 'reject') {
-                await api.post('/customers/verification/decide.php', {
+                const decision = await api.post('/customers/verification/decide.php', {
                     submission_id: selected.id,
                     action,
                     reason
                 });
-                setNotice('Submission rejected. The submitter can correct and resubmit it.');
+                setNotice(decision.data?.data?.status === 'Approved'
+                    ? 'Edit rejected. The previously approved customer and courier data has been restored.'
+                    : 'Submission rejected. The submitter can correct and resubmit it.');
             } else {
                 const result = await approveSubmission(selected);
                 if (result.outcome === 'failed') {
@@ -869,7 +892,9 @@ const CustomerPaymentVerificationPage = () => {
                         )}
                         {isApplyingSubmission && (
                             <div className="alert alert-info">
-                                Approval has started. If created customer records are still uncommitted and have no linked payment or external activity, rejection will safely remove those records before preserving the rejection.
+                                {selected.submission_data?.source === 'customer_vehicle_replacement'
+                                    ? 'The replacement is being applied as part of this approval. If it fails, its changes are rolled back before the request is rejected.'
+                                    : 'Approval has started. If created customer records are still uncommitted and have no linked payment or external activity, rejection will safely remove those records before preserving the rejection.'}
                             </div>
                         )}
                         {rejecting && (

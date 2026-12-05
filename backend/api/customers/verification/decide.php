@@ -4,6 +4,7 @@ require_once '../../../config/database.php';
 require_once '../../../utils/response.php';
 require_once '../../../utils/customer_payment_verification.php';
 require_once '../../../utils/audit.php';
+require_once '../../../utils/courier_request_revision.php';
 
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -58,10 +59,18 @@ try {
         }
     }
     $oldStatus = (string) $row['status'];
+    $reopenedApprovedVerification = !empty($submissionData['_reopened_approved_verification']);
+    if ($oldStatus === 'Applying' && $reopenedApprovedVerification && $action !== 'approve') {
+        throw new RuntimeException(
+            'This customer update has started applying and cannot be safely rejected automatically. Resume approval to finish it.'
+        );
+    }
     if ($isAutoReject && $oldStatus !== 'Applying') {
         throw new RuntimeException('Only an Applying submission can be automatically rejected after an application failure.');
     }
     $submissionJson = null;
+    $restoredVerificationRevision = null;
+    $restoredCourierWorkflow = null;
     if ($action === 'approve') {
         if ($oldStatus === 'Approved') {
             $conn->commit();
@@ -102,7 +111,11 @@ try {
         }
         if ($oldStatus === 'Pending Verification'
             && (int) ($row['existing_customer_id'] ?? 0) > 0
-            && ($submissionData['source'] ?? '') !== 'customer_vehicle_addition') {
+            && !in_array(
+                (string) ($submissionData['source'] ?? ''),
+                ['customer_vehicle_addition', 'customer_vehicle_replacement'],
+                true
+            )) {
             $customerId = (int) $row['existing_customer_id'];
             $customerStmt = $conn->prepare(
                 'SELECT id, platform_id, username, primary_mobile_no, secondary_mobile_no,
@@ -145,7 +158,11 @@ try {
                     throw new RuntimeException('Courier assets have already been committed and this verification cannot be rejected safely. Resume approval instead.');
                 }
             }
-            if (!in_array(($submissionData['source'] ?? ''), ['payment_installment', 'crm_installation'], true)) {
+            if (!in_array(
+                ($submissionData['source'] ?? ''),
+                ['payment_installment', 'crm_installation', 'customer_vehicle_replacement'],
+                true
+            )) {
                 rejectCustomerPaymentVerificationApplication(
                     $conn,
                     $submissionId,
@@ -172,7 +189,31 @@ try {
             if (count($courierRows) !== count($courierRequestIds)) {
                 throw new RuntimeException('A linked courier request could not be found.');
             }
+            $restoredCourierEditIds = [];
             foreach ($courierRows as $courierRow) {
+                if ($courierRow['approval_status'] === 'Pending Approval') {
+                    $courierRequestId = (int) $courierRow['id'];
+                    $editRevision = loadCourierRequestEditRevision($conn, $courierRequestId, true);
+                    if ($editRevision) {
+                        $revisionVerification = $editRevision['original_request']['_verification_revision'] ?? null;
+                        if (
+                            is_array($revisionVerification)
+                            && (int) ($revisionVerification['submission_id'] ?? 0) === $submissionId
+                        ) {
+                            $restoredVerificationRevision = $revisionVerification;
+                            $restoredCourierWorkflow = $editRevision['original_request']['new_customer_data'] ?? null;
+                        }
+                        restoreCourierRequestEditRevision(
+                            $conn,
+                            $courierRequestId,
+                            $editRevision['original_request'],
+                            $reviewer
+                        );
+                        deleteCourierRequestEditRevision($conn, $courierRequestId);
+                        $restoredCourierEditIds[$courierRequestId] = true;
+                        continue;
+                    }
+                }
                 if ($courierRow['approval_status'] === 'Approved') {
                     continue;
                 }
@@ -200,7 +241,11 @@ try {
                 }
             }
             foreach ($courierRows as $courierRow) {
-                if ($courierRow['approval_status'] !== 'Pending Approval') {
+                $courierRequestId = (int) $courierRow['id'];
+                if (
+                    $courierRow['approval_status'] !== 'Pending Approval'
+                    || isset($restoredCourierEditIds[$courierRequestId])
+                ) {
                     continue;
                 }
                 foreach ([
@@ -346,9 +391,80 @@ try {
                 $notification->close();
             }
         }
-        $newStatus = 'Rejected';
-        $storedReason = $reason;
-        $message = 'Submission rejected.';
+        if ($restoredVerificationRevision !== null) {
+            $restoredData = $restoredVerificationRevision['submission_data'] ?? null;
+            $restoredStatus = (string) ($restoredVerificationRevision['status'] ?? '');
+            if (!is_array($restoredData) || $restoredStatus !== 'Approved') {
+                throw new RuntimeException('The previous approved verification snapshot is invalid.');
+            }
+            $submissionJson = json_encode($restoredData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            if ($submissionJson === false) {
+                throw new RuntimeException('Unable to restore the previous approved verification data.');
+            }
+            $restoreVerificationLinks = $conn->prepare(
+                'UPDATE customer_payment_verification_submissions
+                 SET existing_customer_id = NULLIF(?, 0),
+                     linked_customer_id = NULLIF(?, 0),
+                     linked_vehicle_id = NULLIF(?, 0),
+                     linked_payment_id = NULLIF(?, 0),
+                     decided_at = ?
+                 WHERE id = ?'
+            );
+            if (!$restoreVerificationLinks) {
+                throw new RuntimeException('Unable to prepare previous verification links restoration.');
+            }
+            $originalExistingCustomerId = (int) ($restoredVerificationRevision['existing_customer_id'] ?? 0);
+            $originalLinkedCustomerId = (int) ($restoredVerificationRevision['linked_customer_id'] ?? 0);
+            $originalLinkedVehicleId = (int) ($restoredVerificationRevision['linked_vehicle_id'] ?? 0);
+            $originalLinkedPaymentId = (int) ($restoredVerificationRevision['linked_payment_id'] ?? 0);
+            $originalDecidedAt = $restoredVerificationRevision['decided_at'] ?? null;
+            $restoreVerificationLinks->bind_param(
+                'iiiisi',
+                $originalExistingCustomerId,
+                $originalLinkedCustomerId,
+                $originalLinkedVehicleId,
+                $originalLinkedPaymentId,
+                $originalDecidedAt,
+                $submissionId
+            );
+            if (!$restoreVerificationLinks->execute()) {
+                $restoreVerificationLinks->close();
+                throw new RuntimeException('Unable to restore previous verification links.');
+            }
+            $restoreVerificationLinks->close();
+
+            $originalCourierRequestIds = array_values(array_unique(array_filter(
+                array_map('intval', is_array($restoredData['courier_request_ids'] ?? null)
+                    ? $restoredData['courier_request_ids']
+                    : []),
+                static function (int $requestId): bool {
+                    return $requestId > 0;
+                }
+            )));
+            if (is_string($restoredCourierWorkflow) && $originalCourierRequestIds) {
+                $originalCourierIdsSql = implode(',', $originalCourierRequestIds);
+                $restoreWorkflow = $conn->prepare(
+                    "UPDATE courier_requests SET new_customer_data = ?
+                     WHERE id IN ({$originalCourierIdsSql}) AND approval_status = 'Approved'"
+                );
+                if (!$restoreWorkflow) {
+                    throw new RuntimeException('Unable to prepare previous courier workflow restoration.');
+                }
+                $restoreWorkflow->bind_param('s', $restoredCourierWorkflow);
+                if (!$restoreWorkflow->execute()) {
+                    $restoreWorkflow->close();
+                    throw new RuntimeException('Unable to restore the previous courier workflow data.');
+                }
+                $restoreWorkflow->close();
+            }
+            $newStatus = $restoredStatus;
+            $storedReason = null;
+            $message = 'The edit was rejected. The previously approved customer and courier data has been restored.';
+        } else {
+            $newStatus = 'Rejected';
+            $storedReason = $reason;
+            $message = 'Submission rejected.';
+        }
     }
     $stmt = $conn->prepare(
         'UPDATE customer_payment_verification_submissions
