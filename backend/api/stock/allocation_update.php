@@ -56,6 +56,28 @@ if (!$oldAllocation) { $conn->rollback(); $conn->close(); sendResponse(false, 'S
 $stmt->close();
 
 $isSimAllocation = !empty($oldAllocation['sim_id']);
+$isSuperAdmin = isSuperAdminUser((int) ($currentUser['user_id'] ?? 0));
+$storedSimGivenDate = $oldAllocation['sim_given_date'] ?? null;
+$existingSimGivenDate = (string) ($storedSimGivenDate ?? $oldAllocation['allocation_date'] ?? '');
+$requestedSimGivenDate = array_key_exists('sim_given_date', $data)
+	? trim((string) $data['sim_given_date'])
+	: $existingSimGivenDate;
+$simGivenDateChanged = $requestedSimGivenDate !== $existingSimGivenDate;
+$simGivenDateForUpdate = $storedSimGivenDate;
+if ($isSimAllocation && $simGivenDateChanged) {
+	if (!$isSuperAdmin) {
+		$conn->rollback();
+		$conn->close();
+		sendResponse(false, 'Only a Super Admin can change the SIM Given Date.', [], [], 403);
+	}
+	if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $requestedSimGivenDate, $simGivenDateParts)
+		|| !checkdate((int) $simGivenDateParts[2], (int) $simGivenDateParts[3], (int) $simGivenDateParts[1])) {
+		$conn->rollback();
+		$conn->close();
+		sendResponse(false, 'Valid SIM Given Date is required.', [], [], 400);
+	}
+	$simGivenDateForUpdate = $requestedSimGivenDate;
+}
 $isDealerSimAllocation = ($oldAllocation['owner_type'] ?? '') === 'dealer' && $isSimAllocation;
 if ($isDealerSimAllocation && (
     round($total, 2) !== round((float) $oldAllocation['total_amount'], 2)
@@ -93,6 +115,7 @@ if ($isSimAllocation && $lifecycleUpdateRequested) {
 try {
 	$auditFields = ['owner_type' => $ownerType, 'owner_id' => $ownerId, 'allocation_type' => $allocationType, 'software' => $software ?: null, 'total_amount' => $total, 'amount_paid' => $paid, 'pending_amount' => $pending, 'payment_status' => $status, 'payment_mode' => $paymentMode, 'transaction_id' => $transactionId ?: null, 'notes' => $notes];
 	if (!$isSimAllocation) $auditFields['allocation_date'] = $allocationDate;
+	if ($isSimAllocation && $isSuperAdmin && $simGivenDateChanged) $auditFields['sim_given_date'] = $requestedSimGivenDate;
 	if ($isSimAllocation && $lifecycleUpdateRequested) {
 		$auditFields['sim_activation_date'] = $activationDate ?: null;
 		$auditFields['sim_validity_id'] = $validityId;
@@ -102,13 +125,13 @@ try {
 	}
 	writeChangedFields($conn, $id, 'Stock Allocation', $oldAllocation, $auditFields, $currentUser);
 	if ($isSimAllocation && $lifecycleUpdateRequested) {
-		$sql = "UPDATE stock_allocations SET owner_type = ?, owner_id = ?, allocation_type = ?, software = NULLIF(?, ''), total_amount = ?, amount_paid = ?, pending_amount = ?, payment_status = ?, payment_mode = NULLIF(?, ''), transaction_id = NULLIF(?, ''), notes = ?, sim_activation_date = NULLIF(?, ''), sim_validity_id = ?, sim_expiry_date = NULLIF(?, ''), sim_deactivation_date = NULLIF(?, ''), sim_status = ? WHERE id = ?";
+		$sql = "UPDATE stock_allocations SET owner_type = ?, owner_id = ?, allocation_type = ?, software = NULLIF(?, ''), total_amount = ?, amount_paid = ?, pending_amount = ?, payment_status = ?, payment_mode = NULLIF(?, ''), transaction_id = NULLIF(?, ''), notes = ?, sim_activation_date = NULLIF(?, ''), sim_validity_id = ?, sim_expiry_date = NULLIF(?, ''), sim_deactivation_date = NULLIF(?, ''), sim_status = ?, sim_given_date = ? WHERE id = ?";
 		$stmt = $conn->prepare($sql);
-		$stmt->bind_param('sissdddsssssisssi', $ownerType, $ownerId, $allocationType, $software, $total, $paid, $pending, $status, $paymentMode, $transactionId, $notes, $activationDate, $validityId, $calculatedExpiryDate, $deactivationDate, $lifecycleStatus, $id);
+		$stmt->bind_param('sissdddsssssissssi', $ownerType, $ownerId, $allocationType, $software, $total, $paid, $pending, $status, $paymentMode, $transactionId, $notes, $activationDate, $validityId, $calculatedExpiryDate, $deactivationDate, $lifecycleStatus, $simGivenDateForUpdate, $id);
 	} else if ($isSimAllocation) {
-		$sql = "UPDATE stock_allocations SET owner_type = ?, owner_id = ?, allocation_type = ?, software = NULLIF(?, ''), total_amount = ?, amount_paid = ?, pending_amount = ?, payment_status = ?, payment_mode = NULLIF(?, ''), transaction_id = NULLIF(?, ''), notes = ? WHERE id = ?";
+		$sql = "UPDATE stock_allocations SET owner_type = ?, owner_id = ?, allocation_type = ?, software = NULLIF(?, ''), total_amount = ?, amount_paid = ?, pending_amount = ?, payment_status = ?, payment_mode = NULLIF(?, ''), transaction_id = NULLIF(?, ''), notes = ?, sim_given_date = ? WHERE id = ?";
 		$stmt = $conn->prepare($sql);
-		$stmt->bind_param('sissdddssssi', $ownerType, $ownerId, $allocationType, $software, $total, $paid, $pending, $status, $paymentMode, $transactionId, $notes, $id);
+		$stmt->bind_param('sissdddsssssi', $ownerType, $ownerId, $allocationType, $software, $total, $paid, $pending, $status, $paymentMode, $transactionId, $notes, $simGivenDateForUpdate, $id);
 	} else {
 		$sql = "UPDATE stock_allocations SET owner_type = ?, owner_id = ?, allocation_type = ?, allocation_date = ?, software = NULLIF(?, ''), total_amount = ?, amount_paid = ?, pending_amount = ?, payment_status = ?, payment_mode = NULLIF(?, ''), transaction_id = NULLIF(?, ''), notes = ? WHERE id = ?";
 		$stmt = $conn->prepare($sql);

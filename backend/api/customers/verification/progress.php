@@ -50,15 +50,27 @@ try {
     $submissionData = decodeCustomerPaymentSubmission((string)$row['submission_data']);
     $submissionJson = null;
     if ($vehicleIndex !== null && $vehicleIndex !== false) {
-        if (!isset($submissionData['vehicles'][$vehicleIndex]) ||
-            !is_array($submissionData['vehicles'][$vehicleIndex])) {
+        if (isset($submissionData['vehicles']) && is_array($submissionData['vehicles'])) {
+            if (!isset($submissionData['vehicles'][$vehicleIndex]) ||
+                !is_array($submissionData['vehicles'][$vehicleIndex])) {
+                throw new RuntimeException('The vehicle index is not present in this verification submission.');
+            }
+            if ($vehicleId > 0) {
+                $submissionData['vehicles'][$vehicleIndex]['vehicle_record_id'] = $vehicleId;
+            }
+            if ($paymentId > 0) {
+                $submissionData['vehicles'][$vehicleIndex]['payment_id'] = $paymentId;
+            }
+        } elseif ($vehicleIndex === 0 && isset($submissionData['vehicle']) &&
+            is_array($submissionData['vehicle'])) {
+            if ($vehicleId > 0) {
+                $submissionData['vehicle']['vehicle_record_id'] = $vehicleId;
+            }
+            if ($paymentId > 0) {
+                $submissionData['vehicle']['payment_id'] = $paymentId;
+            }
+        } else {
             throw new RuntimeException('The vehicle index is not present in this verification submission.');
-        }
-        if ($vehicleId > 0) {
-            $submissionData['vehicles'][$vehicleIndex]['vehicle_record_id'] = $vehicleId;
-        }
-        if ($paymentId > 0) {
-            $submissionData['vehicles'][$vehicleIndex]['payment_id'] = $paymentId;
         }
         $submissionJson = json_encode($submissionData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($submissionJson === false) {

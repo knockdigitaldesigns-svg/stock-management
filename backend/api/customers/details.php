@@ -153,6 +153,7 @@ try {
             cvd.sim_id_2,
             cvd.sim_no_2,
             cvd.validity_months,
+            vehicle_renewal.sim_status AS sim_status,
             cvd.created_at,
             cvd.updated_at,
             vci.id AS vehicle_installation_id,
@@ -233,6 +234,8 @@ try {
                 ORDER BY latest_vci.created_at DESC, latest_vci.id DESC
                 LIMIT 1
             )
+         LEFT JOIN customer_renewals vehicle_renewal
+            ON vehicle_renewal.vehicle_id = cvd.id
          LEFT JOIN technicians vtech
             ON vtech.id = vci.installation_person_id AND vci.installation_person_type = 'Technician'
          LEFT JOIN dealers vdlr

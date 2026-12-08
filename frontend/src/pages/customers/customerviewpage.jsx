@@ -369,6 +369,8 @@ const CustomerViewPage = () => {
             : Number(form.replacement_total_amount || 0);
         return Math.round(total * 100) / 100;
     };
+    const replacementRequiresReactivation = (vehicle) =>
+        String(vehicle?.sim_status || '').trim().toLowerCase() === 'deactive';
     const updateReplacementField = (vehicleId, field, value) => {
         setReplacementForms((previous) => ({
             ...previous,
@@ -781,6 +783,7 @@ const CustomerViewPage = () => {
                             installation_person_id: String(resumedReplacement.installation_person_id || ''),
                             lead_closure_by_user_id: String(resumedReplacement.lead_closure_by_user_id || ''),
                             installation_date: resumedReplacement.installation_date || '',
+                            replacement_validity_id: String(resumedReplacement.validity_id || ''),
                             replacement_total_amount: resumedReplacement.replacement_total_amount ?? '',
                             replacement_device_charge: String(
                                 resumedReplacement.replacement_device_charge
@@ -1620,7 +1623,9 @@ const CustomerViewPage = () => {
                         lead_closure_by_user_id: vehicle.vehicle_lead_closure_by_user_id,
                         installation_date: vehicle.vehicle_installation_date
                     });
-                    if (changed.installation && hasInstallationData && !hasCompleteInstallation) {
+                    const isLeavingInstallationStep = activeEditStep >= 3 ||
+                        (navigateToStep !== null && navigateToStep > 3);
+                    if (isLeavingInstallationStep && changed.installation && hasInstallationData && !hasCompleteInstallation) {
                         throw new Error(`Complete all installation fields for ${vehicle.vehicle_no || 'the vehicle'}.`);
                     }
                     const saleAmount = Number(vehicle.vehicle_total_sale_amount || 0);
@@ -1833,6 +1838,7 @@ const CustomerViewPage = () => {
         const hasChanges = activeEditStep === 1
             ? customerChanged
             : Boolean(changedVehicles[vehicle?.id]?.[changeKey]) || isReplacementSave;
+        const requiresReactivation = isReplacementSave && replacementRequiresReactivation(vehicle);
         const replacementTotalAmount = getReplacementTotalAmount(replacementForm);
 
         setError('');
@@ -1871,13 +1877,16 @@ const CustomerViewPage = () => {
                 triggerError('New SIM No 1 must contain exactly 10 or 13 digits.');
                 return false;
             }
-            if (!replacementForm.installation_person_type
-                || (replacementForm.installation_person_type !== 'Direct' && !replacementForm.installation_person_id)
-                || !replacementForm.lead_closure_by_user_id
-                || !installationDate
-                || installationDate > today) {
-                triggerError('Complete the replacement Installation Type, Installation Person, Lead Closure By and a valid Installation Date.');
-                return false;
+            if (requiresReactivation) {
+                if (!replacementForm.installation_person_type
+                    || (replacementForm.installation_person_type !== 'Direct' && !replacementForm.installation_person_id)
+                    || !replacementForm.lead_closure_by_user_id
+                    || !installationDate
+                    || installationDate > today
+                    || !replacementForm.replacement_validity_id) {
+                    triggerError('For a Deactive SIM, complete the new installation details, installation date and validity.');
+                    return false;
+                }
             }
             if (!Number.isFinite(replacementTotalAmount) || !Number.isFinite(amountPaid) || replacementTotalAmount < 0 || amountPaid < 0 || amountPaid > replacementTotalAmount) {
                 triggerError('Enter valid replacement payment amounts. Amount Paid cannot exceed the Replacement Total Amount.');
@@ -1933,10 +1942,11 @@ const CustomerViewPage = () => {
                     replacement_type: replacementForm.replacement_type,
                     new_imei_no: String(replacementForm.new_imei_no || '').trim(),
                     new_sim_no_1: String(replacementForm.new_sim_no_1 || '').trim(),
-                    installation_person_type: replacementForm.installation_person_type,
-                    installation_person_id: Number(replacementForm.installation_person_id || 0),
-                    lead_closure_by_user_id: Number(replacementForm.lead_closure_by_user_id || 0),
-                    installation_date: replacementForm.installation_date,
+                    installation_person_type: requiresReactivation ? replacementForm.installation_person_type : '',
+                    installation_person_id: requiresReactivation ? Number(replacementForm.installation_person_id || 0) : 0,
+                    lead_closure_by_user_id: requiresReactivation ? Number(replacementForm.lead_closure_by_user_id || 0) : 0,
+                    installation_date: requiresReactivation ? replacementForm.installation_date : '',
+                    validity_id: requiresReactivation ? Number(replacementForm.replacement_validity_id || 0) : 0,
                     replacement_total_amount: replacementTotalAmount,
                     replacement_device_charge: replacementForm.replacement_device_charge ?? '',
                     replacement_sim_charge: replacementForm.replacement_sim_charge ?? '',
@@ -2749,7 +2759,7 @@ const CustomerViewPage = () => {
                                         <h3>Device / SIM Replacement</h3>
                                     </div>
                                     <p style={{ margin: '0 0 14px', color: '#475569', fontSize: '13px' }}>
-                                        Existing customer and vehicle records are retained. The selected asset mapping, new installation and replacement payment are saved as one transaction.
+                                        Existing customer and vehicle records are retained. The selected asset mapping and replacement payment are saved as one transaction.
                                     </p>
                                     <EditSelect
                                         label="Replacement Type"
@@ -2812,9 +2822,13 @@ const CustomerViewPage = () => {
                                                     />
                                                 )}
                                             </div>
-                                            <div style={{ marginTop: '18px', borderTop: '1px solid #e2e8f0', paddingTop: '16px' }}>
-                                                <h4 style={{ margin: '0 0 12px' }}>New Installation Details</h4>
-                                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                                            {replacementRequiresReactivation(vehicle) ? (
+                                                <div style={{ marginTop: '18px', borderTop: '1px solid #e2e8f0', paddingTop: '16px' }}>
+                                                    <h4 style={{ margin: '0 0 12px' }}>New Installation Details</h4>
+                                                    <p style={{ margin: '0 0 12px', color: '#475569', fontSize: '13px' }}>
+                                                        This SIM is Deactive. Enter the new installation details and validity to reactivate it.
+                                                    </p>
+                                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
                                                     <EditSelect
                                                         label="Installation Type"
                                                         value={replacementForms[vehicle.id].installation_person_type || ''}
@@ -2867,8 +2881,21 @@ const CustomerViewPage = () => {
                                                         type="date"
                                                         max={getTodayDate()}
                                                     />
+                                                    <EditSelect
+                                                        label="New Validity"
+                                                        value={replacementForms[vehicle.id].replacement_validity_id || ''}
+                                                        onChange={(value) => updateReplacementField(vehicle.id, 'replacement_validity_id', value)}
+                                                        options={masterData.validities.filter((validity) => String(validity.status || '').toLowerCase() === 'active')}
+                                                        getValue={(option) => option.id}
+                                                        getLabel={(option) => `${option.months} Months`}
+                                                    />
+                                                    </div>
                                                 </div>
-                                            </div>
+                                            ) : (
+                                                <p style={{ margin: '16px 0 0', color: '#475569', fontSize: '13px' }}>
+                                                    Existing installation date and validity will be kept.
+                                                </p>
+                                            )}
                                             <div style={{ marginTop: '18px', borderTop: '1px solid #e2e8f0', paddingTop: '16px' }}>
                                                 <h4 style={{ margin: '0 0 12px' }}>Separate Replacement Payment</h4>
                                                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
