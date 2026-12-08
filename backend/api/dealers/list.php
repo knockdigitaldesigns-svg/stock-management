@@ -27,6 +27,40 @@ if (!$conn) {
 }
 
 if (isset($_GET['for_lookup']) && $_GET['for_lookup'] === '1') {
+    if (isset($_GET['search']) || isset($_GET['limit'])) {
+        $search = trim((string) ($_GET['search'] ?? ''));
+        $limit = min(50, max(1, (int) ($_GET['limit'] ?? 20)));
+        $sql = 'SELECT id, dealer_name, status FROM dealers';
+        if ($search !== '') {
+            $sql .= ' WHERE dealer_name LIKE ?';
+        }
+        $sql .= ' ORDER BY dealer_name ASC, id ASC LIMIT ?';
+        $stmt = $conn->prepare($sql);
+        if (!$stmt) {
+            $conn->close();
+            sendResponse(false, 'Failed to prepare dealer lookup search.', [], [], 500);
+        }
+        if ($search !== '') {
+            $searchPattern = '%' . $search . '%';
+            $stmt->bind_param('si', $searchPattern, $limit);
+        } else {
+            $stmt->bind_param('i', $limit);
+        }
+        if (!$stmt->execute()) {
+            $stmt->close();
+            $conn->close();
+            sendResponse(false, 'Failed to search dealer lookup options.', [], [], 500);
+        }
+        $result = $stmt->get_result();
+        $dealers = [];
+        while ($row = $result->fetch_assoc()) {
+            $dealers[] = $row;
+        }
+        $stmt->close();
+        $conn->close();
+        sendResponse(true, 'Dealer lookup options fetched successfully.', ['dealers' => $dealers]);
+    }
+
     $result = $conn->query('SELECT id, dealer_name, status FROM dealers ORDER BY dealer_name ASC, id ASC');
     if (!$result) {
         $conn->close();

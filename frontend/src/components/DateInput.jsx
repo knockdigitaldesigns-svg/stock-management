@@ -12,7 +12,8 @@ const DateInput = ({ value, onChange, onBlur, name, allowFuture = false, min, ma
     const [error, setError] = useState('');
     const dateInputRef = useRef(null);
     const isoValue = parseDate(value) || '';
-    const maxDate = max ?? (allowFuture ? undefined : getTodayDate());
+    const minDate = min ? parseDate(min) : '';
+    const maxDate = max ? parseDate(max) : (allowFuture ? '' : getTodayDate());
     const isDisabled = Boolean(props.disabled || props.readOnly);
 
     const updateText = (nextText) => setDraft({ sourceValue, text: nextText });
@@ -26,12 +27,12 @@ const DateInput = ({ value, onChange, onBlur, name, allowFuture = false, min, ma
         }
         const parsed = parseDate(nextValue);
         if (!parsed) return false;
-        if (min && parsed < min) {
-            setError(`Date must be on or after ${formatDate(min)}.`);
+        if (minDate && parsed < minDate) {
+            setError(`Date must be on or after ${formatDate(minDate)}.`);
             return false;
         }
-        if (max && parsed > max) {
-            setError(`Date must be on or before ${formatDate(max)}.`);
+        if (maxDate && parsed > maxDate) {
+            setError(`Date must be on or before ${formatDate(maxDate)}.`);
             return false;
         }
         if (!allowFuture && isFutureDate(parsed)) {
@@ -72,33 +73,35 @@ const DateInput = ({ value, onChange, onBlur, name, allowFuture = false, min, ma
                         if (parseDate(nextText)) commitDate(nextText);
                     }}
                 />
-                <button
-                    type="button"
-                    className="btn btn-outline"
-                    aria-label="Choose date"
-                    disabled={isDisabled}
-                    onClick={() => {
-                        const picker = dateInputRef.current;
-                        if (typeof picker?.showPicker === 'function') picker.showPicker();
-                        else picker?.click();
-                    }}
-                    style={{ flex: '0 0 auto', padding: '0.45rem' }}
-                >
-                    <CalendarDays size={16} />
-                </button>
-                <input
-                    ref={dateInputRef}
-                    type="date"
-                    name={name}
-                    value={isoValue}
-                    min={min}
-                    max={maxDate}
-                    disabled={props.disabled}
-                    aria-hidden="true"
-                    tabIndex={-1}
-                    onChange={(event) => commitDate(event.target.value)}
-                    style={{ position: 'fixed', width: 1, height: 1, opacity: 0, pointerEvents: 'none' }}
-                />
+                <span style={{ position: 'relative', display: 'inline-flex', flex: '0 0 auto' }}>
+                    <button
+                        type="button"
+                        className="btn btn-outline"
+                        aria-label="Choose date"
+                        disabled={isDisabled}
+                        onClick={() => {
+                            const picker = dateInputRef.current;
+                            if (typeof picker?.showPicker === 'function') picker.showPicker();
+                            else picker?.click();
+                        }}
+                        style={{ padding: '0.45rem' }}
+                    >
+                        <CalendarDays size={16} />
+                    </button>
+                    <input
+                        ref={dateInputRef}
+                        type="date"
+                        name={name}
+                        value={isoValue}
+                        min={minDate || undefined}
+                        max={maxDate || undefined}
+                        disabled={props.disabled}
+                        aria-hidden="true"
+                        tabIndex={-1}
+                        onChange={(event) => commitDate(event.target.value)}
+                        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', opacity: 0, pointerEvents: 'none' }}
+                    />
+                </span>
             </div>
             {error && <div className="text-danger">{error}</div>}
         </>

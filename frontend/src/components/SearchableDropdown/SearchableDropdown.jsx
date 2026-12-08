@@ -10,7 +10,9 @@ const SearchableDropdown = ({
     placeholder = "Select an option...",
     disabled = false,
     'aria-label': ariaLabel,
-    menuClassName = ''
+    menuClassName = '',
+    onSearchChange,
+    loading = false
 }) => {
     const safeOptions = Array.isArray(options) ? options : [];
     const [isOpen, setIsOpen] = useState(false);
@@ -47,9 +49,19 @@ const SearchableDropdown = ({
         setSearchTerm("");
     };
 
+    const openDropdown = () => {
+        if (onSearchChange) {
+            setSearchTerm("");
+            setHighlightedIndex(-1);
+            onSearchChange('');
+        }
+        setIsOpen(true);
+    };
+
     const handleToggle = () => {
         if (disabled) return;
-        setIsOpen(!isOpen);
+        if (isOpen) setIsOpen(false);
+        else openDropdown();
     };
 
     const handleKeyDown = (e) => {
@@ -86,7 +98,7 @@ const SearchableDropdown = ({
                 onKeyDown={(event) => {
                     if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
                         event.preventDefault();
-                        setIsOpen(true);
+                        openDropdown();
                     }
                 }}
                 role="combobox"
@@ -112,12 +124,15 @@ const SearchableDropdown = ({
                         onChange={(e) => {
                             setSearchTerm(e.target.value);
                             setHighlightedIndex(-1);
+                            onSearchChange?.(e.target.value);
                         }}
                         onKeyDown={handleKeyDown}
                         autoFocus
                     />
                     <ul className="dropdown-list" role="listbox" ref={listRef}>
-                        {filteredOptions.length > 0 ? (
+                        {loading ? (
+                            <li className="dropdown-item no-results">Loading options...</li>
+                        ) : filteredOptions.length > 0 ? (
                             filteredOptions.map((option, index) => (
                                 <li 
                                     key={String(option.value)} 

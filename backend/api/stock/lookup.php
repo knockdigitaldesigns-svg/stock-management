@@ -129,7 +129,15 @@ function lookupAssetStatus($asset, $assetType, $allocations, $transfers, $transa
         }));
     $latestOwnerTransaction = $currentOwnerTransactions[0] ?? null;
     $usedTransaction = $latestOwnerTransaction
-        && ($latestOwnerTransaction['transaction_type'] ?? '') === 'USE';
+        && ($latestOwnerTransaction['transaction_type'] ?? '') === 'USE'
+        && (
+            strtoupper((string) ($latestOwnerTransaction['usage_type'] ?? '')) === 'ET'
+            || (
+                $holderType === 'dealer'
+                && strtoupper((string) ($latestOwnerTransaction['usage_type'] ?? '')) === 'DEALER'
+                && strtolower(trim((string) ($allocation['dealer_installation_status'] ?? ''))) === 'not willing'
+            )
+        );
     $returnedToStock = $latestOwnerTransaction
         && ($latestOwnerTransaction['transaction_type'] ?? '') === 'RETURN';
     $currentAllocation = $returnedToStock && strtolower((string) ($asset['status'] ?? '')) === 'available'
@@ -146,6 +154,9 @@ function lookupAssetStatus($asset, $assetType, $allocations, $transfers, $transa
         $holderId = null;
         $holderName = null;
     }
+    $isNotWillingDealer = $currentAllocation
+        && $holderType === 'dealer'
+        && strtolower(trim((string) ($allocation['dealer_installation_status'] ?? ''))) === 'not willing';
     $status = strtolower(trim((string) ($asset['status'] ?? '')));
     $hasTransferMismatch = $transferAppliesToCurrentAllocation
         && (($transfer['to_owner_type'] ?? '') !== ($allocation['owner_type'] ?? '')
@@ -167,7 +178,7 @@ function lookupAssetStatus($asset, $assetType, $allocations, $transfers, $transa
         $label = $hasRecordedInstallation ? 'Installed' : 'Used / Customer linked';
     } elseif ($assetType === 'sim' && $allocation && strtolower((string) $allocation['sim_status']) === 'deactive') {
         $label = 'Inactive';
-    } elseif ($status === 'used' || $usedTransaction) {
+    } elseif ($status === 'used' || $usedTransaction || $isNotWillingDealer) {
         $label = 'Used';
     } elseif ($status === 'allocated') {
         if ($transferAppliesToCurrentAllocation) {
@@ -370,6 +381,7 @@ try {
                         sa.sim_reactivation_date, sa.sim_status, COALESCE(sa.sim_validity_id, lookup_sim.sim_validity_id) AS sim_validity_id,
                         sv.months AS sim_validity_months,
                         d.dealer_name, d.location AS dealer_location,
+                        d.installation_status AS dealer_installation_status,
                         t.technician_name, t.location AS technician_location
                  FROM stock_allocations sa
                  LEFT JOIN dealers d ON d.id = sa.owner_id AND sa.owner_type = "dealer"

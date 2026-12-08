@@ -77,7 +77,7 @@ const TransactionIdLookupPage = () => {
                                 {loading ? 'Searching...' : 'Search'}
                             </button>
                         </div>
-                        <small id="transaction-id-help">Searches registered payments and pending customer installments.</small>
+                        <small id="transaction-id-help">Searches registered payments and pending customer installments. Original amount and remaining balance appear when available.</small>
                     </div>
                 </form>
 
@@ -103,14 +103,28 @@ const TransactionIdLookupPage = () => {
                                 >
                                     <h3 style={{ marginTop: 0 }}>{match.source_label}</h3>
                                     <dl style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem', margin: 0 }}>
-                                        <div>
-                                            <dt>{match.subject_type || 'Customer / Owner'}</dt>
-                                            <dd>{match.subject_name || 'Name not available'}</dd>
-                                        </div>
+                                        {!match.customer_usages?.length && (
+                                            <div>
+                                                <dt>{match.subject_type || 'Customer / Owner'}</dt>
+                                                <dd>{match.subject_name || 'Name not available'}</dd>
+                                            </div>
+                                        )}
                                         {match.amount !== undefined && (
                                             <div>
                                                 <dt>Amount</dt>
                                                 <dd>₹{Number(match.amount).toFixed(2)}</dd>
+                                            </div>
+                                        )}
+                                        {match.original_amount !== undefined && (
+                                            <div>
+                                                <dt>Original Amount</dt>
+                                                <dd>₹{Number(match.original_amount).toFixed(2)}</dd>
+                                            </div>
+                                        )}
+                                        {match.remaining_balance !== undefined && (
+                                            <div>
+                                                <dt>Remaining Balance</dt>
+                                                <dd>₹{Number(match.remaining_balance).toFixed(2)}</dd>
                                             </div>
                                         )}
                                         <div>
@@ -122,6 +136,44 @@ const TransactionIdLookupPage = () => {
                                             <dd>{match.created_at || 'Not available'}</dd>
                                         </div>
                                     </dl>
+                                    {match.customer_usages?.length > 0 && (
+                                        <section style={{ marginTop: '1rem' }}>
+                                            <h4 style={{ margin: '0 0 0.75rem' }}>Customer Usage Details</h4>
+                                            <div style={{ display: 'grid', gap: '0.75rem' }}>
+                                                {match.customer_usages.map((usage, usageIndex) => (
+                                                    <div
+                                                        key={`${usage.usage_type}-${usage.payment_id}-${usageIndex}`}
+                                                        style={{ border: '1px solid var(--border-color, #ddd)', borderRadius: '6px', padding: '0.75rem' }}
+                                                    >
+                                                        <strong>{usage.customer_name}</strong>
+                                                        <div>
+                                                            Vehicle: {usage.vehicle_no || 'Not available'}
+                                                            {' · '}Payment ID: {usage.payment_id}
+                                                            {' · '}Transaction amount: ₹{Number(usage.allocated_amount).toFixed(2)}
+                                                        </div>
+                                                        <div>
+                                                            Allocation: {usage.allocation_status}
+                                                            {usage.transaction_status && ` · Transaction: ${usage.transaction_status}`}
+                                                            {usage.payment_status && ` · Payment: ${usage.payment_status}`}
+                                                        </div>
+                                                        <div>
+                                                            {usage.payment_mode && `Mode: ${usage.payment_mode}`}
+                                                            {usage.payment_date && ` · Date: ${usage.payment_date}`}
+                                                            {usage.recorded_at && ` · Recorded: ${usage.recorded_at}`}
+                                                        </div>
+                                                        {(usage.payment_total_amount !== null || usage.payment_amount_paid !== null || usage.payment_amount_pending !== null) && (
+                                                            <div>
+                                                                Vehicle payment:
+                                                                {usage.payment_total_amount !== null && ` Total ₹${Number(usage.payment_total_amount).toFixed(2)}`}
+                                                                {usage.payment_amount_paid !== null && ` · Paid ₹${Number(usage.payment_amount_paid).toFixed(2)}`}
+                                                                {usage.payment_amount_pending !== null && ` · Pending ₹${Number(usage.payment_amount_pending).toFixed(2)}`}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </section>
+                                    )}
                                 </article>
                             ))}
                         </div>

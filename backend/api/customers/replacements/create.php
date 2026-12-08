@@ -7,6 +7,76 @@ require_once '../../../utils/payment_modes.php';
 require_once '../../../utils/transaction_ids.php';
 require_once '../../../middleware/auth.php';
 require_once '../../../utils/customer_payment_verification.php';
+require_once '../../renewals/common.php';
+
+function getCustomerReplacementRenewal(mysqli $conn, int $vehicleId, bool $forUpdate = false): ?array
+{
+    $sql = 'SELECT id, customer_id, sim_status, installation_date, next_renewal_date,
+                   validity_months, last_renewed_date
+            FROM customer_renewals
+            WHERE vehicle_id = ?
+            LIMIT 1';
+    if ($forUpdate) {
+        $sql .= ' FOR UPDATE';
+    }
+    $stmt = $conn->prepare($sql);
+    if (!$stmt) {
+        throw new RuntimeException('Unable to prepare replacement renewal lookup.');
+    }
+    $stmt->bind_param('i', $vehicleId);
+    if (!$stmt->execute()) {
+        $stmt->close();
+        throw new RuntimeException('Unable to load replacement renewal details.');
+    }
+    $renewal = $stmt->get_result()->fetch_assoc() ?: null;
+    $stmt->close();
+    return $renewal;
+}
+
+function validateReplacementReactivationDetails(
+    mysqli $conn,
+    string $installationPersonType,
+    int $installationPersonId,
+    int $leadClosureByUserId,
+    string $installationDate,
+    int $validityId
+): int {
+    if (!in_array($installationPersonType, ['Technician', 'Onsite Dealer', 'Offsite Dealer', 'Direct'], true)) {
+        throw new InvalidArgumentException('Select a valid Installation Type.');
+    }
+    if ($installationPersonType !== 'Direct' && $installationPersonId <= 0) {
+        throw new InvalidArgumentException('Installation Person is required.');
+    }
+    if ($leadClosureByUserId <= 0) {
+        throw new InvalidArgumentException('Lead Closure By is required.');
+    }
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $installationDate)
+        || !checkdate((int) substr($installationDate, 5, 2), (int) substr($installationDate, 8, 2), (int) substr($installationDate, 0, 4))
+        || $installationDate > date('Y-m-d')) {
+        throw new InvalidArgumentException('Enter a valid Installation Date that is not in the future.');
+    }
+    if ($validityId <= 0) {
+        throw new InvalidArgumentException('Select a new SIM Validity to reactivate this customer.');
+    }
+
+    $validityStmt = $conn->prepare(
+        "SELECT months FROM sim_validities WHERE id = ? AND LOWER(status) = 'active' LIMIT 1"
+    );
+    if (!$validityStmt) {
+        throw new RuntimeException('Unable to prepare replacement validity lookup.');
+    }
+    $validityStmt->bind_param('i', $validityId);
+    if (!$validityStmt->execute()) {
+        $validityStmt->close();
+        throw new RuntimeException('Unable to load the selected replacement validity.');
+    }
+    $validityMonths = (int) ($validityStmt->get_result()->fetch_assoc()['months'] ?? 0);
+    $validityStmt->close();
+    if ($validityMonths <= 0) {
+        throw new InvalidArgumentException('Select an active SIM Validity.');
+    }
+    return $validityMonths;
+}
 
 handlePreflight();
 
@@ -102,6 +172,7 @@ $installationPersonType = trim((string) ($data['installation_person_type'] ?? ''
 $installationPersonId = (int) ($data['installation_person_id'] ?? 0);
 $leadClosureByUserId = (int) ($data['lead_closure_by_user_id'] ?? 0);
 $installationDate = trim((string) ($data['installation_date'] ?? ''));
+$validityId = (int) ($data['validity_id'] ?? 0);
 $replacementDate = trim((string) ($data['replacement_date'] ?? date('Y-m-d')));
 $replacementTotalRaw = $data['replacement_total_amount'] ?? null;
 $replacementDeviceChargeRaw = $data['replacement_device_charge'] ?? null;
@@ -138,20 +209,6 @@ if ($changesDevice && !preg_match('/^\d{15}$/', $newImeiNo)) {
 }
 if ($changesSim && !preg_match('/^\d{10}$|^\d{13}$/', $newSimNo1)) {
     sendResponse(false, 'New SIM No 1 must contain exactly 10 or 13 digits.', [], [], 400);
-}
-if (!in_array($installationPersonType, ['Technician', 'Onsite Dealer', 'Offsite Dealer', 'Direct'], true)) {
-    sendResponse(false, 'Select a valid Installation Type.', [], [], 400);
-}
-if ($installationPersonType !== 'Direct' && $installationPersonId <= 0) {
-    sendResponse(false, 'Installation Person is required.', [], [], 400);
-}
-if ($leadClosureByUserId <= 0) {
-    sendResponse(false, 'Lead Closure By user is required.', [], [], 400);
-}
-if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $installationDate)
-    || !checkdate((int) substr($installationDate, 5, 2), (int) substr($installationDate, 8, 2), (int) substr($installationDate, 0, 4))
-    || $installationDate > date('Y-m-d')) {
-    sendResponse(false, 'Enter a valid Installation Date that is not in the future.', [], [], 400);
 }
 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $replacementDate)
     || !checkdate((int) substr($replacementDate, 5, 2), (int) substr($replacementDate, 8, 2), (int) substr($replacementDate, 0, 4))
@@ -338,6 +395,18 @@ try {
             throw new InvalidArgumentException('Selected vehicle was not found.');
         }
         $customerIdForSubmission = (int) $vehicleForSubmission['customer_id'];
+        $renewalForSubmission = getCustomerReplacementRenewal($conn, $vehicleId, true);
+        $requiresReactivation = strtolower((string) ($renewalForSubmission['sim_status'] ?? '')) === 'deactive';
+        $replacementValidityMonths = $requiresReactivation
+            ? validateReplacementReactivationDetails(
+                $conn,
+                $installationPersonType,
+                $installationPersonId,
+                $leadClosureByUserId,
+                $installationDate,
+                $validityId
+            )
+            : 0;
 
         $pendingStmt = $conn->prepare(
             "SELECT id, submission_data
@@ -396,53 +465,56 @@ try {
         }
 
         $installationPersonName = 'Direct';
-        if ($installationPersonType === 'Technician') {
-            $personLookup = $conn->prepare('SELECT technician_name AS display_name FROM technicians WHERE id = ? LIMIT 1');
-            if (!$personLookup) {
-                throw new RuntimeException('Unable to prepare replacement Installation Person lookup.');
+        $closureName = '';
+        if ($requiresReactivation) {
+            if ($installationPersonType === 'Technician') {
+                $personLookup = $conn->prepare('SELECT technician_name AS display_name FROM technicians WHERE id = ? LIMIT 1');
+                if (!$personLookup) {
+                    throw new RuntimeException('Unable to prepare replacement Installation Person lookup.');
+                }
+                $personLookup->bind_param('i', $installationPersonId);
+            } elseif ($installationPersonType === 'Onsite Dealer' || $installationPersonType === 'Offsite Dealer') {
+                $personStatus = $installationPersonType === 'Onsite Dealer' ? 'Onsite' : 'Offsite';
+                $personLookup = $conn->prepare(
+                    'SELECT dealer_name AS display_name FROM dealers
+                     WHERE id = ? AND installation_status = ? LIMIT 1'
+                );
+                if (!$personLookup) {
+                    throw new RuntimeException('Unable to prepare replacement dealer lookup.');
+                }
+                $personLookup->bind_param('is', $installationPersonId, $personStatus);
+            } else {
+                $personLookup = null;
             }
-            $personLookup->bind_param('i', $installationPersonId);
-        } elseif ($installationPersonType === 'Onsite Dealer' || $installationPersonType === 'Offsite Dealer') {
-            $personStatus = $installationPersonType === 'Onsite Dealer' ? 'Onsite' : 'Offsite';
-            $personLookup = $conn->prepare(
-                'SELECT dealer_name AS display_name FROM dealers
-                 WHERE id = ? AND installation_status = ? LIMIT 1'
-            );
-            if (!$personLookup) {
-                throw new RuntimeException('Unable to prepare replacement dealer lookup.');
-            }
-            $personLookup->bind_param('is', $installationPersonId, $personStatus);
-        } else {
-            $personLookup = null;
-        }
-        if ($personLookup) {
-            if (!$personLookup->execute()) {
+            if ($personLookup) {
+                if (!$personLookup->execute()) {
+                    $personLookup->close();
+                    throw new RuntimeException('Unable to load replacement Installation Person.');
+                }
+                $installationPersonName = (string) ($personLookup->get_result()->fetch_assoc()['display_name'] ?? '');
                 $personLookup->close();
-                throw new RuntimeException('Unable to load replacement Installation Person.');
             }
-            $installationPersonName = (string) ($personLookup->get_result()->fetch_assoc()['display_name'] ?? '');
-            $personLookup->close();
             if ($installationPersonName === '') {
                 throw new InvalidArgumentException('Selected Installation Person does not exist or is not eligible.');
             }
-        }
 
-        $closureNameStmt = $conn->prepare(
-            "SELECT COALESCE(NULLIF(TRIM(employee_name), ''), NULLIF(TRIM(username), '')) AS display_name
-             FROM users WHERE id = ? LIMIT 1"
-        );
-        if (!$closureNameStmt) {
-            throw new RuntimeException('Unable to prepare replacement Lead Closure By lookup.');
-        }
-        $closureNameStmt->bind_param('i', $leadClosureByUserId);
-        if (!$closureNameStmt->execute()) {
+            $closureNameStmt = $conn->prepare(
+                "SELECT COALESCE(NULLIF(TRIM(employee_name), ''), NULLIF(TRIM(username), '')) AS display_name
+                 FROM users WHERE id = ? LIMIT 1"
+            );
+            if (!$closureNameStmt) {
+                throw new RuntimeException('Unable to prepare replacement Lead Closure By lookup.');
+            }
+            $closureNameStmt->bind_param('i', $leadClosureByUserId);
+            if (!$closureNameStmt->execute()) {
+                $closureNameStmt->close();
+                throw new RuntimeException('Unable to load replacement Lead Closure By user.');
+            }
+            $closureName = (string) ($closureNameStmt->get_result()->fetch_assoc()['display_name'] ?? '');
             $closureNameStmt->close();
-            throw new RuntimeException('Unable to load replacement Lead Closure By user.');
-        }
-        $closureName = (string) ($closureNameStmt->get_result()->fetch_assoc()['display_name'] ?? '');
-        $closureNameStmt->close();
-        if ($closureName === '') {
-            throw new InvalidArgumentException('Selected Lead Closure By user was not found.');
+            if ($closureName === '') {
+                throw new InvalidArgumentException('Selected Lead Closure By user was not found.');
+            }
         }
 
         $replacementPayload = [
@@ -457,6 +529,8 @@ try {
             'installation_person_id' => $installationPersonId,
             'lead_closure_by_user_id' => $leadClosureByUserId,
             'installation_date' => $installationDate,
+            'validity_id' => $requiresReactivation ? $validityId : null,
+            'requires_reactivation' => $requiresReactivation,
             'replacement_total_amount' => $replacementTotalAmount,
             'replacement_device_charge' => $replacementDeviceCharge,
             'replacement_sim_charge' => $replacementSimCharge,
@@ -474,10 +548,6 @@ try {
             'Existing IMEI Number' => (string) $vehicleForSubmission['imei_no'],
             'Existing SIM Number 1' => (string) $vehicleForSubmission['sim_no_1'],
             'Existing SIM Number 2 (retained)' => (string) ($vehicleForSubmission['sim_no_2'] ?? ''),
-            'Installation Type' => $installationPersonType,
-            'Installation Person' => $installationPersonName,
-            'Lead Closure By' => $closureName,
-            'Installation Date' => $installationDate,
             'Replacement Total Amount' => $replacementTotalAmount,
             'Amount Paid' => $replacementAmountPaid,
             'Amount Pending' => round(max(0, $replacementTotalAmount - $replacementAmountPaid), 2),
@@ -486,6 +556,15 @@ try {
             'Payment Date' => $paymentDate,
             'Payment Notes' => $notes
         ];
+        if ($requiresReactivation) {
+            $replacementDisplay['Installation Type'] = $installationPersonType;
+            $replacementDisplay['Installation Person'] = $installationPersonName;
+            $replacementDisplay['Lead Closure By'] = $closureName;
+            $replacementDisplay['Installation Date'] = $installationDate;
+            $replacementDisplay['New Validity'] = $replacementValidityMonths . ' Months';
+        } else {
+            $replacementDisplay['Installation Details'] = 'Existing installation date and validity will be kept.';
+        }
         if ($replacementType === 'Device Change') {
             $replacementDisplay['Replacement Device Charge'] = $replacementTotalAmount;
         } elseif ($replacementType === 'SIM Change') {
@@ -581,7 +660,7 @@ try {
     }
 
     $vehicleStmt = $conn->prepare(
-        'SELECT id, customer_id, device_id, device_model_id, imei_no,
+        'SELECT id, customer_id, device_id, device_model_id, imei_no, validity_months,
                 sim_id_1, sim_no_1, sim_id_2, sim_no_2
          FROM customer_vehicle_details
          WHERE id = ? LIMIT 1 FOR UPDATE'
@@ -601,6 +680,23 @@ try {
     }
 
     $customerId = (int) $vehicle['customer_id'];
+    $renewal = getCustomerReplacementRenewal($conn, $vehicleId, true);
+    $requiresReactivation = strtolower((string) ($renewal['sim_status'] ?? '')) === 'deactive';
+    if ($isApprovalApply
+        && array_key_exists('requires_reactivation', $data)
+        && (bool) $data['requires_reactivation'] !== $requiresReactivation) {
+        throw new InvalidArgumentException('SIM status changed after this replacement was submitted. Refresh and submit the replacement again.');
+    }
+    $replacementValidityMonths = $requiresReactivation
+        ? validateReplacementReactivationDetails(
+            $conn,
+            $installationPersonType,
+            $installationPersonId,
+            $leadClosureByUserId,
+            $installationDate,
+            $validityId
+        )
+        : 0;
     $customerPaymentStmt = $conn->prepare(
         'SELECT *
          FROM customer_payments
@@ -713,152 +809,171 @@ try {
         throw new InvalidArgumentException('The selected Device and SIM must belong to the same current owner.');
     }
     $currentOwner = $deviceOwnerKey ? $selectedDevice : ($simOwnerKey ? $selectedSim : null);
-    if ($currentOwner && $installationPersonType !== 'Direct') {
-        $ownerType = strtolower((string) $currentOwner['owner_type']);
-        $expectedType = $ownerType === 'technician' ? 'Technician' : 'Dealer';
-        $expectedPersonType = $expectedType === 'Dealer'
-            ? (strtolower((string) ($currentOwner['owner_installation_status'] ?? '')) === 'offsite' ? 'Offsite Dealer' : 'Onsite Dealer')
-            : 'Technician';
-        if ((int) ($currentOwner['owner_id'] ?? 0) !== $installationPersonId
-            || !in_array($installationPersonType, [$expectedType, $expectedPersonType], true)) {
-            throw new InvalidArgumentException('Installation person must match the current Device or SIM owner.');
+    if ($requiresReactivation) {
+        if ($currentOwner && $installationPersonType !== 'Direct') {
+            $ownerType = strtolower((string) $currentOwner['owner_type']);
+            $expectedType = $ownerType === 'technician' ? 'Technician' : 'Dealer';
+            $expectedPersonType = $expectedType === 'Dealer'
+                ? (strtolower((string) ($currentOwner['owner_installation_status'] ?? '')) === 'offsite' ? 'Offsite Dealer' : 'Onsite Dealer')
+                : 'Technician';
+            if ((int) ($currentOwner['owner_id'] ?? 0) !== $installationPersonId
+                || !in_array($installationPersonType, [$expectedType, $expectedPersonType], true)) {
+                throw new InvalidArgumentException('Installation person must match the current Device or SIM owner.');
+            }
         }
-    }
 
-    $persistedPersonType = $installationPersonType === 'Direct'
-        ? 'Direct'
-        : ($installationPersonType === 'Technician' ? 'Technician' : 'Dealer');
-    if ($installationPersonType === 'Technician') {
-        $personStmt = $conn->prepare('SELECT id FROM technicians WHERE id = ? LIMIT 1');
-        if (!$personStmt) {
-            throw new RuntimeException('Unable to prepare Installation Person validation.');
+        $persistedPersonType = $installationPersonType === 'Direct'
+            ? 'Direct'
+            : ($installationPersonType === 'Technician' ? 'Technician' : 'Dealer');
+        if ($installationPersonType === 'Technician') {
+            $personStmt = $conn->prepare('SELECT id FROM technicians WHERE id = ? LIMIT 1');
+            if (!$personStmt) {
+                throw new RuntimeException('Unable to prepare Installation Person validation.');
+            }
+            $personStmt->bind_param('i', $installationPersonId);
+        } elseif ($installationPersonType === 'Direct') {
+            $personStmt = null;
+        } else {
+            $requiredStatus = $installationPersonType === 'Onsite Dealer' ? 'Onsite' : 'Offsite';
+            $personStmt = $conn->prepare('SELECT id FROM dealers WHERE id = ? AND installation_status = ? LIMIT 1');
+            if (!$personStmt) {
+                throw new RuntimeException('Unable to prepare Installation Person validation.');
+            }
+            $personStmt->bind_param('is', $installationPersonId, $requiredStatus);
         }
-        $personStmt->bind_param('i', $installationPersonId);
-    } elseif ($installationPersonType === 'Direct') {
-        $personStmt = null;
-    } else {
-        $requiredStatus = $installationPersonType === 'Onsite Dealer' ? 'Onsite' : 'Offsite';
-        $personStmt = $conn->prepare('SELECT id FROM dealers WHERE id = ? AND installation_status = ? LIMIT 1');
-        if (!$personStmt) {
-            throw new RuntimeException('Unable to prepare Installation Person validation.');
-        }
-        $personStmt->bind_param('is', $installationPersonId, $requiredStatus);
-    }
-    if ($personStmt) {
-        if (!$personStmt->execute() || $personStmt->get_result()->num_rows === 0) {
+        if ($personStmt) {
+            if (!$personStmt->execute() || $personStmt->get_result()->num_rows === 0) {
+                $personStmt->close();
+                throw new InvalidArgumentException('Selected Installation Person does not exist or is not eligible.');
+            }
             $personStmt->close();
-            throw new InvalidArgumentException('Selected Installation Person does not exist or is not eligible.');
         }
-        $personStmt->close();
-    }
 
-    $closureStmt = $conn->prepare(
-        "SELECT u.id FROM users u
-         LEFT JOIN roles r ON r.id = u.role_id
-         WHERE u.id = ?
-           AND LOWER(COALESCE(u.status, 'active')) = 'active'
-           AND LOWER(COALESCE(r.status, 'active')) = 'active'
-           AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', '')) NOT IN ('dealer', 'technician')
-           AND NOT EXISTS (SELECT 1 FROM dealers d WHERE d.user_id = u.id)
-           AND NOT EXISTS (SELECT 1 FROM technicians t WHERE t.user_id = u.id)
-         LIMIT 1"
-    );
-    if (!$closureStmt) {
-        throw new RuntimeException('Unable to prepare Lead Closure By validation.');
-    }
-    $closureStmt->bind_param('i', $leadClosureByUserId);
-    if (!$closureStmt->execute() || $closureStmt->get_result()->num_rows === 0) {
+        $closureStmt = $conn->prepare(
+            "SELECT u.id FROM users u
+             LEFT JOIN roles r ON r.id = u.role_id
+             WHERE u.id = ?
+               AND LOWER(COALESCE(u.status, 'active')) = 'active'
+               AND LOWER(COALESCE(r.status, 'active')) = 'active'
+               AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', '')) NOT IN ('dealer', 'technician')
+               AND NOT EXISTS (SELECT 1 FROM dealers d WHERE d.user_id = u.id)
+               AND NOT EXISTS (SELECT 1 FROM technicians t WHERE t.user_id = u.id)
+             LIMIT 1"
+        );
+        if (!$closureStmt) {
+            throw new RuntimeException('Unable to prepare Lead Closure By validation.');
+        }
+        $closureStmt->bind_param('i', $leadClosureByUserId);
+        if (!$closureStmt->execute() || $closureStmt->get_result()->num_rows === 0) {
+            $closureStmt->close();
+            throw new InvalidArgumentException('Selected Lead Closure By user is inactive or does not exist.');
+        }
         $closureStmt->close();
-        throw new InvalidArgumentException('Selected Lead Closure By user is inactive or does not exist.');
+    } else {
+        $persistedPersonType = $installationPersonType;
     }
-    $closureStmt->close();
 
     $oldInstallationPersonType = $oldInstallation['installation_person_type'] ?? null;
     $oldInstallationPersonId = $oldInstallation['installation_person_id'] ?? null;
     $oldClosureUserId = $oldInstallation['lead_closure_by_user_id'] ?? null;
     $oldInstallationDate = $oldInstallation['installation_date'] ?? null;
-    $installationFields = [
-        'installation_person_type' => $persistedPersonType,
-        'installation_person_id' => $installationPersonId ?: null,
-        'lead_closure_by_user_id' => $leadClosureByUserId,
-        'installation_date' => $installationDate
-    ];
-    if ($oldInstallation) {
-        $installationRecordId = (int) $oldInstallation['id'];
-        writeChangedFields($conn, $installationRecordId, 'Customer Installation', $oldInstallation, $installationFields, $currentUser);
-        $saveInstallation = $conn->prepare(
-            'UPDATE customer_installations
-             SET installation_person_type = ?, installation_person_id = NULLIF(?, 0),
-                 lead_closure_by_user_id = ?, installation_date = ?, updated_at = CURRENT_TIMESTAMP
-             WHERE id = ?'
-        );
-        if (!$saveInstallation) {
-            throw new RuntimeException('Unable to prepare replacement installation update.');
-        }
-        $saveInstallation->bind_param('siisi', $persistedPersonType, $installationPersonId, $leadClosureByUserId, $installationDate, $installationRecordId);
-    } else {
-        $saveInstallation = $conn->prepare(
-            'INSERT INTO customer_installations
-                (customer_id, vehicle_id, installation_person_type, installation_person_id, lead_closure_by_user_id, installation_date)
-             VALUES (?, ?, ?, NULLIF(?, 0), ?, ?)'
-        );
-        if (!$saveInstallation) {
-            throw new RuntimeException('Unable to prepare replacement installation insert.');
-        }
-        $saveInstallation->bind_param('iisiss', $customerId, $vehicleId, $persistedPersonType, $installationPersonId, $leadClosureByUserId, $installationDate);
-    }
-    if (!$saveInstallation || !$saveInstallation->execute()) {
-        $error = $saveInstallation ? $saveInstallation->error : $conn->error;
-        if ($saveInstallation) {
-            $saveInstallation->close();
-        }
-        throw new RuntimeException('Unable to save replacement installation details: ' . $error);
-    }
-    if (!$oldInstallation) {
-        $installationRecordId = (int) $saveInstallation->insert_id;
-        writeCreatedFields($conn, $installationRecordId, 'Customer Installation', $installationFields, $currentUser);
-    }
-    $saveInstallation->close();
-
-    $renewalStmt = $conn->prepare(
-        'SELECT id, last_renewed_date, validity_months FROM customer_renewals WHERE vehicle_id = ? LIMIT 1 FOR UPDATE'
-    );
-    if (!$renewalStmt) {
-        throw new RuntimeException('Unable to prepare renewal synchronization.');
-    }
-    $renewalStmt->bind_param('i', $vehicleId);
-    if (!$renewalStmt->execute()) {
-        $renewalStmt->close();
-        throw new RuntimeException('Unable to load renewal details.');
-    }
-    $renewal = $renewalStmt->get_result()->fetch_assoc() ?: null;
-    $renewalStmt->close();
-    if ($renewal) {
-        $renewalId = (int) $renewal['id'];
-        $nextRenewalDate = $renewal['last_renewed_date']
-            ? null
-            : date('Y-m-d', strtotime($installationDate . ' +' . (int) $renewal['validity_months'] . ' months'));
-        if ($nextRenewalDate !== null) {
-            $renewalUpdate = $conn->prepare('UPDATE customer_renewals SET installation_date = ?, next_renewal_date = ? WHERE id = ?');
-            if (!$renewalUpdate) {
-                throw new RuntimeException('Unable to prepare renewal date update.');
+    $replacementInstallationPersonType = $requiresReactivation
+        ? $persistedPersonType
+        : $oldInstallationPersonType;
+    $replacementInstallationPersonId = $requiresReactivation
+        ? ($installationPersonId ?: null)
+        : $oldInstallationPersonId;
+    $replacementClosureUserId = $requiresReactivation
+        ? $leadClosureByUserId
+        : $oldClosureUserId;
+    $replacementInstallationDate = $requiresReactivation
+        ? $installationDate
+        : ($oldInstallationDate ?? $renewal['installation_date'] ?? null);
+    if ($requiresReactivation) {
+        $installationFields = [
+            'installation_person_type' => $persistedPersonType,
+            'installation_person_id' => $installationPersonId ?: null,
+            'lead_closure_by_user_id' => $leadClosureByUserId,
+            'installation_date' => $installationDate
+        ];
+        if ($oldInstallation) {
+            $installationRecordId = (int) $oldInstallation['id'];
+            writeChangedFields($conn, $installationRecordId, 'Customer Installation', $oldInstallation, $installationFields, $currentUser);
+            $saveInstallation = $conn->prepare(
+                'UPDATE customer_installations
+                 SET installation_person_type = ?, installation_person_id = NULLIF(?, 0),
+                     lead_closure_by_user_id = ?, installation_date = ?, updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?'
+            );
+            if (!$saveInstallation) {
+                throw new RuntimeException('Unable to prepare replacement installation update.');
             }
-            $renewalUpdate->bind_param('ssi', $installationDate, $nextRenewalDate, $renewalId);
+            $saveInstallation->bind_param('siisi', $persistedPersonType, $installationPersonId, $leadClosureByUserId, $installationDate, $installationRecordId);
         } else {
-            $renewalUpdate = $conn->prepare('UPDATE customer_renewals SET installation_date = ? WHERE id = ?');
-            if (!$renewalUpdate) {
-                throw new RuntimeException('Unable to prepare renewal installation date update.');
+            $saveInstallation = $conn->prepare(
+                'INSERT INTO customer_installations
+                    (customer_id, vehicle_id, installation_person_type, installation_person_id, lead_closure_by_user_id, installation_date)
+                 VALUES (?, ?, ?, NULLIF(?, 0), ?, ?)'
+            );
+            if (!$saveInstallation) {
+                throw new RuntimeException('Unable to prepare replacement installation insert.');
             }
-            $renewalUpdate->bind_param('si', $installationDate, $renewalId);
+            $saveInstallation->bind_param('iisiss', $customerId, $vehicleId, $persistedPersonType, $installationPersonId, $leadClosureByUserId, $installationDate);
         }
-        if (!$renewalUpdate || !$renewalUpdate->execute()) {
-            $error = $renewalUpdate ? $renewalUpdate->error : $conn->error;
-            if ($renewalUpdate) {
-                $renewalUpdate->close();
-            }
-            throw new RuntimeException('Unable to synchronize renewal dates: ' . $error);
+        if (!$saveInstallation->execute()) {
+            $error = $saveInstallation->error;
+            $saveInstallation->close();
+            throw new RuntimeException('Unable to save replacement installation details: ' . $error);
+        }
+        if (!$oldInstallation) {
+            $installationRecordId = (int) $saveInstallation->insert_id;
+            writeCreatedFields($conn, $installationRecordId, 'Customer Installation', $installationFields, $currentUser);
+        }
+        $saveInstallation->close();
+
+        if (!$renewal) {
+            throw new InvalidArgumentException('Deactive SIM renewal details were not found.');
+        }
+        $renewalId = (int) $renewal['id'];
+        $nextRenewalDate = renewalAddCalendarMonths($installationDate, $replacementValidityMonths);
+        $renewalUpdate = $conn->prepare(
+            "UPDATE customer_renewals
+             SET sim_status = 'Active', validity_months = ?, installation_date = ?,
+                 next_renewal_date = ?, last_renewed_date = ?, safe_custody_date = NULL
+             WHERE id = ?"
+        );
+        if (!$renewalUpdate) {
+            throw new RuntimeException('Unable to prepare renewal reactivation update.');
+        }
+        $renewalUpdate->bind_param(
+            'isssi',
+            $replacementValidityMonths,
+            $installationDate,
+            $nextRenewalDate,
+            $installationDate,
+            $renewalId
+        );
+        if (!$renewalUpdate->execute()) {
+            $error = $renewalUpdate->error;
+            $renewalUpdate->close();
+            throw new RuntimeException('Unable to reactivate replacement renewal: ' . $error);
         }
         $renewalUpdate->close();
+        $renewalActorId = (int) ($currentUser['auth_user_id'] ?? $currentUser['user_id'] ?? 0);
+        if (!renewalHistoryInsert(
+            $conn,
+            $renewal,
+            'Reactivate SIM',
+            $renewalActorId > 0 ? $renewalActorId : null,
+            'Active',
+            $replacementValidityMonths,
+            $nextRenewalDate,
+            [],
+            'SIM reactivated through device/SIM replacement.',
+            $installationDate
+        )) {
+            throw new RuntimeException('Unable to record SIM reactivation history.');
+        }
     }
 
     $vehicleAssignments = [];
@@ -871,12 +986,18 @@ try {
         $vehicleAssignments[] = 'sim_id_1 = ?';
         $vehicleAssignments[] = 'sim_no_1 = ?';
     }
+    if ($requiresReactivation) {
+        $vehicleAssignments[] = 'validity_months = ?';
+    }
     $vehicleValues = [];
     if ($changesDevice) {
         array_push($vehicleValues, $newDeviceId, $newDeviceModelId, $newImeiValue);
     }
     if ($changesSim) {
         array_push($vehicleValues, $newSimId1, $newSimValue1);
+    }
+    if ($requiresReactivation) {
+        $vehicleValues[] = $replacementValidityMonths;
     }
     $vehicleValues[] = $vehicleId;
     $vehicleFields = [];
@@ -890,6 +1011,9 @@ try {
     if ($changesSim) {
         $vehicleFields['sim_id_1'] = $newSimId1;
         $vehicleFields['sim_no_1'] = $newSimValue1;
+    }
+    if ($requiresReactivation) {
+        $vehicleFields['validity_months'] = $replacementValidityMonths;
     }
     writeChangedFields($conn, $vehicleId, 'Customer Vehicle Details', $vehicle, $vehicleFields, $currentUser);
     $vehicleSql = 'UPDATE customer_vehicle_details SET ' . implode(', ', $vehicleAssignments)
@@ -1081,7 +1205,8 @@ try {
         $oldSimId1, $oldSimNo1, $newSimSnapshotId1, $newSimValue1,
         $oldSimId2, $oldSimNo2, $newSimSnapshotId2, $newSimSnapshotNo2,
         $oldInstallationPersonType, $oldInstallationPersonId, $oldClosureUserId, $oldInstallationDate,
-        $installationPersonType, $installationPersonId ?: null, $leadClosureByUserId, $installationDate,
+        $replacementInstallationPersonType, $replacementInstallationPersonId,
+        $replacementClosureUserId, $replacementInstallationDate,
         $replacementTotalAmount, $replacementAmountPaid, $replacementAmountPending, $oldPaymentStatus
     ];
     $replacementStmt = $conn->prepare(

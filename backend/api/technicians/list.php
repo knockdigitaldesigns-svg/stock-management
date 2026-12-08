@@ -19,6 +19,40 @@ if (!$conn) {
 }
 
 if (isset($_GET['for_lookup']) && $_GET['for_lookup'] === '1') {
+    if (isset($_GET['search']) || isset($_GET['limit'])) {
+        $search = trim((string) ($_GET['search'] ?? ''));
+        $limit = min(50, max(1, (int) ($_GET['limit'] ?? 20)));
+        $sql = 'SELECT id, technician_name FROM technicians';
+        if ($search !== '') {
+            $sql .= ' WHERE technician_name LIKE ?';
+        }
+        $sql .= ' ORDER BY technician_name ASC, id ASC LIMIT ?';
+        $stmt = $conn->prepare($sql);
+        if (!$stmt) {
+            $conn->close();
+            sendResponse(false, 'Failed to prepare technician lookup search.', [], [], 500);
+        }
+        if ($search !== '') {
+            $searchPattern = '%' . $search . '%';
+            $stmt->bind_param('si', $searchPattern, $limit);
+        } else {
+            $stmt->bind_param('i', $limit);
+        }
+        if (!$stmt->execute()) {
+            $stmt->close();
+            $conn->close();
+            sendResponse(false, 'Failed to search technician lookup options.', [], [], 500);
+        }
+        $result = $stmt->get_result();
+        $technicians = [];
+        while ($row = $result->fetch_assoc()) {
+            $technicians[] = $row;
+        }
+        $stmt->close();
+        $conn->close();
+        sendResponse(true, 'Technician lookup options fetched successfully.', ['technicians' => $technicians]);
+    }
+
     $result = $conn->query('SELECT id, technician_name FROM technicians ORDER BY technician_name ASC, id ASC');
     if (!$result) {
         $conn->close();

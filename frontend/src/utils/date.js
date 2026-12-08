@@ -116,7 +116,7 @@ export const parseDate = (value) => {
     let match = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
     if (match) return toIsoDate(Number(match[3]), Number(match[2]), Number(match[1]));
 
-    match = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+    match = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i);
     if (match) return toIsoDate(Number(match[1]), Number(match[2]), Number(match[3]));
 
     return '';

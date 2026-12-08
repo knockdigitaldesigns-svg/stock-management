@@ -3,6 +3,7 @@
 require_once '../../../config/database.php';
 require_once '../../../utils/response.php';
 require_once '../../../middleware/auth.php';
+require_once '../../../utils/customer_shared_payment_allocations.php';
 
 handlePreflight();
 
@@ -31,6 +32,87 @@ function findTransactionLookupRow(mysqli $conn, string $query, string $value, ?s
     $row = $stmt->get_result()->fetch_assoc();
     $stmt->close();
     return $row ?: null;
+}
+
+function findCustomerSharedTransactionUsages(mysqli $conn, int $sharedTransactionId): array
+{
+    $queries = [
+        "SELECT c.username AS customer_name,
+                cv.vehicle_no,
+                allocation.payment_id,
+                allocation.allocated_amount,
+                allocation.status AS allocation_status,
+                payment.payment_status,
+                NULL AS transaction_status,
+                payment.payment_mode,
+                payment.total_amount AS payment_total_amount,
+                payment.amount_paid AS payment_amount_paid,
+                payment.amount_pending AS payment_amount_pending,
+                DATE(allocation.created_at) AS payment_date,
+                allocation.created_at AS recorded_at,
+                'Customer Payment' AS usage_type
+         FROM customer_payment_allocations allocation
+         INNER JOIN customers c ON c.id = allocation.customer_id
+         LEFT JOIN customer_vehicle_details cv ON cv.id = allocation.vehicle_id
+         LEFT JOIN customer_payments payment ON payment.id = allocation.payment_id
+         WHERE allocation.shared_transaction_id = ?"
+    ];
+
+    if (transactionIdTableExists($conn, 'customer_payment_transaction_allocations')) {
+        $queries[] =
+            "SELECT c.username AS customer_name,
+                    cv.vehicle_no,
+                    allocation.payment_id,
+                    allocation.allocated_amount,
+                    allocation.status AS allocation_status,
+                    payment.payment_status,
+                    transaction_record.payment_status AS transaction_status,
+                    transaction_record.payment_mode,
+                    payment.total_amount AS payment_total_amount,
+                    payment.amount_paid AS payment_amount_paid,
+                    payment.amount_pending AS payment_amount_pending,
+                    transaction_record.payment_date,
+                    allocation.created_at AS recorded_at,
+                    'Payment Transaction' AS usage_type
+             FROM customer_payment_transaction_allocations allocation
+             INNER JOIN customer_payment_transactions transaction_record
+                ON transaction_record.id = allocation.payment_transaction_id
+             INNER JOIN customers c ON c.id = allocation.customer_id
+             LEFT JOIN customer_vehicle_details cv ON cv.id = allocation.vehicle_id
+             LEFT JOIN customer_payments payment ON payment.id = allocation.payment_id
+             WHERE allocation.shared_transaction_id = ?";
+    }
+
+    $usages = [];
+    foreach ($queries as $query) {
+        $stmt = $conn->prepare($query);
+        if (!$stmt) {
+            throw new RuntimeException('Unable to prepare shared transaction customer lookup.');
+        }
+        $stmt->bind_param('i', $sharedTransactionId);
+        if (!$stmt->execute()) {
+            $stmt->close();
+            throw new RuntimeException('Unable to load shared transaction customer details.');
+        }
+        $result = $stmt->get_result();
+        while ($usage = $result->fetch_assoc()) {
+            $usage['payment_id'] = (int) $usage['payment_id'];
+            $usage['allocated_amount'] = (float) $usage['allocated_amount'];
+            $usage['payment_total_amount'] = $usage['payment_total_amount'] === null
+                ? null
+                : (float) $usage['payment_total_amount'];
+            $usage['payment_amount_paid'] = $usage['payment_amount_paid'] === null
+                ? null
+                : (float) $usage['payment_amount_paid'];
+            $usage['payment_amount_pending'] = $usage['payment_amount_pending'] === null
+                ? null
+                : (float) $usage['payment_amount_pending'];
+            $usages[] = $usage;
+        }
+        $stmt->close();
+    }
+
+    return $usages;
 }
 
 function findTransactionAllocationOwner(mysqli $conn, string $allocationId): ?array
@@ -190,6 +272,7 @@ $sourceLabels = [
     'dealer_sim_allocation_payments' => 'Dealer SIM Payment',
     'dealer_allocation_payment_requests' => 'Dealer Bulk Payment Request',
     'customer_payments' => 'Customer Payment',
+    'customer_shared_payment_transactions' => 'Shared Customer Payment',
     'renewal_history' => 'SIM Renewal / Lifecycle Payment',
     'cash_collection_settlements' => 'Cash Collection Settlement',
     'customer_cash_collections' => 'Customer Cash Collection',
@@ -223,7 +306,7 @@ try {
             (string) $registeredRecord['source_id'],
             $transactionId
         );
-        $matches[] = [
+        $match = [
             'source_type' => $sourceType,
             'source_label' => $sourceLabels[$sourceType] ?? 'Other Payment Record',
             'subject_type' => $subject['subject_type'] ?? 'Customer / Owner',
@@ -231,6 +314,16 @@ try {
             'status' => 'Registered',
             'created_at' => $registeredRecord['created_at']
         ];
+        if ($sourceType === 'customer_shared_payment_transactions') {
+            $amounts = getCustomerSharedTransactionPreview($conn, $transactionId);
+            $match['original_amount'] = $amounts['original_amount'];
+            $match['remaining_balance'] = $amounts['available_balance'];
+            $match['customer_usages'] = findCustomerSharedTransactionUsages(
+                $conn,
+                (int) $amounts['id']
+            );
+        }
+        $matches[] = $match;
     }
 
     $pending = $conn->prepare(
