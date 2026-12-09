@@ -53,7 +53,30 @@ function courierFormatInrCents(int $cents): string
     return '₹' . $rupees . ($fraction > 0 ? '.' . str_pad((string)$fraction, 2, '0', STR_PAD_LEFT) : '');
 }
 
-function validateCourierPaymentWorkflow($requestData, string $recipientType): void
+function isCourierAis140DeviceModel(string $deviceModel): bool
+{
+    return stripos($deviceModel, 'bharat') !== false
+        && preg_match('/ais\s*140/i', $deviceModel) === 1;
+}
+
+function isCourierAis140Device(mysqli $conn, int $deviceModelId): bool
+{
+    $stmt = $conn->prepare('SELECT device_type FROM device_types WHERE id = ? LIMIT 1');
+    if (!$stmt) {
+        throw new RuntimeException('Unable to prepare courier device model lookup.');
+    }
+    $stmt->bind_param('i', $deviceModelId);
+    if (!$stmt->execute()) {
+        $stmt->close();
+        throw new RuntimeException('Unable to load courier device model.');
+    }
+    $deviceModel = (string) ($stmt->get_result()->fetch_assoc()['device_type'] ?? '');
+    $stmt->close();
+
+    return isCourierAis140DeviceModel($deviceModel);
+}
+
+function validateCourierPaymentWorkflow($requestData, string $recipientType, ?mysqli $conn = null): void
 {
     if (!is_array($requestData)) {
         return;
@@ -82,9 +105,16 @@ function validateCourierPaymentWorkflow($requestData, string $recipientType): vo
             if (!is_array($vehicle)) {
                 throw new InvalidArgumentException('Vehicle ' . ($vehicleIndex + 1) . ' details are invalid.');
             }
-            foreach (['vehicle_no', 'vehicle_type_id', 'device_model_id', 'imei_no', 'sim_no_1', 'validity_id'] as $requiredField) {
+            foreach (['vehicle_no', 'vehicle_type_id', 'device_model_id', 'imei_no', 'validity_id'] as $requiredField) {
                 if (trim((string)($vehicle[$requiredField] ?? '')) === '') {
                     throw new InvalidArgumentException('Complete the required details for Vehicle ' . ($vehicleIndex + 1) . '.');
+                }
+            }
+            $simNo1 = trim((string) ($vehicle['sim_no_1'] ?? ''));
+            if ($simNo1 === '') {
+                $deviceModelId = (int) ($vehicle['device_model_id'] ?? 0);
+                if (!$conn || $deviceModelId <= 0 || !isCourierAis140Device($conn, $deviceModelId)) {
+                    throw new InvalidArgumentException('SIM No 1 is required for Vehicle ' . ($vehicleIndex + 1) . '.');
                 }
             }
             foreach (['vehicle_type_id', 'device_model_id', 'validity_id'] as $idField) {

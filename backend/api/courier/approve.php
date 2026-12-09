@@ -112,6 +112,102 @@ if ($verificationSubmissionId > 0) {
         $conn->close();
         sendResponse(false, 'Linked customer verification request was not found.', [], [], 404);
     }
+
+    if (!empty($request['is_new_customer']) && (int) ($verificationRow['linked_customer_id'] ?? 0) <= 0) {
+        try {
+            $requestWorkflowData = mapCourierSoftwareToCustomerPlatform(
+                $conn,
+                $requestWorkflowData,
+                (string) ($request['software'] ?? '')
+            );
+            $repairStep1 = is_array($requestWorkflowData['step1'] ?? null)
+                ? $requestWorkflowData['step1']
+                : [];
+            $repairCustomer = validateCourierNewCustomerProfile($repairStep1);
+            $repairPlatformId = (int) $repairCustomer['platform_id'];
+            $repairUsername = $repairCustomer['username'];
+            $repairMobile = $repairCustomer['primary_mobile_no'];
+
+            $repairLookup = $conn->prepare(
+                'SELECT id FROM customers
+                 WHERE platform_id = ? AND LOWER(TRIM(username)) = LOWER(?) AND TRIM(primary_mobile_no) = ?
+                 ORDER BY id ASC LIMIT 1 FOR UPDATE'
+            );
+            $repairLookup->bind_param('iss', $repairPlatformId, $repairUsername, $repairMobile);
+            $repairLookup->execute();
+            $repairCustomerRow = $repairLookup->get_result()->fetch_assoc();
+            $repairLookup->close();
+
+            if ($repairCustomerRow) {
+                $repairCustomerId = (int) $repairCustomerRow['id'];
+                $repairApprovalStatus = $conn->prepare(
+                    "UPDATE customers SET verification_status = 'Approved', updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+                );
+                $repairApprovalStatus->bind_param('i', $repairCustomerId);
+                if (!$repairApprovalStatus->execute()) {
+                    $repairApprovalStatus->close();
+                    throw new Exception('Unable to approve the existing courier customer record.');
+                }
+                $repairApprovalStatus->close();
+            } else {
+                $repairPlatform = $conn->prepare(
+                    "SELECT id FROM platforms WHERE id = ? AND status = 'Active' LIMIT 1"
+                );
+                $repairPlatform->bind_param('i', $repairPlatformId);
+                $repairPlatform->execute();
+                $activePlatform = $repairPlatform->get_result()->fetch_assoc();
+                $repairPlatform->close();
+                if (!$activePlatform) {
+                    throw new InvalidArgumentException('Select an active Platform by editing this courier request.');
+                }
+
+                $repairSecondaryMobile = $repairCustomer['secondary_mobile_no'] !== ''
+                    ? $repairCustomer['secondary_mobile_no']
+                    : null;
+                $repairEmail = $repairCustomer['email'] !== '' ? $repairCustomer['email'] : null;
+                $repairInsert = $conn->prepare(
+                    "INSERT INTO customers (
+                        platform_id, username, primary_mobile_no, secondary_mobile_no,
+                        email, location, pincode, status, verification_status,
+                        verification_submission_id
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Active', 'Approved', ?)"
+                );
+                $repairInsert->bind_param(
+                    'issssssi',
+                    $repairPlatformId,
+                    $repairUsername,
+                    $repairMobile,
+                    $repairSecondaryMobile,
+                    $repairEmail,
+                    $repairCustomer['location'],
+                    $repairCustomer['pincode'],
+                    $verificationSubmissionId
+                );
+                if (!$repairInsert->execute()) {
+                    throw new Exception('Failed to create the missing courier customer: ' . $repairInsert->error);
+                }
+                $repairCustomerId = (int) $repairInsert->insert_id;
+                $repairInsert->close();
+            }
+
+            $repairLink = $conn->prepare(
+                'UPDATE customer_payment_verification_submissions
+                 SET linked_customer_id = ?, updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?'
+            );
+            $repairLink->bind_param('ii', $repairCustomerId, $verificationSubmissionId);
+            if (!$repairLink->execute()) {
+                throw new Exception('Failed to link the courier customer record.');
+            }
+            $repairLink->close();
+            $verificationRow['linked_customer_id'] = $repairCustomerId;
+        } catch (Throwable $repairError) {
+            $conn->rollback();
+            $conn->close();
+            sendResponse(false, $repairError->getMessage(), [], [], 400);
+        }
+    }
+
     $verifiedSubmissionData = json_decode((string) $verificationRow['submission_data'], true);
     if (!is_array($verifiedSubmissionData)) {
         $conn->rollback();
@@ -265,12 +361,12 @@ $isNewCustomer = !empty($request['is_new_customer']);
 $owner_id = 0;
 if ($verificationSubmissionId > 0 && $request['courier_to_person'] === 'Customer') {
     $owner_id = (int) ($verificationRow['linked_customer_id'] ?? 0);
-    if ($owner_id <= 0) {
+    $isNewCustomer = $owner_id <= 0 && !empty($request['is_new_customer']);
+    if ($owner_id <= 0 && !$isNewCustomer) {
         $conn->rollback();
         $conn->close();
         sendResponse(false, 'Customer approval must be committed before courier assets can be allocated.', [], [], 409);
     }
-    $isNewCustomer = false;
 }
 
 if ($owner_type === 'technician') {
@@ -384,7 +480,8 @@ $reuseOriginalSimAllocation = false;
 try {
     validateCourierPaymentWorkflow(
         !empty($request['new_customer_data']) ? json_decode($request['new_customer_data'], true) : null,
-        (string)$request['courier_to_person']
+        (string)$request['courier_to_person'],
+        $conn
     );
 
     // 2. Verify selected Device is available or reserved by this request.
@@ -485,6 +582,15 @@ try {
 
         if ($existingCust) {
             $owner_id = (int)$existingCust['id'];
+            $existingApprovalStatus = $conn->prepare(
+                "UPDATE customers SET verification_status = 'Approved', updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+            );
+            $existingApprovalStatus->bind_param('i', $owner_id);
+            if (!$existingApprovalStatus->execute()) {
+                $existingApprovalStatus->close();
+                throw new Exception('Unable to approve the existing customer record.');
+            }
+            $existingApprovalStatus->close();
         } else {
             // Check username conflict with different mobile
             $chkDiff = $conn->prepare("SELECT id FROM customers WHERE platform_id = ? AND LOWER(TRIM(username)) = LOWER(?) AND TRIM(primary_mobile_no) != ? LIMIT 1");
@@ -511,10 +617,24 @@ try {
             $pincode = $validatedCustomer['pincode'];
 
             $insCust = $conn->prepare("
-                INSERT INTO customers (platform_id, username, primary_mobile_no, secondary_mobile_no, email, location, pincode, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'Active')
+                INSERT INTO customers (
+                    platform_id, username, primary_mobile_no, secondary_mobile_no,
+                    email, location, pincode, status, verification_status,
+                    verification_submission_id
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'Active', 'Approved', NULLIF(?, 0))
             ");
-            $insCust->bind_param("issssss", $platformId, $username, $primaryMobile, $secMobile, $email, $location, $pincode);
+            $insCust->bind_param(
+                "issssssi",
+                $platformId,
+                $username,
+                $primaryMobile,
+                $secMobile,
+                $email,
+                $location,
+                $pincode,
+                $verificationSubmissionId
+            );
             if (!$insCust->execute()) {
                 throw new Exception("Failed to create customer: " . $insCust->error);
             }
@@ -585,7 +705,7 @@ try {
                     $insVeh = $conn->prepare("
                         INSERT INTO customer_vehicle_details (
                             customer_id, vehicle_no, vehicle_type_id, device_model_id, imei_no, sim_no_1, sim_no_2, validity_months
-                        ) VALUES (?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, ?, ?, NULLIF(?, 0))
+                        ) VALUES (?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, NULLIF(?, ''), ?, NULLIF(?, 0))
                     ");
                     $insVeh->bind_param("isiisssi", $owner_id, $vehicleNo, $vTypeId, $vDevModelId, $vImeiNo, $vSim1, $vSim2, $vValidityMonths);
                     if (!$insVeh->execute()) {
@@ -1318,6 +1438,23 @@ try {
                 throw new Exception('Unable to finalize customer verification approval.');
             }
             $verificationUpdate->close();
+
+            $customerApprovalStatus = $conn->prepare(
+                "UPDATE customers
+                 SET verification_status = 'Approved',
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?"
+            );
+            if (!$customerApprovalStatus) {
+                throw new Exception('Unable to prepare customer approval status update.');
+            }
+            $customerApprovalStatus->bind_param('i', $owner_id);
+            if (!$customerApprovalStatus->execute()) {
+                $customerApprovalStatus->close();
+                throw new Exception('Unable to mark the courier customer as approved.');
+            }
+            $customerApprovalStatus->close();
+
             insertCustomerPaymentVerificationHistory(
                 $conn,
                 $verificationSubmissionId,

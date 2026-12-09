@@ -58,11 +58,28 @@ function assertCourierWorkflowRejected(array $workflow, string $message): void
 }
 
 $today = date('Y-m-d');
+$assertAis140 = static function (string $model, bool $expected): void {
+    if (isCourierAis140DeviceModel($model) !== $expected) {
+        throw new RuntimeException('Unexpected Bharat AIS140 SIM requirement classification for ' . $model . '.');
+    }
+};
+$assertAis140('Bharat AIS140', true);
+$assertAis140('Bharat AIS 140', true);
+$assertAis140('AIS140 Device', false);
+$assertAis140('Bharat Tracker', false);
+
 $oneVehicle = [
     'vehicle_count' => 1,
     'vehicles' => [courierWorkflowTestVehicle(0, $today)]
 ];
 validateCourierPaymentWorkflow($oneVehicle, 'Customer');
+
+$missingSim = $oneVehicle;
+$missingSim['vehicles'][0]['sim_no_1'] = '';
+assertCourierWorkflowRejected(
+    $missingSim,
+    'A missing SIM number without a verified Bharat AIS140 model should be rejected.'
+);
 
 $fiveVehicles = [
     'vehicle_count' => 5,

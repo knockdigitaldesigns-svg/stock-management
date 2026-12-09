@@ -1067,7 +1067,7 @@ CREATE TABLE IF NOT EXISTS customer_vehicle_details (
     imei_no VARCHAR(15) NOT NULL,
 
     sim_id_1 INT DEFAULT NULL,
-    sim_no_1 VARCHAR(13) NOT NULL,
+    sim_no_1 VARCHAR(13) DEFAULT NULL,
 
     sim_id_2 INT DEFAULT NULL,
     sim_no_2 VARCHAR(13) DEFAULT NULL,

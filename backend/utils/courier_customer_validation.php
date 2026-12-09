@@ -117,6 +117,14 @@ function mapCourierSoftwareToCustomerPlatform(mysqli $conn, array $workflow, str
         throw new InvalidArgumentException('Selected Software must exactly match an active Customer Platform.');
     }
 
+    $selectedPlatformId = (int) ($workflow['step1']['platform_id'] ?? 0);
+    if ($selectedPlatformId <= 0) {
+        throw new InvalidArgumentException('Select a Platform for the customer.');
+    }
+    if ($selectedPlatformId !== $platformId) {
+        throw new InvalidArgumentException('Selected Platform must exactly match the selected Software.');
+    }
+
     $workflow['step1']['platform_id'] = $platformId;
     return $workflow;
 }

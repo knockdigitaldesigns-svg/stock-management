@@ -9,6 +9,9 @@ import { showGlobalError } from '../../context/ErrorContext';
 import { getTodayDate } from '../../utils/date';
 import { UserPlus, Car, Wrench, CreditCard, DollarSign, MapPin, Plus, Trash2 } from 'lucide-react';
 
+const isCourierAis140DeviceModel = (deviceModelName) =>
+    /bharat/i.test(deviceModelName || '') && /ais\s*140/i.test(deviceModelName || '');
+
 const getDealerAssignedSoftware = (dealer) => {
     if (!dealer) return [];
     if (Array.isArray(dealer.software_list) && dealer.software_list.length > 0) {
@@ -277,6 +280,10 @@ const CourierVehicleWorkflow = ({
 }) => {
     const totals = getCourierVehiclePaymentTotals(vehicle);
     const update = (field, value) => onChange(index, field, value);
+    const selectedDeviceModel = deviceModels.find(
+        (item) => String(item.id) === String(vehicle.device_model_id)
+    );
+    const simRequired = !isCourierAis140DeviceModel(selectedDeviceModel?.name);
 
     return (
         <div className="card p-3 mb-3 border shadow-sm" style={{ backgroundColor: '#f8fafc', borderColor: '#cbd5e1' }}>
@@ -305,7 +312,9 @@ const CourierVehicleWorkflow = ({
                     <input className="form-control" value={vehicle.imei_no} onChange={(event) => update('imei_no', event.target.value.replace(/\D/g, '').slice(0, 15))} maxLength={15} disabled={saving} />
                 </div>
                 <div className="col-md-6 mb-3">
-                    <label className="form-label small font-weight-bold">SIM No 1 *</label>
+                    <label className="form-label small font-weight-bold">
+                        SIM No 1 {simRequired ? '*' : '(Optional)'}
+                    </label>
                     <input className="form-control" value={vehicle.sim_no_1} onChange={(event) => update('sim_no_1', event.target.value.replace(/\D/g, '').slice(0, 13))} disabled={saving} />
                 </div>
                 <div className="col-md-6 mb-3">
@@ -567,6 +576,13 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             (platform) => String(platform.name || '').trim() === String(software || '').trim()
         );
         return matchingPlatform?.id || '';
+    };
+
+    const getSelectedPlatformId = () => {
+        if (isCreatingNewCustomer) {
+            return newCustomerForm.platform_id ? Number(newCustomerForm.platform_id) : 0;
+        }
+        return selectedCustomerDetails?.platform_id ? Number(selectedCustomerDetails.platform_id) : 0;
     };
 
     const updateDeliveryAddress = (event) => {
@@ -1249,6 +1265,18 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                 triggerError('Select a Software that exactly matches an active Customer Platform.');
                 return;
             }
+            if (!getSelectedPlatformId()) {
+                triggerError(isCreatingNewCustomer
+                    ? 'Select a Platform for the new customer.'
+                    : 'The selected customer does not have a valid Platform.');
+                return;
+            }
+            if (Number(getSelectedPlatformId()) !== Number(getSoftwarePlatformId())) {
+                triggerError(isCreatingNewCustomer
+                    ? 'Selected Platform must match the Software selected below.'
+                    : 'Selected Software must match the selected customer’s active Platform.');
+                return;
+            }
         }
 
         if (isCreatingNewCustomer) {
@@ -1298,8 +1326,12 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             }
             for (let index = 0; index < vehicleForms.length; index += 1) {
                 const vehicle = vehicleForms[index];
+                const deviceModel = deviceModels.find(
+                    (item) => String(item.id) === String(vehicle.device_model_id)
+                );
+                const simRequired = !isCourierAis140DeviceModel(deviceModel?.name);
                 if (!vehicle.vehicle_no.trim() || !vehicle.vehicle_type_id || !vehicle.device_model_id ||
-                    !/^\d{15}$/.test(vehicle.imei_no) || !vehicle.sim_no_1 || !vehicle.validity_id) {
+                    !/^\d{15}$/.test(vehicle.imei_no) || (simRequired && !vehicle.sim_no_1) || !vehicle.validity_id) {
                     triggerError(`Complete the required vehicle details for Vehicle ${index + 1}.`);
                     return;
                 }
@@ -1637,7 +1669,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             });
             const customerWorkflowData = showCustomerWorkflowSections ? {
                 step1: {
-                    platform_id: getSoftwarePlatformId() ? Number(getSoftwarePlatformId()) : null,
+                    platform_id: getSelectedPlatformId() || null,
                     username: isCreatingNewCustomer ? newCustomerForm.username.trim() : selectedCustomerDetails?.username || '',
                     primary_mobile_no: isCreatingNewCustomer ? newCustomerForm.primary_mobile_no.trim() : selectedCustomerDetails?.mobile_no || '',
                     secondary_mobile_no: isCreatingNewCustomer ? newCustomerForm.secondary_mobile_no.trim() : selectedCustomerDetails?.secondary_mobile_no || '',
@@ -1813,8 +1845,16 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                         <label className="form-label small font-weight-bold">
                                             Platform <span className="text-danger">*</span>
                                         </label>
-                                        <select className="form-control" value={getSoftwarePlatformId()} disabled>
-                                            <option value="">{software ? 'Software has no matching active Platform' : 'Select Software below'}</option>
+                                        <select
+                                            className="form-control"
+                                            value={newCustomerForm.platform_id || ''}
+                                            onChange={(event) => setNewCustomerForm((previous) => ({
+                                                ...previous,
+                                                platform_id: event.target.value
+                                            }))}
+                                            disabled={saving}
+                                        >
+                                            <option value="">Select Platform</option>
                                             {platformsList.map((platform) => (
                                                 <option key={platform.id} value={platform.id}>{platform.name}</option>
                                             ))}
@@ -1912,8 +1952,8 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                             <label className="form-label small font-weight-bold">
                                                 Platform <span className="text-danger">*</span>
                                             </label>
-                                            <select className="form-control" value={getSoftwarePlatformId()} disabled>
-                                                <option value="">{software ? 'Software has no matching active Platform' : 'Select Software below'}</option>
+                                            <select className="form-control" value={selectedCustomerDetails?.platform_id || ''} disabled>
+                                                <option value="">Customer has no Platform</option>
                                                 {platformsList.map((platform) => (
                                                     <option key={platform.id} value={platform.id}>{platform.name}</option>
                                                 ))}
