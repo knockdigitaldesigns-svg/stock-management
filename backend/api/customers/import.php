@@ -481,7 +481,7 @@ $normalizeDate = function ($rawDate) {
 */
 
 $allErrors = [];
-$validRows = [];
+$normalizedRows = [];
 
 $batchUsernameMobiles = [];
 $batchVehicleNos = [];
@@ -1093,7 +1093,7 @@ if ($simValidity === '') {
         }
     }
 
-    $validRows[] = [
+    $normalizedRows[] = [
         '_row_number' => $rowNumber,
         // Customer
         'platform_id' => $platformId,
@@ -1149,36 +1149,14 @@ if ($simValidity === '') {
     ];
 }
 
-/*
-|--------------------------------------------------------------------------
-| STAGE VALIDATED ROWS FOR CUSTOMER VERIFICATION
-|--------------------------------------------------------------------------
-*/
-
-if (!empty($allErrors)) {
-    $duplicateRows = [];
-    foreach ($allErrors as $validationError) {
-        if (preg_match('/^Row (\d+):/', $validationError, $matches)) {
-            if (preg_match('/duplicate|already exists/i', $validationError)) {
-                $duplicateRows[(int) $matches[1]] = true;
-            }
-        }
-    }
-    $conn->close();
-    $uniqueErrors = array_values(array_unique($allErrors));
-    sendResponse(false, 'Excel validation failed. No rows were submitted because this import validates the batch atomically.' . "\n" . implode("\n", $uniqueErrors), [
-        'successful_submissions' => 0,
-        'customer_rows_submitted' => 0,
-        'rejected_rows' => count($dataRows),
-        'duplicate_rows' => count($duplicateRows),
-        'validation_errors' => $uniqueErrors,
-        'validation_error_details' => buildValidationErrorDetails($uniqueErrors),
-        'validation_error_count' => count($uniqueErrors)
-    ], [], 400);
-}
-
 $groups = [];
-foreach ($validRows as $row) {
+foreach ($normalizedRows as $row) {
+    if ((int) ($row['platform_id'] ?? 0) <= 0 ||
+        trim((string) ($row['username'] ?? '')) === '' ||
+        trim((string) ($row['primary_mobile_no'] ?? '')) === '') {
+        continue;
+    }
+
     $customerKey = (int) $row['platform_id'] . '|' . strtolower(trim((string) $row['username'])) . '|' . trim((string) $row['primary_mobile_no']);
     $customer = [
         'platform_id' => (int) $row['platform_id'],
@@ -1205,13 +1183,20 @@ foreach ($validRows as $row) {
     $groups[$customerKey]['rows'][] = $row;
 }
 if ($allErrors) {
+    $duplicateRows = [];
+    foreach ($allErrors as $validationError) {
+        if (preg_match('/^Row (\d+):/', $validationError, $matches) &&
+            preg_match('/duplicate|already exists/i', $validationError)) {
+            $duplicateRows[(int) $matches[1]] = true;
+        }
+    }
     $uniqueErrors = array_values(array_unique($allErrors));
     $conn->close();
-    sendResponse(false, 'Excel validation failed. No rows were submitted.' . "\n" . implode("\n", $uniqueErrors), [
+    sendResponse(false, 'Excel validation failed. No rows were submitted because this import validates the batch atomically.' . "\n" . implode("\n", $uniqueErrors), [
         'successful_submissions' => 0,
         'customer_rows_submitted' => 0,
         'rejected_rows' => count($dataRows),
-        'duplicate_rows' => 0,
+        'duplicate_rows' => count($duplicateRows),
         'validation_errors' => $uniqueErrors,
         'validation_error_details' => buildValidationErrorDetails($uniqueErrors),
         'validation_error_count' => count($uniqueErrors)

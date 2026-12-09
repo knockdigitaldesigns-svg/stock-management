@@ -1,11 +1,16 @@
 <?php
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
+require_once '../../utils/audit.php';
 require_once '../../middleware/auth.php';
 
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') sendResponse(false, 'Method not allowed', [], [], 405);
 requirePermission('support.view');
+$currentUser = authenticate();
+$userId = (int) ($currentUser['user_id'] ?? 0);
+ensurePermissionDefinitions(['support.add']);
+$canCreateTicket = userHasPermission($userId, 'support.add');
 $data = json_decode(file_get_contents('php://input'));
 $mobile = trim((string) ($data->mobile_no ?? ''));
 $vehicle = trim((string) ($data->vehicle_no ?? ''));
@@ -23,7 +28,6 @@ $result = $stmt->get_result();
 $matches = [];
 while ($row = $result->fetch_assoc()) $matches[(int) $row['id']] = $row;
 $stmt->close();
-$conn->close();
 
 $valid = [];
 foreach ($matches as $row) {
@@ -34,12 +38,58 @@ foreach ($matches as $row) {
     if ($mobileMatch && $vehicleMatch && $imeiMatch && $usernameMatch) $valid[] = $row;
 }
 if (count($valid) === 0) {
+    $conn->close();
     if (count($matches) > 0) sendResponse(false, 'Customer verification failed. Mobile number and identifier do not belong to the same customer.', [], [], 400);
     sendResponse(false, 'Customer not found with the provided details.', [], [], 404);
 }
-if (count($valid) > 1) sendResponse(false, 'Customer verification is ambiguous. Please provide one unique identifier.', [], [], 409);
+if (count($valid) > 1) {
+    $conn->close();
+    sendResponse(false, 'Customer verification is ambiguous. Please provide one unique identifier.', [], [], 409);
+}
 $row = $valid[0];
-sendResponse(true, 'Customer verified successfully.', ['customer' => [
+$ticket = null;
+if ($canCreateTicket) {
+    $issue = 'Issue details pending after customer verification.';
+    $priority = 'Medium';
+    $vehicleId = (int) ($row['vehicle_id'] ?? 0);
+    $conn->begin_transaction();
+    try {
+        $insert = $conn->prepare("INSERT INTO support_tickets (customer_id, vehicle_id, issue, priority, status, created_by_user_id, details_completed) VALUES (?, NULLIF(?, 0), ?, ?, 'Open', ?, 0)");
+        if (!$insert) throw new Exception('Unable to prepare support ticket insert.');
+        $customerId = (int) $row['id'];
+        $insert->bind_param('iissi', $customerId, $vehicleId, $issue, $priority, $userId);
+        if (!$insert->execute()) throw new Exception('Unable to create support ticket.');
+        $ticketRecordId = (int) $insert->insert_id;
+        $insert->close();
+
+        $ticketId = 'SUP-' . str_pad((string) $ticketRecordId, 6, '0', STR_PAD_LEFT);
+        $update = $conn->prepare('UPDATE support_tickets SET ticket_id = ? WHERE id = ?');
+        if (!$update) throw new Exception('Unable to prepare ticket number update.');
+        $update->bind_param('si', $ticketId, $ticketRecordId);
+        if (!$update->execute()) throw new Exception('Unable to assign support ticket number.');
+        $update->close();
+
+        writeCreatedFields($conn, $ticketRecordId, 'Support Ticket', [
+            'ticket_id' => $ticketId,
+            'customer_id' => $customerId,
+            'vehicle_id' => $vehicleId ?: null,
+            'issue' => $issue,
+            'priority' => $priority,
+            'status' => 'Open',
+            'details_completed' => false
+        ], $currentUser);
+        $conn->commit();
+        $ticket = ['id' => $ticketRecordId, 'ticket_id' => $ticketId];
+    } catch (Throwable $error) {
+        $conn->rollback();
+        error_log('Support verification ticket creation failed: ' . $error->getMessage());
+        $conn->close();
+        sendResponse(false, 'Unable to create the support ticket.', [], [], 500);
+    }
+}
+$conn->close();
+
+$responseData = ['customer' => [
     'username' => $row['username'],
     'mobile_no' => $row['primary_mobile_no'],
     'imei_no' => $row['imei_no'],
@@ -48,5 +98,9 @@ sendResponse(true, 'Customer verified successfully.', ['customer' => [
     'platform' => $row['platform_name'],
     'customer_id' => (int) $row['id'],
     'vehicle_id' => $row['vehicle_id'] ? (int) $row['vehicle_id'] : null
-]]);
+]];
+if ($ticket !== null) {
+    $responseData['ticket'] = $ticket;
+}
+sendResponse(true, 'Customer verified successfully.', $responseData);
 ?>

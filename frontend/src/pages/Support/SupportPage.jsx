@@ -18,6 +18,8 @@ const SupportPage = () => {
     const isSuperAdmin = ['super admin', 'super_admin'].includes(String(roleName).trim().toLowerCase());
     const canCreateTicket = hasPermission('support.add');
     const canAssignTicket = hasPermission('support.assign');
+    const canEditTicket = hasPermission('support.edit');
+    const canCloseTicket = hasPermission('support.close');
     const [step, setStep] = useState(1);
     const [verification, setVerification] = useState(initialVerification);
     const [customer, setCustomer] = useState(null);
@@ -72,7 +74,15 @@ const SupportPage = () => {
 
     const verifyCustomer = async (event) => {
         event.preventDefault(); setError(''); setVerifying(true); setCustomer(null);
-        try { const response = await api.post('/support/verify.php', verification); setCustomer(response.data?.data?.customer); setStep(1); } catch (requestError) { fail(requestError.response?.data?.message || 'Customer verification failed.'); } finally { setVerifying(false); }
+        try {
+            const response = await api.post('/support/verify.php', verification);
+            const data = response.data?.data || {};
+            setCustomer({
+                ...data.customer,
+                ticket: data.ticket || null
+            });
+            setStep(1);
+        } catch (requestError) { fail(requestError.response?.data?.message || 'Customer verification failed.'); } finally { setVerifying(false); }
     };
     const continueToQuestions = () => { if (!customer) return; setStep(2); };
     const continueToTicket = async () => {
@@ -102,9 +112,18 @@ const SupportPage = () => {
                 fail('You do not have permission to assign tickets. Clear Assign Employee or ask an Admin to enable Support → Assign.');
                 return;
             }
-            await api.post('/support/tickets.php', { customer_id: customer.customer_id, vehicle_id: customer.vehicle_id, issue, priority, assigned_to_user_id: assignedTo ? Number(assignedTo) : 0 });
+            await api.post('/support/tickets.php', {
+                customer_id: customer.customer_id,
+                vehicle_id: customer.vehicle_id,
+                provisional_ticket_id: customer.ticket?.id,
+                issue,
+                priority,
+                assigned_to_user_id: assignedTo ? Number(assignedTo) : 0
+            });
             setIssue('');
             setAssignedTo('');
+            setCustomer(null);
+            setVerification(initialVerification);
             setStep(1);
             await loadQueue();
         } catch (requestError) {
@@ -117,7 +136,13 @@ const SupportPage = () => {
         event.preventDefault(); if (!selectedTicket || saving) return;
         if (selectedTicket.status === 'Closed' && !resolution.trim()) return fail('Please enter Resolution / Closing Notes before closing the ticket.');
         setSaving(true); setError('');
-        const payload = { id: selectedTicket.id, status: selectedTicket.status, resolution_notes: resolution };
+        const payload = {
+            id: selectedTicket.id,
+            issue: selectedTicket.issue,
+            priority: selectedTicket.priority,
+            status: selectedTicket.status,
+            resolution_notes: resolution
+        };
         if (Number(selectedTicket.assigned_to_user_id || 0) !== Number(selectedTicket.original_assigned_to_user_id || 0)) payload.assigned_to_user_id = Number(selectedTicket.assigned_to_user_id || 0);
         try { await api.put('/support/tickets.php', payload); setSelectedTicket(null); setResolution(''); await loadQueue(); } catch (requestError) { fail(requestError.response?.data?.message || 'Unable to update ticket.'); } finally { setSaving(false); }
     };
@@ -134,13 +159,45 @@ const SupportPage = () => {
         setSelectedTicket({ ...ticket, assigned_to_user_id: assignedId, original_assigned_to_user_id: assignedId, original_status: ticket.status });
         setResolution(ticket.resolution_notes || '');
     };
+    const issueDetailsPending = selectedTicket
+        && !Number(selectedTicket.details_completed)
+        && (!selectedTicket.issue?.trim() || selectedTicket.issue.trim() === 'Issue details pending after customer verification.');
 
     return <div className="page-container">
         <div className="page-header"><div><h2><LifeBuoy size={22} style={{ verticalAlign: 'middle', marginRight: 8 }} />Support</h2><p className="page-subtitle">Verify customer, review guidance, and manage support tickets</p></div><button className="btn btn-outline" type="button" onClick={loadQueue}><RefreshCw size={16} /> Refresh Queue</button></div>
         {error && <div className="alert alert-danger">{error}</div>}
         <div className="customer-step-card card"><div className="customer-stepper"><div className={`customer-step ${step >= 1 ? 'active' : ''}`}><div className="step-circle">1</div><span>Customer Verification</span></div><div className={`step-line ${step >= 2 ? 'active-line' : ''}`} /><div className={`customer-step ${step >= 2 ? 'active' : ''}`}><div className="step-circle">2</div><span>Questions &amp; Answers</span></div>{canCreateTicket && <><div className={`step-line ${step >= 3 ? 'active-line' : ''}`} /><div className={`customer-step ${step >= 3 ? 'active' : ''}`}><div className="step-circle">3</div><span>Raise Ticket</span></div></>}</div></div>
 
-        {step === 1 && <div className="card"><div className="customer-section-title"><ShieldQuestion size={20} /><h3>Customer Verification</h3></div><form onSubmit={verifyCustomer}><div className="customer-vehicle-grid">{[['mobile_no', 'Mobile No *'], ['vehicle_no', 'Vehicle No'], ['imei_no', 'IMEI No'], ['username', 'Username']].map(([name, label]) => <div className="form-group" key={name}><label className="form-label">{label}</label><input className="form-control" value={verification[name]} onChange={(event) => setVerification({ ...verification, [name]: event.target.value })} required={name === 'mobile_no'} /></div>)}</div><div className="customer-form-actions"><button className="btn btn-primary" disabled={verifying}>{verifying ? 'Verifying...' : 'Verify'}</button></div></form>{customer && <div className="card" style={{ marginTop: 20, background: '#f8fafc' }}><div className="alert alert-success"><CheckCircle2 size={16} /> Customer verified successfully.</div><div className="details-grid">{[['Username', customer.username], ['Mobile No', customer.mobile_no], ['IMEI No', customer.imei_no], ['Vehicle No', customer.vehicle_no], ['Expiry / Renewal Date', formatDate(customer.expiry_date)], ['Platform', customer.platform || '-']].map(([label, value]) => <div key={label}><strong>{label}:</strong> {value || '-'}</div>)}</div><div className="customer-form-actions"><button className="btn btn-primary" type="button" onClick={continueToQuestions}>Next</button></div></div>}</div>}
+        {step === 1 && (
+            <div className="card">
+                <div className="customer-section-title"><ShieldQuestion size={20} /><h3>Customer Verification</h3></div>
+                <form onSubmit={verifyCustomer}>
+                    <div className="customer-vehicle-grid">
+                        {[['mobile_no', 'Mobile No *'], ['vehicle_no', 'Vehicle No'], ['imei_no', 'IMEI No'], ['username', 'Username']].map(([name, label]) => (
+                            <div className="form-group" key={name}>
+                                <label className="form-label">{label}</label>
+                                <input className="form-control" value={verification[name]} onChange={(event) => setVerification({ ...verification, [name]: event.target.value })} required={name === 'mobile_no'} />
+                            </div>
+                        ))}
+                    </div>
+                    <div className="customer-form-actions">
+                        <button className="btn btn-primary" disabled={verifying || Boolean(customer?.ticket)}>{verifying ? 'Verifying...' : 'Verify'}</button>
+                    </div>
+                </form>
+                {customer && (
+                    <div className="card" style={{ marginTop: 20, background: '#f8fafc' }}>
+                        <div className="alert alert-success"><CheckCircle2 size={16} /> Customer verified successfully.</div>
+                        {customer.ticket && <div className="alert alert-success">Ticket {customer.ticket.ticket_id} raised. Continue to add issue details.</div>}
+                        <div className="details-grid">
+                            {[['Username', customer.username], ['Mobile No', customer.mobile_no], ['IMEI No', customer.imei_no], ['Vehicle No', customer.vehicle_no], ['Expiry / Renewal Date', formatDate(customer.expiry_date)], ['Platform', customer.platform || '-']].map(([label, value]) => (
+                                <div key={label}><strong>{label}:</strong> {value || '-'}</div>
+                            ))}
+                        </div>
+                        <div className="customer-form-actions"><button className="btn btn-primary" type="button" onClick={continueToQuestions}>Next</button></div>
+                    </div>
+                )}
+            </div>
+        )}
 
         {step === 2 && <div className="card"><div className="customer-section-title"><ShieldQuestion size={20} /><h3>Questions &amp; Answers</h3></div>{questions.length > 0 ? questions.map((question) => <div key={question.id} className="card" style={{ marginBottom: 10, padding: 14 }}><button type="button" className="btn btn-outline" style={{ width: '100%', justifyContent: 'space-between' }} onClick={() => setExpandedQuestion(expandedQuestion === question.id ? null : question.id)}>{question.question}{expandedQuestion === question.id ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</button>{expandedQuestion === question.id && <p style={{ margin: '12px 4px 0' }}>{question.answer}</p>}</div>) : <p>No support questions have been added yet.</p>}{canCreateTicket && <><p style={{ marginTop: 24, fontWeight: 600 }}>Still issue not clear?</p><button className="btn btn-primary" type="button" onClick={continueToTicket}>Next</button></>}</div>}
 
@@ -149,7 +206,33 @@ const SupportPage = () => {
         <div className="card" style={{ marginTop: 20 }}>
             <div className="customer-section-title"><LifeBuoy size={20} /><h3>Support Task Queue</h3></div>
             <TableFilterBar filters={queueFilters} onChange={(nextFilters) => { setQueueFilters(nextFilters); setPage(1); }} onReset={() => { setQueueFilters({ search: '', date_from: '', date_to: '', status: '' }); setPage(1); }} items={tickets} dateKeys={['created_at']} showStatus statusOptions={statuses} searchPlaceholder="Search tickets..." />
-            <div className="table-container"><table><thead><tr><th>Ticket ID</th><th>Customer</th><th>Mobile No</th><th>Issue</th><th>Priority</th><th>Assigned To</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead><tbody>{tickets.length === 0 ? <tr><td colSpan="9" className="text-center">No support tickets found.</td></tr> : tickets.map((ticket) => <tr key={ticket.id}><td>{ticket.ticket_id}</td><td>{ticket.username}</td><td>{ticket.mobile_no}</td><td className="truncate-cell" title={ticket.issue}>{ticket.issue}</td><td>{ticket.priority}</td><td>{ticket.assigned_to || '-'}</td><td><span className={`badge ${ticket.status === 'Closed' ? 'badge-success' : ticket.status === 'In Progress' ? 'badge-warning' : 'badge-info'}`}>{ticket.status}</span></td><td>{formatDate(ticket.created_at)}</td><td><button className="icon-btn view" type="button" title="Update ticket" onClick={() => openTicket(ticket)}><Save size={16} /></button></td></tr>)}</tbody></table></div>
+            <div className="table-container">
+                <table>
+                    <thead>
+                        <tr><th>Ticket ID</th><th>Customer</th><th>Mobile No</th><th>Issue</th><th>Priority</th><th>Assigned To</th><th>Status</th><th>Created</th><th>Actions</th></tr>
+                    </thead>
+                    <tbody>
+                        {tickets.length === 0 ? <tr><td colSpan="9" className="text-center">No support tickets found.</td></tr> : tickets.map((ticket) => (
+                            <tr key={ticket.id}>
+                                <td>{ticket.ticket_id}</td>
+                                <td>{ticket.username}</td>
+                                <td>{ticket.mobile_no}</td>
+                                <td className="truncate-cell" title={ticket.issue}>{ticket.issue}</td>
+                                <td>{ticket.priority}</td>
+                                <td>{ticket.assigned_to || '-'}</td>
+                                <td>
+                                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
+                                        <span className={`badge ${ticket.status === 'Closed' ? 'badge-success' : ticket.status === 'In Progress' ? 'badge-warning' : 'badge-info'}`}>{ticket.status}</span>
+                                        {!Number(ticket.details_completed) && <span className="badge badge-warning">Details Pending</span>}
+                                    </div>
+                                </td>
+                                <td>{formatDate(ticket.created_at)}</td>
+                                <td><button className="icon-btn view" type="button" title="Update ticket" onClick={() => openTicket(ticket)}><Save size={16} /></button></td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
             <Pagination currentPage={page} totalItems={pagination.total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} itemName="tickets" />
         </div>
 
@@ -179,9 +262,24 @@ const SupportPage = () => {
                         </div>
                         <div className="form-group">
                             <label className="form-label">Issue</label>
-                            <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 180, overflowY: 'auto', padding: 12, border: '1px solid var(--border-color)', borderRadius: 6 }}>
-                                {selectedTicket.issue || '-'}
-                            </div>
+                            <textarea
+                                className="form-control"
+                                rows="4"
+                                value={selectedTicket.issue || ''}
+                                onChange={(event) => setSelectedTicket({ ...selectedTicket, issue: event.target.value })}
+                                disabled={!canEditTicket}
+                            />
+                        </div>
+                        <div className="form-group">
+                            <label className="form-label">Priority</label>
+                            <select
+                                className="form-control"
+                                value={selectedTicket.priority}
+                                onChange={(event) => setSelectedTicket({ ...selectedTicket, priority: event.target.value })}
+                                disabled={!canEditTicket}
+                            >
+                                {['Low', 'Medium', 'High', 'Urgent'].map((item) => <option key={item}>{item}</option>)}
+                            </select>
                         </div>
                         <div className="form-group">
                             <label className="form-label">Assigned Employee</label>
@@ -192,9 +290,10 @@ const SupportPage = () => {
                         </div>
                         <div className="form-group">
                             <label className="form-label">Status</label>
-                            <select className="form-control" value={selectedTicket.status} onChange={(event) => setSelectedTicket({ ...selectedTicket, status: event.target.value })}>
-                                {statuses.map((item) => <option key={item}>{item}</option>)}
+                            <select className="form-control" value={selectedTicket.status} onChange={(event) => setSelectedTicket({ ...selectedTicket, status: event.target.value })} disabled={!canEditTicket && !canCloseTicket}>
+                                {statuses.map((item) => <option key={item} disabled={issueDetailsPending && ['Resolved', 'Closed'].includes(item)}>{item}</option>)}
                             </select>
+                            {issueDetailsPending && <small>Please enter the issue details before resolving or closing this ticket.</small>}
                         </div>
                         <div className="form-group">
                             <label className="form-label">Resolution / Closing Notes {selectedTicket.status === 'Closed' ? '*' : ''}</label>
@@ -202,7 +301,7 @@ const SupportPage = () => {
                         </div>
                         <div className="modal-footer">
                             <button className="btn btn-outline" type="button" onClick={() => setSelectedTicket(null)}>Close</button>
-                            <button className="btn btn-primary" disabled={saving}>{saving ? 'Saving...' : 'Save Changes'}</button>
+                            <button className="btn btn-primary" type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save Changes'}</button>
                         </div>
                     </form>
                 </div>

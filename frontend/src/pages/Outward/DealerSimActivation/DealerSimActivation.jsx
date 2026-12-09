@@ -9,7 +9,7 @@ import Pagination from '../../../components/Pagination/Pagination';
 import Modal from '../../../components/Modal/Modal';
 import SimStatusSummaryCards from '../../../components/SimStatusSummaryCards/SimStatusSummaryCards';
 import { useAuth } from '../../../context/AuthContext';
-import { Ban, Download, Edit2, Eye, Play, RotateCw, ShieldCheck, Trash2, Undo2, Upload } from 'lucide-react';
+import { Ban, Download, Edit2, Eye, Play, RotateCw, ShieldCheck, Signal, Trash2, Undo2, Upload } from 'lucide-react';
 import DealerSimActivationEditModal from './DealerSimActivationEditModal';
 import DealerSimActivationBulkUploadModal from './DealerSimActivationBulkUploadModal';
 import DealerSimActivationBulkPaymentModal from './DealerSimActivationBulkPaymentModal';
@@ -52,11 +52,11 @@ const DealerSimActivation = () => {
         simType: '',
         status: '',
         paymentStatus: '',
-        expiry_date: '',
-        expiry_date_operator: 'exact',
+        sim_date: '',
+        sim_date_operator: 'exact',
         simValidity: '',
-        expiry_date_from: '',
-        expiry_date_to: ''
+        sim_date_from: '',
+        sim_date_to: ''
     };
 
     const [sims, setSims] = useState([]);
@@ -65,7 +65,7 @@ const DealerSimActivation = () => {
     const [error, setError] = useState(null);
 
     const [masters, setMasters] = useState({ dealers: [], simTypes: [], simValidities: [] });
-    const [dateYears, setDateYears] = useState({ expiry_date: [] });
+    const [dateYears, setDateYears] = useState({ expiry_date: [], renewed_date: [], deactivation_date: [] });
     const [filters, setFilters] = useState(initialFilters);
     const [appliedFilters, setAppliedFilters] = useState(initialFilters);
     const [dealerDropdownResetKey, setDealerDropdownResetKey] = useState(0);
@@ -98,6 +98,18 @@ const DealerSimActivation = () => {
         [selectedSims]
     );
     const pageSelectionCount = eligiblePageSims.filter((sim) => selectedSims[String(sim.allocation_id)]).length;
+    const normalizedStatusFilter = String(filters.status || '').trim().toLowerCase();
+    const selectedDateKey = normalizedStatusFilter === 'renewed'
+        ? 'renewed_date'
+        : normalizedStatusFilter === 'deactive'
+            ? 'deactivation_date'
+            : 'expiry_date';
+    const selectedDateLabel = selectedDateKey === 'renewed_date'
+        ? 'Renewed Date'
+        : selectedDateKey === 'deactivation_date'
+            ? 'Deactivation Date'
+            : 'Expiry Date';
+
     useEffect(() => {
         if (selectAllRef.current) {
             selectAllRef.current.indeterminate = pageSelectionCount > 0 && !allFilteredSimsSelected;
@@ -121,10 +133,10 @@ const DealerSimActivation = () => {
             sim_type: selectedFilters.simType || '',
             status: selectedFilters.status || '',
             payment_status: selectedFilters.paymentStatus || '',
-            expiry_date: selectedFilters.expiry_date || '',
-            expiry_date_operator: selectedFilters.expiry_date_operator || 'exact',
-            expiry_date_from: selectedFilters.expiry_date_from || '',
-            expiry_date_to: selectedFilters.expiry_date_to || '',
+            sim_date: selectedFilters.sim_date || '',
+            sim_date_operator: selectedFilters.sim_date_operator || 'exact',
+            sim_date_from: selectedFilters.sim_date_from || '',
+            sim_date_to: selectedFilters.sim_date_to || '',
             validity_id
         });
     };
@@ -157,7 +169,7 @@ const DealerSimActivation = () => {
             if (response.data.success) {
                 setSims(response.data.data?.sims || []);
                 setSummaryCounts(response.data.data?.summary_counts || null);
-                setDateYears(response.data.data?.date_years || { expiry_date: [] });
+                setDateYears(response.data.data?.date_years || { expiry_date: [], renewed_date: [], deactivation_date: [] });
                 const nextTotalRecords = Number(response.data.data?.pagination?.total_records || 0);
                 setTotalRecords(nextTotalRecords);
                 const totalPages = Math.max(1, Math.ceil(nextTotalRecords / pageSize));
@@ -208,6 +220,15 @@ const DealerSimActivation = () => {
     }, [page, pageSize, appliedFilters, masters.simValidities]);
 
     const handleFilterChange = (newFilters) => {
+        if (newFilters.status !== filters.status) {
+            setFilters({
+                ...newFilters,
+                sim_date: '',
+                sim_date_from: '',
+                sim_date_to: ''
+            });
+            return;
+        }
         setFilters(newFilters);
     };
 
@@ -471,9 +492,9 @@ const DealerSimActivation = () => {
                     showPaymentStatus
                     paymentStatusOptions={['Paid', 'Partially Paid', 'Not Paid']}
                     simValidityOptions={masters.simValidities.map(v => `${v.months} Months`)}
-                    dateRangeFilters={[{ key: 'expiry_date', label: 'Expiry Date' }]}
+                    dateRangeFilters={[{ key: 'sim_date', label: selectedDateLabel }]}
                     customDateFilters={[
-                        { key: 'expiry_date', label: 'Expiry Date', years: dateYears.expiry_date }
+                        { key: 'sim_date', label: selectedDateLabel, years: dateYears[selectedDateKey] || [] }
                     ]}
                 />
 
@@ -512,17 +533,18 @@ const DealerSimActivation = () => {
                                 <th>Pending Amount (₹)</th>
                                 <th>SIM Status</th>
                                 <th>Payment Status</th>
+                                {canEditActivation && <th>Activate</th>}
                                 <th>Actions</th>
                             </tr>
                         </thead>
                         <tbody>
                             {loading ? (
                                 <tr>
-                                    <td colSpan={canEditActivation ? 16 : 15} className="text-center">Loading SIMs...</td>
+                                    <td colSpan={canEditActivation ? 17 : 15} className="text-center">Loading SIMs...</td>
                                 </tr>
                             ) : sims.length === 0 ? (
                                 <tr>
-                                    <td colSpan={canEditActivation ? 16 : 15} className="text-center empty-state">No SIMs found</td>
+                                    <td colSpan={canEditActivation ? 17 : 15} className="text-center empty-state">No SIMs found</td>
                                 </tr>
                             ) : (
                                 sims.map((sim, index) => (
@@ -560,6 +582,21 @@ const DealerSimActivation = () => {
                                                 ? <span className={`badge ${paymentStatusBadgeClass(sim.payment_status)}`}>{sim.payment_status}</span>
                                                 : '-'}
                                         </td>
+                                        {canEditActivation && (
+                                            <td>
+                                                {String(sim.sim_status || 'available').trim().toLowerCase() === 'available' ? (
+                                                    <button
+                                                        type="button"
+                                                        className="icon-btn"
+                                                        onClick={() => setActiveSimModal({ allocationId: sim.allocation_id, mode: 'activate' })}
+                                                        title={`Activate SIM ${sim.sim_no}`}
+                                                        aria-label={`Activate SIM ${sim.sim_no}`}
+                                                    >
+                                                        <Signal size={16} />
+                                                    </button>
+                                                ) : '-'}
+                                            </td>
+                                        )}
                                         <td>
                                             <div className="action-buttons">
                                                 {canViewActivation && (
@@ -573,7 +610,7 @@ const DealerSimActivation = () => {
                                                         <Eye size={16} />
                                                     </button>
                                                 )}
-                                                {canViewActivation && (
+                                                {canViewActivation && (isSuperAdmin || String(sim.sim_status || 'available').trim().toLowerCase() !== 'available') && (
                                                     <button
                                                         type="button"
                                                         className="icon-btn edit"
@@ -658,13 +695,15 @@ const DealerSimActivation = () => {
                     lifecycleAction={activeSimModal.action}
                     canEditDetails={isSuperAdmin}
                     canActivateAvailable={canEditActivation}
-                    canRecordPayment={canEditActivation}
+                    canRecordPayment={canEditActivation && activeSimModal.mode !== 'activate'}
                     onClose={() => setActiveSimModal(null)}
-                    onSuccess={async () => {
+                    onSuccess={async ({ action } = {}) => {
                         setActiveSimModal(null);
-                        setUploadSuccess(activeSimModal.mode === 'lifecycle'
+                        setUploadSuccess(action === 'lifecycle'
                             ? `${activeSimModal.action === 'safe_custody' ? 'Safe Custody' : activeSimModal.action.charAt(0).toUpperCase() + activeSimModal.action.slice(1)} action saved successfully.`
-                            : 'Dealer SIM activation details updated successfully.');
+                            : action === 'activate'
+                                ? 'Dealer SIM activated successfully.'
+                                : 'Dealer SIM activation details updated successfully.');
                         await fetchSims();
                     }}
                     onPaymentSuccess={async () => {

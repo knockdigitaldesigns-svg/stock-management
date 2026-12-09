@@ -233,6 +233,8 @@ if (isset($_GET['for_alert']) && $_GET['for_alert'] === '1') {
 
 if (($search = trim((string)($_GET['search'] ?? ''))) !== '') {
     $whereConditions[] = "(
+        LOWER(TRIM(d.dealer_code)) LIKE ?
+        OR
         LOWER(TRIM(d.dealer_name)) LIKE ?
         OR LOWER(TRIM(d.mobile_no)) LIKE ?
         OR LOWER(TRIM(d.location)) LIKE ?
@@ -290,8 +292,8 @@ if (($search = trim((string)($_GET['search'] ?? ''))) !== '') {
         )
     )";
     $like = '%' . strtolower($search) . '%';
-    $params = array_merge($params, array_fill(0, 9, $like));
-    $types .= str_repeat('s', 9);
+    $params = array_merge($params, array_fill(0, 10, $like));
+    $types .= str_repeat('s', 10);
 }
 
 if (($platform = trim((string)($_GET['platform'] ?? ''))) !== '') {
@@ -453,6 +455,7 @@ if ($paginated) {
 $sql = "
     SELECT 
         d.id, 
+        d.dealer_code,
         d.dealer_name, 
         d.user_id,
         d.mobile_no, 
