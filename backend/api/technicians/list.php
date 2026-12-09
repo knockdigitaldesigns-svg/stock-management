@@ -92,10 +92,10 @@ $params = [];
 $types = '';
 $search = trim((string) ($_GET['search'] ?? ''));
 if ($search !== '') {
-    $where[] = '(t.technician_name LIKE ? OR t.mobile_no LIKE ? OR t.location LIKE ? OR t.notes LIKE ?)';
+    $where[] = '(t.technician_code LIKE ? OR t.technician_name LIKE ? OR t.mobile_no LIKE ? OR t.location LIKE ? OR t.notes LIKE ?)';
     $like = '%' . $search . '%';
-    array_push($params, $like, $like, $like, $like);
-    $types .= 'ssss';
+    array_push($params, $like, $like, $like, $like, $like);
+    $types .= 'sssss';
 }
 
 $dateFrom = trim((string) ($_GET['date_from'] ?? ''));
@@ -184,6 +184,7 @@ if ($paginated) {
 $sql = "
     SELECT 
         t.id, 
+        t.technician_code,
         t.technician_name, 
         t.user_id,
         t.mobile_no, 

@@ -6,6 +6,7 @@ require_once '../../utils/validation.php';
 require_once '../../utils/dealer_validation.php';
 require_once '../../utils/audit.php';
 require_once '../../utils/user_creation.php';
+require_once '../../utils/personnel_display_ids.php';
 require_once '../../middleware/auth.php';
 
 handlePreflight();
@@ -116,18 +117,20 @@ try {
         $currentUser
     );
 
+    $dealerCode = allocatePersonnelDisplayId($conn, 'dealer');
     $stmt = $conn->prepare(
         'INSERT INTO dealers (
-            dealer_name, mobile_no, alternate_mobile_no, location,
+            dealer_code, dealer_name, mobile_no, alternate_mobile_no, location,
             installation_service_areas, enrolled_date, installation_status,
             status, software, threshold_amount, notes, user_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
     if (!$stmt) {
         throw new RuntimeException('Failed to prepare dealer creation: ' . $conn->error);
     }
     $stmt->bind_param(
-        'sssssssssdsi',
+        'ssssssssssdsi',
+        $dealerCode,
         $validData['dealer_name'],
         $validData['mobile_no'],
         $validData['alternate_mobile_no'],
@@ -164,6 +167,7 @@ try {
     }
 
     $validData['status'] = $status;
+    $validData['dealer_code'] = $dealerCode;
     $validData['user_id'] = $user['user_id'];
     writeCreatedFields($conn, $dealerId, 'Dealer', $validData, $currentUser);
     $conn->commit();
@@ -187,6 +191,7 @@ try {
 $conn->close();
 sendResponse(true, 'Dealer created successfully.', [
     'id' => $dealerId,
+    'dealer_code' => $dealerCode,
     'user' => $user
 ]);
 ?>

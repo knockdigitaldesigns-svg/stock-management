@@ -6,6 +6,7 @@ require_once '../../utils/validation.php';
 require_once '../../utils/technician_validation.php';
 require_once '../../utils/audit.php';
 require_once '../../utils/user_creation.php';
+require_once '../../utils/personnel_display_ids.php';
 require_once '../../middleware/auth.php';
 
 handlePreflight();
@@ -116,8 +117,10 @@ try {
         $currentUser
     );
 
+    $technicianCode = allocatePersonnelDisplayId($conn, 'technician');
     $stmt = $conn->prepare(
         "INSERT INTO technicians (
+            technician_code,
             technician_name,
             mobile_no,
             alternate_mobile_no,
@@ -127,13 +130,14 @@ try {
             status,
             notes,
             user_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     );
     if (!$stmt) {
         throw new RuntimeException('Failed to prepare technician creation: ' . $conn->error);
     }
     $stmt->bind_param(
-        'ssssssssi',
+        'sssssssssi',
+        $technicianCode,
         $validData['technician_name'],
         $validData['mobile_no'],
         $validData['alternate_mobile_no'],
@@ -151,6 +155,7 @@ try {
     $stmt->close();
 
     $validData['status'] = $status;
+    $validData['technician_code'] = $technicianCode;
     $validData['user_id'] = $user['user_id'];
     writeCreatedFields($conn, $technicianId, 'Technician', $validData, $currentUser);
     $conn->commit();
@@ -174,6 +179,7 @@ try {
 $conn->close();
 sendResponse(true, 'Technician created successfully.', [
     'id' => $technicianId,
+    'technician_code' => $technicianCode,
     'user' => $user
 ]);
 ?>

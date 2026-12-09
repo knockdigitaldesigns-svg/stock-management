@@ -74,10 +74,24 @@ $search = isset($_GET['search']) ? trim($_GET['search']) : '';
 $dealer_id = isset($_GET['dealer_id']) ? (int)$_GET['dealer_id'] : 0;
 $sim_type = isset($_GET['sim_type']) ? trim($_GET['sim_type']) : '';
 $status = isset($_GET['status']) ? trim($_GET['status']) : '';
-$expiry_date = isset($_GET['expiry_date']) ? trim($_GET['expiry_date']) : '';
-$expiry_date_operator = strtolower(trim((string) ($_GET['expiry_date_operator'] ?? 'exact')));
-$expiry_date_from = isset($_GET['expiry_date_from']) ? trim($_GET['expiry_date_from']) : '';
-$expiry_date_to = isset($_GET['expiry_date_to']) ? trim($_GET['expiry_date_to']) : '';
+$sim_date = trim((string) ($_GET['sim_date'] ?? $_GET['expiry_date'] ?? ''));
+$sim_date_operator = strtolower(trim((string) ($_GET['sim_date_operator'] ?? $_GET['expiry_date_operator'] ?? 'exact')));
+$sim_date_from = trim((string) ($_GET['sim_date_from'] ?? $_GET['expiry_date_from'] ?? ''));
+$sim_date_to = trim((string) ($_GET['sim_date_to'] ?? $_GET['expiry_date_to'] ?? ''));
+$simDateExpression = 'sa.sim_expiry_date';
+$simDateLabel = 'Expiry Date';
+if (strtolower($status) === 'renewed') {
+    $simDateExpression = "(SELECT renewal_date_history.action_date
+                          FROM renewal_history renewal_date_history
+                          WHERE renewal_date_history.allocation_id = sa.id
+                            AND renewal_date_history.action_type = 'Renew SIM'
+                          ORDER BY renewal_date_history.id DESC
+                          LIMIT 1)";
+    $simDateLabel = 'Renewed Date';
+} elseif (strtolower($status) === 'deactive') {
+    $simDateExpression = 'sa.sim_deactivation_date';
+    $simDateLabel = 'Deactivation Date';
+}
 $validity_id = isset($_GET['validity_id']) ? (int)$_GET['validity_id'] : 0;
 $payment_status = trim((string)($_GET['payment_status'] ?? ''));
 $export_all = filter_var($_GET['export_all'] ?? false, FILTER_VALIDATE_BOOLEAN);
@@ -126,7 +140,7 @@ $isValidDateFilter = static function ($value, $operator) {
 };
 
 foreach ([
-    ['value' => $expiry_date, 'operator' => $expiry_date_operator, 'label' => 'Expiry Date']
+    ['value' => $sim_date, 'operator' => $sim_date_operator, 'label' => $simDateLabel]
 ] as $dateFilter) {
     if ($dateFilter['value'] !== '' && !$isValidDateFilter($dateFilter['value'], $dateFilter['operator'])) {
         $conn->close();
@@ -135,8 +149,8 @@ foreach ([
 }
 
 foreach ([
-    ['value' => $expiry_date_from, 'label' => 'Expiry Date From'],
-    ['value' => $expiry_date_to, 'label' => 'Expiry Date To']
+    ['value' => $sim_date_from, 'label' => $simDateLabel . ' From'],
+    ['value' => $sim_date_to, 'label' => $simDateLabel . ' To']
 ] as $dateFilter) {
     if ($dateFilter['value'] !== '' && !$isValidDateFilter($dateFilter['value'], 'exact')) {
         $conn->close();
@@ -144,7 +158,7 @@ foreach ([
     }
 }
 
-if ($expiry_date_from !== '' && $expiry_date_to !== '' && $expiry_date_to < $expiry_date_from) {
+if ($sim_date_from !== '' && $sim_date_to !== '' && $sim_date_to < $sim_date_from) {
     $conn->close();
     sendResponse(false, 'To Date must be on or after From Date.', [], [], 400);
 }
@@ -191,27 +205,27 @@ if ($payment_status !== '') {
     }
 }
 
-if ($expiry_date !== '') {
-    if ($expiry_date_operator === 'year') {
-        $whereClauses[] = "YEAR(sa.sim_expiry_date) = ?";
-    } elseif ($expiry_date_operator === 'month') {
-        $whereClauses[] = "DATE_FORMAT(sa.sim_expiry_date, '%Y-%m') = ?";
+if ($sim_date !== '') {
+    if ($sim_date_operator === 'year') {
+        $whereClauses[] = "YEAR($simDateExpression) = ?";
+    } elseif ($sim_date_operator === 'month') {
+        $whereClauses[] = "DATE_FORMAT($simDateExpression, '%Y-%m') = ?";
     } else {
-        $whereClauses[] = "DATE(sa.sim_expiry_date) = ?";
+        $whereClauses[] = "DATE($simDateExpression) = ?";
     }
-    $params[] = $expiry_date;
+    $params[] = $sim_date;
     $types .= 's';
 }
 
-if ($expiry_date_from !== '') {
-    $whereClauses[] = "sa.sim_expiry_date >= ?";
-    $params[] = $expiry_date_from;
+if ($sim_date_from !== '') {
+    $whereClauses[] = "$simDateExpression >= ?";
+    $params[] = $sim_date_from;
     $types .= 's';
 }
 
-if ($expiry_date_to !== '') {
-    $whereClauses[] = "sa.sim_expiry_date < DATE_ADD(?, INTERVAL 1 DAY)";
-    $params[] = $expiry_date_to;
+if ($sim_date_to !== '') {
+    $whereClauses[] = "$simDateExpression < DATE_ADD(?, INTERVAL 1 DAY)";
+    $params[] = $sim_date_to;
     $types .= 's';
 }
 
@@ -319,9 +333,22 @@ $dateYearsQuery = "SELECT 'expiry_date' AS date_key, YEAR(sim_expiry_date) AS ye
                    FROM stock_allocations
                    WHERE owner_type = 'dealer' AND sim_id IS NOT NULL
                      AND sim_expiry_date IS NOT NULL
+                   UNION
+                   SELECT 'renewed_date' AS date_key, YEAR(renewal_date_history.action_date) AS year
+                   FROM renewal_history renewal_date_history
+                   INNER JOIN stock_allocations renewed_allocation
+                       ON renewed_allocation.id = renewal_date_history.allocation_id
+                   WHERE renewed_allocation.owner_type = 'dealer'
+                     AND renewed_allocation.sim_id IS NOT NULL
+                     AND renewal_date_history.action_type = 'Renew SIM'
+                   UNION
+                   SELECT 'deactivation_date' AS date_key, YEAR(sim_deactivation_date) AS year
+                   FROM stock_allocations
+                   WHERE owner_type = 'dealer' AND sim_id IS NOT NULL
+                     AND sim_deactivation_date IS NOT NULL
                    ORDER BY date_key, year DESC";
 $dateYearsResult = $conn->query($dateYearsQuery);
-$dateYears = ['expiry_date' => []];
+$dateYears = ['expiry_date' => [], 'renewed_date' => [], 'deactivation_date' => []];
 if (!$dateYearsResult) {
     $error = $conn->error;
     $conn->close();

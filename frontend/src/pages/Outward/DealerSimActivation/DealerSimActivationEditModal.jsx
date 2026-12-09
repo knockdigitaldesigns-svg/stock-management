@@ -6,6 +6,7 @@ import FilterSelect from '../../../components/FilterSelect/FilterSelect';
 import { PAYMENT_MODES } from '../../../constants/paymentModes';
 import { formatDate } from '../../../utils/date';
 import { fetchAllPaginatedRecords } from '../../../utils/fetchAllPaginatedRecords';
+import { Signal } from 'lucide-react';
 
 const localToday = () => {
     const today = new Date();
@@ -123,9 +124,11 @@ const DealerSimActivationEditModal = ({
     const update = (key, value) => setForm((previous) => ({ ...previous, [key]: value }));
     const isLifecycle = mode === 'lifecycle';
     const isView = mode === 'view';
-    const isAdminEdit = canEditDetails && !isView && !isLifecycle;
-    const isAvailable = String(allocation?.sim_status || '').toLowerCase() === 'available';
+    const isActivationMode = mode === 'activate';
+    const isAdminEdit = canEditDetails && !isView && !isLifecycle && !isActivationMode;
+    const isAvailable = String(allocation?.sim_status || '').trim().toLowerCase() === 'available';
     const isActivationOnlyEdit = canActivateAvailable && isAvailable && !isView && !isLifecycle && !isAdminEdit;
+    const canActivateFromModal = canActivateAvailable && isAvailable && !isView && !isLifecycle;
     const canEditActivationDetails = isAdminEdit || isActivationOnlyEdit;
     const hasDeactivationDate = Boolean(allocation?.deactivation_date);
     const hasReactivationDate = Boolean(allocation?.reactivation_date);
@@ -175,8 +178,19 @@ const DealerSimActivationEditModal = ({
         return formatDate(`${targetYear}-${String(normalizedMonth).padStart(2, '0')}-${String(normalizedDay).padStart(2, '0')}`);
     };
 
-    const handleSave = async () => {
+    const activationDetailsChanged = Boolean(
+        form && allocation && (
+            form.activation_date !== (allocation.activation_date || '')
+            || String(form.sim_validity_id || '') !== String(allocation.sim_validity_id || '')
+        )
+    );
+    const expiryPreview = canEditActivationDetails && (isAvailable || activationDetailsChanged)
+        ? calculateExpiry(form?.activation_date, form?.sim_validity_id)
+        : formatDate(allocation?.expiry_date);
+
+    const handleSave = async (activateOnly = false) => {
         if (!allocation || !form) return;
+        const isActivationRequest = activateOnly || isActivationMode || isActivationOnlyEdit;
         setError('');
         if (isLifecycle) {
             if (lifecycleAction === 'renew' && !allocation.expiry_date) {
@@ -250,24 +264,26 @@ const DealerSimActivationEditModal = ({
                 }
             }
         } else if (canEditActivationDetails) {
-            if ((form.activation_date && !form.sim_validity_id)
-                || (!form.activation_date && form.sim_validity_id)) {
-                setError('Activation Date and Validity must both be provided.');
-                return;
-            }
-            if (isActivationOnlyEdit && (!form.activation_date || !form.sim_validity_id)) {
+            if (isActivationRequest && (!form.activation_date || !form.sim_validity_id)) {
                 setError('Enter an Activation Date and select a Validity to activate this SIM.');
                 return;
             }
-            if (!isAvailable && (!form.activation_date || !form.sim_validity_id)) {
-                setError('Activation Date and Validity cannot be cleared after the SIM has been activated.');
-                return;
+            if (!isActivationRequest) {
+                if ((form.activation_date && !form.sim_validity_id)
+                    || (!form.activation_date && form.sim_validity_id)) {
+                    setError('Activation Date and Validity must both be provided.');
+                    return;
+                }
+                if (!isAvailable && (!form.activation_date || !form.sim_validity_id)) {
+                    setError('Activation Date and Validity cannot be cleared after the SIM has been activated.');
+                    return;
+                }
             }
             if (form.activation_date && !/^\d{4}-\d{2}-\d{2}$/.test(form.activation_date)) {
                 setError('Please enter a valid Activation Date.');
                 return;
             }
-            if (isAdminEdit) {
+            if (isAdminEdit && !isActivationRequest) {
                 for (const [fieldLabel, value] of [
                     ['Given Date', adminSimDetails?.given_date],
                     ['Deactivation Date', adminSimDetails?.deactivation_date],
@@ -328,7 +344,7 @@ const DealerSimActivationEditModal = ({
                     request_key: lifecyclePaymentRequestKey
                 } : undefined
             }
-            : isActivationOnlyEdit
+            : isActivationRequest
                 ? {
                     allocation_id: allocation.allocation_id,
                     action: 'update',
@@ -358,7 +374,7 @@ const DealerSimActivationEditModal = ({
             if (!response.data.success) {
                 throw new Error(response.data.message || `Failed to ${isLifecycle ? 'apply lifecycle action' : 'save SIM activation details'}.`);
             }
-            await onSuccess();
+            await onSuccess({ action: isLifecycle ? 'lifecycle' : isActivationRequest ? 'activate' : 'update' });
         } catch (saveError) {
             setError(saveError.response?.data?.message || saveError.message || 'Unable to save SIM activation details.');
         } finally {
@@ -482,7 +498,13 @@ const DealerSimActivationEditModal = ({
     };
 
     const actionTitle = actionLabels[lifecycleAction] || 'Lifecycle Action';
-    const title = isView ? 'View Dealer SIM Activation' : isLifecycle ? actionTitle : 'Edit Dealer SIM Activation';
+    const title = isView
+        ? 'View Dealer SIM Activation'
+        : isLifecycle
+            ? actionTitle
+            : isActivationMode
+                ? 'Activate Dealer SIM'
+                : 'Edit Dealer SIM Activation';
     const lifecyclePaymentEntries = lifecyclePayments.filter((payment) => payment.display_type === 'payment');
     const renderLifecyclePaymentHistory = () => (
         <>
@@ -777,9 +799,20 @@ const DealerSimActivationEditModal = ({
                     <button type="button" className="btn btn-outline" onClick={onClose} disabled={saving}>Cancel</button>
                     {!isView && !loading && allocation && form && (
                         <>
-                            {(isLifecycle || isAdminEdit || isActivationOnlyEdit) && (
+                            {isLifecycle && (
                                 <button type="button" className="btn btn-primary" onClick={handleSave} disabled={saving}>
-                                    {saving ? 'Saving...' : isLifecycle ? 'Save Action' : isActivationOnlyEdit ? 'Activate SIM' : 'Save Changes'}
+                                    {saving ? 'Saving...' : 'Save Action'}
+                                </button>
+                            )}
+                            {isAdminEdit && !isActivationMode && (
+                                <button type="button" className="btn btn-primary" onClick={() => handleSave(false)} disabled={saving}>
+                                    {saving ? 'Saving...' : 'Save Changes'}
+                                </button>
+                            )}
+                            {canActivateFromModal && (
+                                <button type="button" className="btn btn-primary" onClick={() => handleSave(true)} disabled={saving}>
+                                    {!saving && <Signal size={16} />}
+                                    {saving ? 'Activating...' : 'Activate SIM'}
                                 </button>
                             )}
                             {!isLifecycle && canRecordPayment && closePayment && (
@@ -795,6 +828,9 @@ const DealerSimActivationEditModal = ({
             {loading && <p>Loading SIM activation details...</p>}
             {error && <div className="alert alert-danger" role="alert">{error}</div>}
             {!loading && !allocation && !error && <div className="alert alert-danger">SIM activation details are unavailable.</div>}
+            {!loading && allocation && isActivationMode && !isAvailable && (
+                <div className="alert alert-warning" role="alert">This SIM is no longer available for activation. Refresh the list and try again.</div>
+            )}
             {allocation && form && (isLifecycle ? (
                 <>
                     <div className="sim-activation-modal-grid">
@@ -860,8 +896,8 @@ const DealerSimActivationEditModal = ({
                                 </FilterSelect>
                             ) : <input className="form-control" value={allocation.validity_months ? `${allocation.validity_months} Months` : '-'} readOnly />}
                         </div>
-                        <div className="form-group"><label className="form-label">Next Renewal Date</label><input className="form-control" value={canEditActivationDetails || isAvailable ? calculateExpiry(form.activation_date, form.sim_validity_id) : formatDate(allocation.expiry_date)} readOnly /></div>
-                        <div className="form-group"><label className="form-label">Expiry Date</label><input className="form-control" value={canEditActivationDetails ? calculateExpiry(form.activation_date, form.sim_validity_id) : formatDate(allocation.expiry_date)} readOnly /></div>
+                        <div className="form-group"><label className="form-label">Next Renewal Date</label><input className="form-control" value={expiryPreview} readOnly /></div>
+                        <div className="form-group"><label className="form-label">Expiry Date</label><input className="form-control" value={expiryPreview} readOnly /></div>
                         {hasDeactivationDate && (
                             <div className="form-group">
                                 <label className="form-label">Deactivation Date</label>

@@ -539,6 +539,7 @@ CREATE TABLE IF NOT EXISTS sims (
 
 CREATE TABLE IF NOT EXISTS dealers (
     id INT AUTO_INCREMENT PRIMARY KEY,
+    dealer_code VARCHAR(16) NOT NULL,
     dealer_name VARCHAR(100) NOT NULL,
     mobile_no VARCHAR(15) NOT NULL,
     alternate_mobile_no VARCHAR(10) DEFAULT NULL,
@@ -550,6 +551,7 @@ CREATE TABLE IF NOT EXISTS dealers (
     notes TEXT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    , UNIQUE KEY dealer_code_unique (dealer_code)
     , UNIQUE KEY dealer_mobile_unique (mobile_no)
     , UNIQUE KEY dealer_name_unique (dealer_name)
 );
@@ -565,6 +567,7 @@ CREATE TABLE IF NOT EXISTS dealer_software (
 
 CREATE TABLE IF NOT EXISTS technicians (
     id INT AUTO_INCREMENT PRIMARY KEY,
+    technician_code VARCHAR(16) NOT NULL,
     technician_name VARCHAR(100) NOT NULL,
     mobile_no VARCHAR(15) NOT NULL,
     alternate_mobile_no VARCHAR(10) DEFAULT NULL,
@@ -573,9 +576,18 @@ CREATE TABLE IF NOT EXISTS technicians (
     notes TEXT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    , UNIQUE KEY technician_code_unique (technician_code)
     , UNIQUE KEY technician_mobile_unique (mobile_no)
     , UNIQUE KEY technician_name_unique (technician_name)
 );
+
+CREATE TABLE IF NOT EXISTS personnel_display_id_sequences (
+    personnel_type ENUM('dealer', 'technician') NOT NULL PRIMARY KEY,
+    next_value INT UNSIGNED NOT NULL
+);
+
+INSERT IGNORE INTO personnel_display_id_sequences (personnel_type, next_value)
+VALUES ('dealer', 1), ('technician', 1);
 
 -- =====================================================
 -- STOCK TABLES
@@ -1732,6 +1744,7 @@ CREATE TABLE IF NOT EXISTS support_tickets (
     customer_id INT NOT NULL,
     vehicle_id INT DEFAULT NULL,
     issue TEXT NOT NULL,
+    details_completed TINYINT(1) NOT NULL DEFAULT 1,
     priority ENUM('Low', 'Medium', 'High', 'Urgent') NOT NULL DEFAULT 'Medium',
     assigned_to_user_id INT DEFAULT NULL,
     status ENUM('Open', 'Assigned', 'In Progress', 'Resolved', 'Closed') NOT NULL DEFAULT 'Open',
