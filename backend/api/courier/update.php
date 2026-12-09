@@ -70,7 +70,8 @@ try {
         : json_decode((string)($existing['new_customer_data'] ?? ''), true);
     validateCourierPaymentWorkflow(
         $paymentWorkflowData,
-        (string)($data->courier_to_person ?? $existing['courier_to_person'])
+        (string)($data->courier_to_person ?? $existing['courier_to_person']),
+        $conn
     );
 } catch (InvalidArgumentException $e) {
     $conn->rollback();

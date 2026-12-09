@@ -177,7 +177,8 @@ if ($courier_to_person !== 'Customer' && isset($data->new_customer_data) && is_o
 try {
     validateCourierPaymentWorkflow(
         $newCustomerData ? json_decode(json_encode($newCustomerData), true) : null,
-        $courier_to_person
+        $courier_to_person,
+        $conn
     );
 } catch (InvalidArgumentException $e) {
     $conn->close();
