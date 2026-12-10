@@ -3,6 +3,7 @@
 require_once '../../../config/database.php';
 require_once '../../../utils/response.php';
 require_once '../../../utils/audit.php';
+require_once '../../../utils/sim_type.php';
 require_once '../../../middleware/auth.php';
 require_once '../../../utils/customer_payment_verification.php';
 
@@ -72,6 +73,8 @@ $simNo2 = trim(
 $validityId = isset($data->validity_id)
     ? (int) $data->validity_id
     : 0;
+$voiceSim1 = filter_var($data->voice_sim_1 ?? false, FILTER_VALIDATE_BOOLEAN);
+$voiceSim2 = filter_var($data->voice_sim_2 ?? false, FILTER_VALIDATE_BOOLEAN);
 
 
 /*
@@ -146,6 +149,14 @@ if ($simNo2 !== '') {
 
 if ($validityId <= 0) {
     sendResponse(false, 'Validity is required.', [], [], 400);
+}
+
+if ($voiceSim1 && $simNo1 === '') {
+    sendResponse(false, 'SIM No 1 is required to convert it to Voice.', [], [], 400);
+}
+
+if ($voiceSim2 && $simNo2 === '') {
+    sendResponse(false, 'SIM No 2 is required to convert it to Voice.', [], [], 400);
 }
 
 
@@ -377,6 +388,13 @@ try {
             && !($assetStatus === 'reserved' && $reservedForVerification)) {
             throw new Exception($unavailableMessage);
         }
+    }
+
+    if ($voiceSim1 && $newSimId1) {
+        convertSimToVoice($conn, (int) $newSimId1);
+    }
+    if ($voiceSim2 && $newSimId2) {
+        convertSimToVoice($conn, (int) $newSimId2);
     }
     $ownerKey = static function ($asset) {
         return !empty($asset['owner_type']) && (int) ($asset['owner_id'] ?? 0) > 0

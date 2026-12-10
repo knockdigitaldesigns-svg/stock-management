@@ -53,16 +53,6 @@ if ($techRes) {
     }
 }
 
-// 2.5 Fetch Customers
-$custSql = "SELECT id, platform_id, username, primary_mobile_no AS mobile_no, email, secondary_mobile_no, location, pincode, status FROM customers ORDER BY username ASC";
-$custRes = $conn->query($custSql);
-$customers = [];
-if ($custRes) {
-    while ($row = $custRes->fetch_assoc()) {
-        $customers[] = $row;
-    }
-}
-
 // 3. Fetch Device Models (from device_types)
 $modelsRes = $conn->query("SELECT id, device_type FROM device_types ORDER BY device_type ASC");
 $deviceModels = [];
@@ -238,7 +228,6 @@ $conn->close();
 sendResponse(true, "Available stock fetched successfully", [
     "dealers" => $dealers,
     "technicians" => $technicians,
-    "customers" => $customers,
     "device_models" => $deviceModels,
     "available_imeis" => $availableImeis,
     "sim_types" => $simTypes,

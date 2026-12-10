@@ -3,6 +3,116 @@
 require_once __DIR__ . '/customer_payment_verification.php';
 require_once __DIR__ . '/courier_customer_validation.php';
 
+function resolveCourierReplacementContext(mysqli $conn, array $submissionData): ?array
+{
+    if (($submissionData['source'] ?? '') !== 'courier') {
+        return null;
+    }
+
+    $context = $submissionData['replacement_courier'] ?? null;
+    if (is_array($context)
+        && (int) ($context['replacement_submission_id'] ?? 0) > 0
+        && (int) ($context['customer_id'] ?? 0) > 0
+        && (int) ($context['vehicle_id'] ?? 0) > 0) {
+        return [
+            'replacement_submission_id' => (int) $context['replacement_submission_id'],
+            'customer_id' => (int) $context['customer_id'],
+            'vehicle_id' => (int) $context['vehicle_id'],
+            'courier_request_id' => (int) ($context['courier_request_id'] ?? 0)
+        ];
+    }
+
+    $requestIds = array_values(array_unique(array_filter(
+        array_map('intval', is_array($submissionData['courier_request_ids'] ?? null)
+            ? $submissionData['courier_request_ids']
+            : []),
+        static function (int $requestId): bool {
+            return $requestId > 0;
+        }
+    )));
+    $customerId = (int) ($submissionData['existing_customer_id'] ?? 0);
+    if (count($requestIds) !== 1 || $customerId <= 0) {
+        return null;
+    }
+
+    $requestStmt = $conn->prepare(
+        'SELECT customer_id, device_id, sim_id, new_customer_data
+         FROM courier_requests WHERE id = ? LIMIT 1'
+    );
+    if (!$requestStmt) {
+        throw new RuntimeException('Unable to prepare replacement courier lookup.');
+    }
+    $requestStmt->bind_param('i', $requestIds[0]);
+    if (!$requestStmt->execute()) {
+        $requestStmt->close();
+        throw new RuntimeException('Unable to load replacement courier details.');
+    }
+    $request = $requestStmt->get_result()->fetch_assoc();
+    $requestStmt->close();
+    if (!$request || (int) ($request['customer_id'] ?? 0) !== $customerId) {
+        return null;
+    }
+
+    $workflow = json_decode((string) ($request['new_customer_data'] ?? ''), true);
+    $vehicle = is_array($workflow['step2'] ?? null) ? $workflow['step2'] : [];
+    $vehicleId = (int) ($vehicle['vehicle_record_id'] ?? 0);
+    if ($vehicleId <= 0) {
+        return null;
+    }
+
+    $replacementStmt = $conn->prepare(
+        'SELECT id, status, submission_data
+         FROM customer_payment_verification_submissions
+         WHERE existing_customer_id = ?
+         ORDER BY id DESC LIMIT 100'
+    );
+    if (!$replacementStmt) {
+        throw new RuntimeException('Unable to prepare replacement verification lookup.');
+    }
+    $replacementStmt->bind_param('i', $customerId);
+    if (!$replacementStmt->execute()) {
+        $replacementStmt->close();
+        throw new RuntimeException('Unable to load the linked replacement verification.');
+    }
+    $result = $replacementStmt->get_result();
+    $match = null;
+    while ($candidate = $result->fetch_assoc()) {
+        $data = json_decode((string) $candidate['submission_data'], true);
+        $replacement = is_array($data['replacement'] ?? null) ? $data['replacement'] : [];
+        if (($data['source'] ?? '') !== 'customer_vehicle_replacement'
+            || empty($replacement['via_courier'])
+            || (int) ($replacement['vehicle_id'] ?? 0) !== $vehicleId) {
+            continue;
+        }
+
+        $replacementType = (string) ($replacement['replacement_type'] ?? '');
+        $changesDevice = in_array($replacementType, ['Device Change', 'Both Change (Device + SIM)'], true);
+        $changesSim = in_array($replacementType, ['SIM Change', 'Both Change (Device + SIM)'], true);
+        $deviceMatches = $changesDevice
+            ? (int) ($request['device_id'] ?? 0) > 0
+                && (string) ($replacement['new_imei_no'] ?? '') === (string) ($vehicle['imei_no'] ?? '')
+            : (int) ($request['device_id'] ?? 0) === 0;
+        $simMatches = $changesSim
+            ? (int) ($request['sim_id'] ?? 0) > 0
+                && (string) ($replacement['new_sim_no_1'] ?? '') === (string) ($vehicle['sim_no_1'] ?? '')
+            : (int) ($request['sim_id'] ?? 0) === 0;
+        if (!$deviceMatches || !$simMatches) {
+            continue;
+        }
+
+        $match = [
+            'replacement_submission_id' => (int) $candidate['id'],
+            'customer_id' => $customerId,
+            'vehicle_id' => $vehicleId,
+            'courier_request_id' => $requestIds[0],
+            'replacement_status' => (string) $candidate['status']
+        ];
+        break;
+    }
+    $replacementStmt->close();
+    return $match;
+}
+
 function createCourierCustomerVerification(mysqli $conn, array $courierRows, int $submitterUserId): int
 {
     if (!$courierRows) {
@@ -74,16 +184,27 @@ function createCourierCustomerVerification(mysqli $conn, array $courierRows, int
         $requestIds[] = (int) $row['id'];
     }
     $requestIds = array_values(array_unique($requestIds));
+    $isVehicleReplacement = ($workflow['source'] ?? '') === 'customer_vehicle_replacement'
+        && is_array($workflow['replacement'] ?? null);
 
     $submission = [
-        'source' => 'courier',
+        'source' => $isVehicleReplacement ? 'customer_vehicle_replacement' : 'courier',
         'existing_customer_id' => $customerId ?: null,
         'customer_changed' => $customerId > 0 && !empty($workflow['step1']),
         'step1' => $customer,
         'customer' => $customer,
         'courier_request_ids' => $requestIds,
     ];
-
+    if ($isVehicleReplacement) {
+        if (count($requestIds) !== 1 || $customerId <= 0) {
+            throw new InvalidArgumentException('A replacement courier verification must link to one existing customer request.');
+        }
+        $submission['courier_request_id'] = $requestIds[0];
+        $submission['replacement'] = $workflow['replacement'];
+        $submission['replacement_display'] = is_array($workflow['replacement_display'] ?? null)
+            ? $workflow['replacement_display']
+            : [];
+    }
     if (isset($workflow['vehicles']) && is_array($workflow['vehicles'])) {
         $vehicleDataList = $workflow['vehicles'];
         $vehicleCount = filter_var(

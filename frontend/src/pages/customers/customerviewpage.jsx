@@ -776,6 +776,7 @@ const CustomerViewPage = () => {
                     setReplacementForms({
                         [replacementVehicle.id]: {
                             replacement_type: resumedReplacement.replacement_type || '',
+                            via_courier: Boolean(resumedReplacement.via_courier),
                             request_key: createPaymentRequestKey(),
                             new_imei_no: resumedReplacement.new_imei_no || '',
                             new_sim_no_1: resumedReplacement.new_sim_no_1 || '',
@@ -1940,6 +1941,7 @@ const CustomerViewPage = () => {
                     vehicle_id: vehicleId,
                     request_key: replacementForm.request_key || createPaymentRequestKey(),
                     replacement_type: replacementForm.replacement_type,
+                    via_courier: Boolean(replacementForm.via_courier),
                     new_imei_no: String(replacementForm.new_imei_no || '').trim(),
                     new_sim_no_1: String(replacementForm.new_sim_no_1 || '').trim(),
                     installation_person_type: requiresReactivation ? replacementForm.installation_person_type : '',
@@ -2769,6 +2771,7 @@ const CustomerViewPage = () => {
                                             [vehicle.id]: {
                                                 ...previous[vehicle.id],
                                                 replacement_type: value,
+                                                via_courier: previous[vehicle.id]?.via_courier ?? false,
                                                 replacement_total_amount: previous[vehicle.id]?.replacement_type === 'Both Change (Device + SIM)'
                                                     && value !== 'Both Change (Device + SIM)'
                                                     ? getReplacementTotalAmount(previous[vehicle.id])
@@ -2789,6 +2792,16 @@ const CustomerViewPage = () => {
                                         getLabel={(option) => option}
                                         placeholder="No replacement"
                                     />
+                                    {replacementForms[vehicle.id]?.replacement_type && (
+                                        <label style={{ display: 'block', marginTop: '12px' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={Boolean(replacementForms[vehicle.id]?.via_courier)}
+                                                onChange={(event) => updateReplacementField(vehicle.id, 'via_courier', event.target.checked)}
+                                            />
+                                            {' '}Via Courier
+                                        </label>
+                                    )}
                                     {replacementForms[vehicle.id]?.replacement_type && (
                                         <>
                                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', margin: '14px 0' }}>
