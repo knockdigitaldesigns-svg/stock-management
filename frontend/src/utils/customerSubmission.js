@@ -235,6 +235,8 @@ export const commitCustomerSubmission = async (submission, submissionId, onProgr
                 imei_no: vehicle.imei_no,
                 sim_no_1: vehicle.sim_no_1,
                 sim_no_2: vehicle.sim_no_2 || null,
+                voice_sim_1: Boolean(vehicle.voice_sim_1),
+                voice_sim_2: Boolean(vehicle.voice_sim_2),
                 device_model_id: Number(vehicle.device_model_id),
                 validity_id: Number(vehicle.validity_id || vehicle.validity_months)
             };

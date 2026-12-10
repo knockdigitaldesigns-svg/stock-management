@@ -1,6 +1,7 @@
 <?php
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
+require_once '../../utils/sim_type.php';
 require_once '../../utils/date.php';
 require_once '../../utils/audit.php';
 require_once '../../middleware/auth.php';
@@ -234,10 +235,12 @@ if ($asset_type === 'sim' || $asset_type === 'both') {
         foreach ($data->sims as $simObj) {
             $sType = trim((string)($simObj->sim_type ?? ''));
             $sId = (int)($simObj->sim_id ?? 0);
+            $voiceSim = filter_var($simObj->voice_sim ?? false, FILTER_VALIDATE_BOOLEAN);
             if (!empty($sType) && $sId > 0) {
                 $simItems[] = [
                     'sim_type' => $sType,
                     'sim_id' => $sId,
+                    'voice_sim' => $voiceSim,
                     'vehicle_index' => (int)($simObj->vehicle_index ?? -1)
                 ];
             }
@@ -352,6 +355,7 @@ $validatedSims = [];
 foreach ($simItems as $idx => $sItem) {
     $sId = $sItem['sim_id'];
     $sType = $sItem['sim_type'];
+    $voiceSim = filter_var($sItem['voice_sim'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
     $simCheck = $conn->prepare("
         SELECT id, status, sim_no, sim_type 
@@ -392,9 +396,10 @@ foreach ($simItems as $idx => $sItem) {
     }
 
     $validatedSims[] = [
-        'sim_type' => $sType,
+        'sim_type' => $voiceSim ? 'Voice' : $sType,
         'sim_id' => $sId,
-        'sim_no' => $simResult['sim_no']
+        'sim_no' => $simResult['sim_no'],
+        'voice_sim' => $voiceSim
     ];
 }
 
@@ -402,6 +407,12 @@ foreach ($simItems as $idx => $sItem) {
 $conn->begin_transaction();
 
 try {
+    foreach ($validatedSims as $validatedSim) {
+        if ($validatedSim['voice_sim']) {
+            convertSimToVoice($conn, (int) $validatedSim['sim_id']);
+        }
+    }
+
     $requested_by_user_id = (int)($currentUser['user_id'] ?? 0);
     $requested_by_name = (string)($currentUser['username'] ?? 'Admin');
 

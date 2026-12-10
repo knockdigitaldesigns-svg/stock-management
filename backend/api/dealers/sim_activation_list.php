@@ -3,7 +3,9 @@ require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../utils/renewal_history.php';
 require_once '../../utils/renewal_undo.php';
+require_once '../../utils/dealer_sim_activation.php';
 require_once '../../middleware/auth.php';
+require_once '../renewals/common.php';
 
 handlePreflight();
 $currentUser = authenticate();
@@ -63,6 +65,13 @@ if (!$expireStmt || !$expireStmt->execute()) {
     sendResponse(false, 'Failed to update expired dealer SIM statuses: ' . $error, [], [], 500);
 }
 $expireStmt->close();
+
+try {
+    syncDealerSimLifecycle($conn, renewalSettings($conn));
+} catch (Throwable $error) {
+    $conn->close();
+    sendResponse(false, 'Failed to synchronize dealer SIM lifecycle statuses: ' . $error->getMessage(), [], [], 500);
+}
 
 $renewalDateSelect = "sa.sim_expiry_date AS renewal_date";
 

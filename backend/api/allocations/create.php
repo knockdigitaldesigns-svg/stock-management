@@ -6,6 +6,7 @@ require_once '../../utils/dealer_threshold.php';
 require_once '../../middleware/auth.php';
 require_once '../../utils/payment_modes.php';
 require_once '../../utils/transaction_ids.php';
+require_once '../../utils/sim_type.php';
 
 handlePreflight();
 
@@ -242,6 +243,7 @@ try {
             $sim_id = (int) ($sim->id ?? 0);
             $sim_amount = is_numeric($sim->amount ?? null) ? (float) $sim->amount : 0.0;
             $sim_allocation_date = trim((string) ($sim->allocation_date ?? $allocation_date));
+            $voice_sim = filter_var($sim->voice_sim ?? false, FILTER_VALIDATE_BOOLEAN);
             $notes = trim((string) ($sim->notes ?? ''));
             if ($sim_id <= 0 || $sim_allocation_date === '') throw new Exception('Invalid SIM allocation row.');
             if (isFutureDate($sim_allocation_date)) throw new Exception('Future dates are not allowed.');
@@ -275,6 +277,10 @@ try {
                 throw new Exception("SIM ID $sim_id is already allocated or unavailable.");
             }
             $checkSim->close();
+
+            if ($owner_type === 'dealer' && $voice_sim) {
+                convertSimToVoice($conn, $sim_id);
+            }
 
             // 2. Insert Allocation
             $rowPaid = min($remaining_paid, $sim_amount); $remaining_paid -= $rowPaid; $rowPending = $sim_amount - $rowPaid; $rowStatus = $sim_amount <= 0 ? 'Not Paid' : ($rowPending <= 0 ? 'Paid' : ($rowPaid > 0 ? 'Partially Paid' : 'Not Paid'));

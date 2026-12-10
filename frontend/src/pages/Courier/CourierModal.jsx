@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import api from '../../services/api';
 import SearchableDropdown from '../../components/SearchableDropdown/SearchableDropdown';
 import Modal from '../../components/Modal/Modal';
@@ -510,7 +510,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
     // SIM Fields
     const [simCount, setSimCount]               = useState(1);
     const [simRows, setSimRows]                 = useState([
-        { id: 1, sim_type: '', sim_id: '', vehicle_index: 0 }
+        { id: 1, sim_type: '', sim_id: '', voice_sim: false, vehicle_index: 0 }
     ]);
 
     // Shared / Metadata Fields
@@ -525,6 +525,9 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
     const [dealersList, setDealersList]         = useState([]);
     const [techniciansList, setTechniciansList] = useState([]);
     const [customersList, setCustomersList]     = useState([]);
+    const [customerLookupLoading, setCustomerLookupLoading] = useState(false);
+    const customerSearchTimeoutRef = useRef(null);
+    const customerSearchRequestRef = useRef(0);
     const [deviceModels, setDeviceModels]       = useState([]);
     const [allAvailableImeis, setAllAvailableImeis] = useState([]);
     const [simTypesList, setSimTypesList]       = useState([]);
@@ -665,7 +668,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
         setVehicleForms([createCourierVehicleForm()]);
         populateDeliveryAddress('Customer', value);
         try {
-            const response = await api.get(`/customers/details.php?customer_id=${encodeURIComponent(value)}`);
+            const response = await api.get(`/courier/customer_lookup.php?customer_id=${encodeURIComponent(value)}`);
             if (!response.data?.success) {
                 throw new Error(response.data?.message || 'Failed to load the selected customer details.');
             }
@@ -887,6 +890,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                         id: Date.now() + i,
                         sim_type: '',
                         sim_id: '',
+                        voice_sim: false,
                         vehicle_index: 0
                     });
                 }
@@ -919,6 +923,12 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
         );
     };
 
+    const handleRowVoiceSimChange = (index, checked) => {
+        setSimRows((prev) =>
+            prev.map((row, idx) => idx === index ? { ...row, voice_sim: checked } : row)
+        );
+    };
+
     // Load available stock and master data
     useEffect(() => {
         const fetchStockData = async () => {
@@ -929,7 +939,6 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                     const data = res.data.data;
                     setDealersList(data.dealers || []);
                     setTechniciansList(data.technicians || []);
-                    setCustomersList(data.customers || []);
                     setDeviceModels(data.device_models || []);
                     setAllAvailableImeis(data.available_imeis || []);
                     setSimTypesList(data.sim_types || []);
@@ -956,6 +965,11 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             fetchStockData();
         }
     }, [isOpen]);
+
+    useEffect(() => () => {
+        if (customerSearchTimeoutRef.current) clearTimeout(customerSearchTimeoutRef.current);
+        customerSearchRequestRef.current += 1;
+    }, []);
 
     // Populate edit data
     useEffect(() => {
@@ -1074,7 +1088,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             } else if (toPerson === 'Customer') {
                 setSelectedCustomer(editData.customer_id ? String(editData.customer_id) : '');
                 if (editData.customer_id) {
-                    api.get(`/customers/details.php?customer_id=${encodeURIComponent(editData.customer_id)}`)
+                    api.get(`/courier/customer_lookup.php?customer_id=${encodeURIComponent(editData.customer_id)}`)
                         .then((response) => {
                             if (response.data?.success) {
                                 const details = response.data?.data || {};
@@ -1147,6 +1161,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                     id: 1,
                     sim_type: editData.sim_type || '',
                     sim_id: editData.sim_id ? String(editData.sim_id) : '',
+                    voice_sim: false,
                     vehicle_index: Number(editData.sim_vehicle_index || 0)
                 }
             ]);
@@ -1193,7 +1208,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                 { id: 1, device_model_id: '', device_id: '', vehicle_index: 0 }
             ]);
             setSimRows([
-                { id: 1, sim_type: '', sim_id: '', vehicle_index: 0 }
+                { id: 1, sim_type: '', sim_id: '', voice_sim: false, vehicle_index: 0 }
             ]);
             setSoftware('');
             setCourierDate(getTodayDate());
@@ -1219,9 +1234,40 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
         { value: '__create_new__', label: '+ Create New Customer' },
         ...customersList.map((c) => ({
             value: String(c.id),
-            label: `${c.username}${c.status ? ` - ${c.status}` : ''}`
+            label: `${c.username}${c.mobile_no ? ` - ${c.mobile_no}` : ''}${c.status ? ` - ${c.status}` : ''}`
         }))
     ];
+
+    const handleCustomerSearch = (search) => {
+        if (customerSearchTimeoutRef.current) clearTimeout(customerSearchTimeoutRef.current);
+        const requestId = ++customerSearchRequestRef.current;
+        const trimmedSearch = search.trim();
+        if (!trimmedSearch) {
+            setCustomerLookupLoading(false);
+            return;
+        }
+
+        setCustomerLookupLoading(true);
+        customerSearchTimeoutRef.current = setTimeout(async () => {
+            try {
+                const response = await api.get('/courier/customer_lookup.php', {
+                    params: { search: trimmedSearch }
+                });
+                if (requestId === customerSearchRequestRef.current) {
+                    setCustomersList(response.data?.data?.customers || []);
+                }
+            } catch (lookupError) {
+                if (requestId === customerSearchRequestRef.current) {
+                    setCustomersList([]);
+                    triggerError(lookupError.response?.data?.message || 'Unable to search customers.');
+                }
+            } finally {
+                if (requestId === customerSearchRequestRef.current) {
+                    setCustomerLookupLoading(false);
+                }
+            }
+        }, 250);
+    };
 
     // Auto-select software when dealer is chosen
     const currentDealer = dealersList.find(d => String(d.id) === String(selectedDealer));
@@ -1572,6 +1618,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                 ? simRows.map(r => ({
                     sim_type: r.sim_type,
                     sim_id: Number(r.sim_id),
+                    voice_sim: Boolean(r.voice_sim),
                     vehicle_index: Number(r.vehicle_index)
                 }))
                 : [];
@@ -1819,6 +1866,8 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                 options={customerOptions}
                                 value={selectedCustomer}
                                 onChange={handleCustomerSelection}
+                                onSearchChange={handleCustomerSearch}
+                                loading={customerLookupLoading}
                                 placeholder="Search & select customer or create new..."
                                 disabled={(isEdit && (!isApproved || isVerificationLinked)) || saving}
                             />
@@ -2759,6 +2808,15 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                                         disabled={isVerificationLinked || saving || rowSimOptions.length === 0}
                                                     />
                                                 )}
+                                                <label style={{ display: 'block', marginTop: '8px' }}>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={Boolean(row.voice_sim)}
+                                                        onChange={(event) => handleRowVoiceSimChange(index, event.target.checked)}
+                                                        disabled={isVerificationLinked || saving}
+                                                    />
+                                                    {' '}Voice SIM
+                                                </label>
                                             </div>
                                             {showCustomerWorkflowSections && (
                                                 <div className="col-md-6 mb-2">

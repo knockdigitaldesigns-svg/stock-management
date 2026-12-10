@@ -3,6 +3,7 @@
 require_once '../../../config/database.php';
 require_once '../../../utils/response.php';
 require_once '../../../utils/audit.php';
+require_once '../../../utils/sim_type.php';
 require_once '../../../middleware/auth.php';
 
 handlePreflight();
@@ -56,6 +57,8 @@ $validityId = isset($data->validity_id) ? (int) $data->validity_id : 0;
 $validityMonthsParam = isset($data->validity_months) ? (int) $data->validity_months : 0;
 $appendVehicle = filter_var($data->append_vehicle ?? false, FILTER_VALIDATE_BOOLEAN);
 $verificationSubmissionId = max(0, (int) ($data->verification_submission_id ?? 0));
+$voiceSim1 = filter_var($data->voice_sim_1 ?? false, FILTER_VALIDATE_BOOLEAN);
+$voiceSim2 = filter_var($data->voice_sim_2 ?? false, FILTER_VALIDATE_BOOLEAN);
 
 /*
 |--------------------------------------------------------------------------
@@ -108,6 +111,14 @@ if ($simNo2 !== '') {
 
 if ($validityId <= 0 && $validityMonthsParam <= 0) {
     sendResponse(false, 'Validity is required.', [], [], 400);
+}
+
+if ($voiceSim1 && $simNo1 === '') {
+    sendResponse(false, 'SIM No 1 is required to convert it to Voice.', [], [], 400);
+}
+
+if ($voiceSim2 && $simNo2 === '') {
+    sendResponse(false, 'SIM No 2 is required to convert it to Voice.', [], [], 400);
 }
 
 /*
@@ -714,6 +725,13 @@ try {
     }
     if ($sim1OwnerKey && $sim2OwnerKey && $sim1OwnerKey !== $sim2OwnerKey) {
         throw new Exception('SIM No 1 and SIM No 2 must belong to the same current owner.');
+    }
+
+    if ($voiceSim1) {
+        convertSimToVoice($conn, $simId1);
+    }
+    if ($voiceSim2) {
+        convertSimToVoice($conn, (int) $simId2);
     }
 
     /*

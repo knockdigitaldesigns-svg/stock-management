@@ -26,6 +26,8 @@ const initialForm = {
     imei_no: '',
     sim_no_1: '',
     sim_no_2: '',
+    voice_sim_1: false,
+    voice_sim_2: false,
     device_model_id: '',
     validity_id: ''
 };
@@ -622,6 +624,12 @@ const CustomerVehicleDetailsPage = () => {
                 vehicle.sim_no_2 ??
                 '',
 
+            voice_sim_1:
+                Boolean(vehicle.voice_sim_1),
+
+            voice_sim_2:
+                Boolean(vehicle.voice_sim_2),
+
             device_model_id:
                 vehicle.device_model_id ??
                 '',
@@ -714,6 +722,12 @@ const CustomerVehicleDetailsPage = () => {
                 sim_no_2:
                     stored.step2.sim_no_2 ??
                     '',
+
+                voice_sim_1:
+                    Boolean(stored.step2.voice_sim_1),
+
+                voice_sim_2:
+                    Boolean(stored.step2.voice_sim_2),
 
                 device_model_id:
                     stored.step2.device_model_id ??
@@ -1324,12 +1338,14 @@ const CustomerVehicleDetailsPage = () => {
 
         const {
             name,
-            value
+            value,
+            checked,
+            type
         } = event.target;
 
 
         let updatedValue =
-            value;
+            type === 'checkbox' ? checked : value;
 
 
         /*
@@ -1779,6 +1795,12 @@ const CustomerVehicleDetailsPage = () => {
                 sim_no_2:
                     form.sim_no_2.trim() ||
                     null,
+
+                voice_sim_1:
+                    Boolean(form.voice_sim_1),
+
+                voice_sim_2:
+                    Boolean(form.voice_sim_2),
 
                 device_model_id:
                     Number(
@@ -2659,6 +2681,16 @@ const CustomerVehicleDetailsPage = () => {
                                     disabled={saving}
                                 />
                                 {simLookup.sim_no_1 && <small style={{ color: simLookup.sim_no_1.startsWith('✕') ? '#dc2626' : '#16a34a', display: 'block', marginTop: '4px' }}>{simLookup.sim_no_1}</small>}
+                                <label style={{ display: 'block', marginTop: '8px' }}>
+                                    <input
+                                        type="checkbox"
+                                        name="voice_sim_1"
+                                        checked={Boolean(form.voice_sim_1)}
+                                        onChange={handleChange}
+                                        disabled={saving}
+                                    />
+                                    {' '}Voice SIM
+                                </label>
 
 
                             </div>
@@ -2693,6 +2725,16 @@ const CustomerVehicleDetailsPage = () => {
                                     disabled={saving}
                                 />
                                 {simLookup.sim_no_2 && <small style={{ color: simLookup.sim_no_2.startsWith('✕') ? '#dc2626' : '#16a34a', display: 'block', marginTop: '4px' }}>{simLookup.sim_no_2}</small>}
+                                <label style={{ display: 'block', marginTop: '8px' }}>
+                                    <input
+                                        type="checkbox"
+                                        name="voice_sim_2"
+                                        checked={Boolean(form.voice_sim_2)}
+                                        onChange={handleChange}
+                                        disabled={saving}
+                                    />
+                                    {' '}Voice SIM
+                                </label>
 
 
                             </div>

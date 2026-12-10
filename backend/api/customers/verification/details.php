@@ -4,6 +4,7 @@ require_once '../../../config/database.php';
 require_once '../../../utils/response.php';
 require_once '../../../utils/customer_payment_verification.php';
 require_once '../../../utils/customer_verification_display.php';
+require_once '../../../utils/courier_customer_verification.php';
 
 function customerVerificationLookup(mysqli $conn, string $table, string $labelColumn, int $id): ?string
 {
@@ -540,6 +541,18 @@ try {
 
 $snapshot = $row['submission_data'];
 $source = (string) ($snapshot['source'] ?? '');
+if ($source === 'courier' && empty($snapshot['legacy_replacement_courier'])) {
+    $replacementContext = resolveCourierReplacementContext($conn, $snapshot);
+    if ($replacementContext) {
+        $snapshot['legacy_replacement_courier'] = [
+            'replacement_submission_id' => (int) $replacementContext['replacement_submission_id'],
+            'customer_id' => (int) $replacementContext['customer_id'],
+            'vehicle_id' => (int) $replacementContext['vehicle_id'],
+            'courier_request_id' => (int) $replacementContext['courier_request_id']
+        ];
+        $row['submission_data'] = $snapshot;
+    }
+}
 $crmInstallationContext = $source === 'crm_installation'
     ? customerVerificationLoadCrmInstallationContext(
         $conn,

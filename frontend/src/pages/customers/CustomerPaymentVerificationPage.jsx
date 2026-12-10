@@ -324,7 +324,49 @@ const CustomerPaymentVerificationPage = () => {
                 throw new Error(decision.data?.message || 'Unable to start approval.');
             }
             approvalStarted = decision.data?.data?.status === 'Applying';
+            const legacyReplacementCourier = submission.submission_data?.source === 'courier'
+                ? submission.submission_data?.legacy_replacement_courier
+                : null;
+            if (legacyReplacementCourier) {
+                const replacementDecision = await api.post('/customers/verification/decide.php', {
+                    submission_id: legacyReplacementCourier.replacement_submission_id,
+                    action: 'approve'
+                });
+                if (!replacementDecision.data?.success) {
+                    throw new Error(replacementDecision.data?.message || 'Unable to start replacement approval.');
+                }
+                const courierRequestIds = submission.submission_data?.courier_request_ids || [];
+                for (const requestId of courierRequestIds) {
+                    const courierApproval = await api.post('/courier/approve.php', {
+                        id: requestId,
+                        verification_submission_id: submission.id
+                    });
+                    if (!courierApproval.data?.success) {
+                        throw new Error(courierApproval.data?.message || 'Unable to allocate the delivered replacement assets.');
+                    }
+                }
+                const replacement = await api.post('/customers/replacements/create.php', {
+                    action: 'apply',
+                    submission_id: legacyReplacementCourier.replacement_submission_id
+                });
+                if (!replacement.data?.success) {
+                    throw new Error(replacement.data?.message || 'Unable to apply the linked vehicle replacement.');
+                }
+                return { outcome: 'approved' };
+            }
             if (submission.submission_data?.source === 'customer_vehicle_replacement') {
+                if (submission.submission_data?.replacement?.via_courier) {
+                    const courierRequestIds = submission.submission_data?.courier_request_ids || [];
+                    for (const requestId of courierRequestIds) {
+                        const courierApproval = await api.post('/courier/approve.php', {
+                            id: requestId,
+                            verification_submission_id: submission.id
+                        });
+                        if (!courierApproval.data?.success) {
+                            throw new Error(courierApproval.data?.message || 'Unable to allocate the delivered replacement assets.');
+                        }
+                    }
+                }
                 const applied = await api.post('/customers/replacements/create.php', {
                     action: 'apply',
                     submission_id: submission.id
@@ -401,11 +443,18 @@ const CustomerPaymentVerificationPage = () => {
                 || 'Unable to complete verification approval.';
             if (
                 approvalStarted
-                && submission.submission_data?._reopened_approved_verification
+                && (
+                    submission.submission_data?._reopened_approved_verification
+                    || submission.submission_data?.legacy_replacement_courier
+                    || (
+                        submission.submission_data?.source === 'customer_vehicle_replacement'
+                        && submission.submission_data?.replacement?.via_courier
+                    )
+                )
             ) {
                 return {
                     outcome: 'failed',
-                    reason: `${failureReason} The existing approval is being preserved; retry approval after resolving the issue.`
+                    reason: `${failureReason} The approval is being preserved; retry after resolving the issue.`
                 };
             }
             if (!approvalStarted || !failureReason.trim()) {

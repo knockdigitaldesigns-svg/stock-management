@@ -7,6 +7,7 @@ require_once '../../../utils/payment_modes.php';
 require_once '../../../utils/transaction_ids.php';
 require_once '../../../middleware/auth.php';
 require_once '../../../utils/customer_payment_verification.php';
+require_once '../../../utils/courier_customer_verification.php';
 require_once '../../renewals/common.php';
 
 function getCustomerReplacementRenewal(mysqli $conn, int $vehicleId, bool $forUpdate = false): ?array
@@ -164,6 +165,7 @@ if ($isApprovalApply) {
 
 $vehicleId = (int) ($data['vehicle_id'] ?? 0);
 $replacementType = trim((string) ($data['replacement_type'] ?? ''));
+$viaCourier = filter_var($data['via_courier'] ?? false, FILTER_VALIDATE_BOOLEAN);
 $requestKey = trim((string) ($data['request_key'] ?? ''));
 $newDeviceModelId = (int) ($data['new_device_model_id'] ?? 0);
 $newImeiNo = trim((string) ($data['new_imei_no'] ?? ''));
@@ -295,7 +297,7 @@ $resolveAsset = static function (mysqli $conn, string $table, string $numberColu
                    CASE WHEN EXISTS (SELECT 1 FROM customer_vehicle_details cvd WHERE {$assignmentSql})
                           OR {$usageSql}
                         THEN 'used' ELSE a.status END AS status,
-                   " . ($table === 'devices' ? 'a.device_model_id,' : '') . "
+                   " . ($table === 'devices' ? 'a.device_model_id,' : 'a.sim_type,') . "
                    sa.owner_type, sa.owner_id,
                    (SELECT installation_status FROM dealers WHERE id = sa.owner_id AND sa.owner_type = 'dealer' LIMIT 1) AS owner_installation_status
             FROM {$table} a
@@ -326,7 +328,12 @@ $ownerKey = static function (?array $asset): ?string {
         : null;
 };
 
-$requireUsableAsset = static function (?array $asset, string $label): void {
+$requireUsableAsset = static function (
+    ?array $asset,
+    string $label,
+    bool $reservedForCourier = false,
+    int $courierCustomerId = 0
+): void {
     if (!$asset) {
         throw new InvalidArgumentException("Selected {$label} was not found in stock.");
     }
@@ -337,11 +344,16 @@ $requireUsableAsset = static function (?array $asset, string $label): void {
     if ($status === 'allocated') {
         $ownerType = strtolower(trim((string) ($asset['owner_type'] ?? '')));
         $ownerStatus = strtolower(trim((string) ($asset['owner_installation_status'] ?? '')));
-        if ((int) ($asset['owner_id'] ?? 0) <= 0
-            || ($ownerType !== 'technician' && !($ownerType === 'dealer' && in_array($ownerStatus, ['onsite', 'offsite'], true)))) {
+        $allocatedToCourierCustomer = $courierCustomerId > 0
+            && $ownerType === 'customer'
+            && (int) ($asset['owner_id'] ?? 0) === $courierCustomerId;
+        $eligibleInstallationOwner = $ownerType === 'technician'
+            || ($ownerType === 'dealer' && in_array($ownerStatus, ['onsite', 'offsite'], true));
+        if (!$allocatedToCourierCustomer
+            && ((int) ($asset['owner_id'] ?? 0) <= 0 || !$eligibleInstallationOwner)) {
             throw new InvalidArgumentException("Selected {$label} is not available for installation.");
         }
-    } elseif ($status !== 'available') {
+    } elseif ($status !== 'available' && !($status === 'reserved' && $reservedForCourier)) {
         throw new InvalidArgumentException("Selected {$label} is not available for allocation.");
     }
 };
@@ -372,12 +384,14 @@ try {
         }
     } else {
         $vehicleForSubmissionStmt = $conn->prepare(
-            'SELECT cvd.id, cvd.customer_id, cvd.vehicle_no, cvd.device_model_id,
+            'SELECT cvd.id, cvd.customer_id, cvd.vehicle_no, cvd.vehicle_type_id,
+                    cvd.device_model_id, cvd.validity_months,
                     cvd.imei_no, cvd.sim_no_1, cvd.sim_no_2,
                     old_model.device_type AS old_device_model, c.username,
-                    c.primary_mobile_no
+                    c.primary_mobile_no, c.platform_id, p.platform_name
              FROM customer_vehicle_details cvd
              INNER JOIN customers c ON c.id = cvd.customer_id
+             LEFT JOIN platforms p ON p.id = c.platform_id
              LEFT JOIN device_types old_model ON old_model.id = cvd.device_model_id
              WHERE cvd.id = ? LIMIT 1 FOR UPDATE'
         );
@@ -395,6 +409,19 @@ try {
             throw new InvalidArgumentException('Selected vehicle was not found.');
         }
         $customerIdForSubmission = (int) $vehicleForSubmission['customer_id'];
+        $courierValidityId = 0;
+        $validityMonthsForCourier = (int) ($vehicleForSubmission['validity_months'] ?? 0);
+        if ($validityMonthsForCourier > 0) {
+            $validityIdStmt = $conn->prepare(
+                "SELECT id FROM sim_validities
+                 WHERE months = ? AND LOWER(status) = 'active'
+                 ORDER BY id ASC LIMIT 1"
+            );
+            $validityIdStmt->bind_param('i', $validityMonthsForCourier);
+            $validityIdStmt->execute();
+            $courierValidityId = (int) ($validityIdStmt->get_result()->fetch_assoc()['id'] ?? 0);
+            $validityIdStmt->close();
+        }
         $renewalForSubmission = getCustomerReplacementRenewal($conn, $vehicleId, true);
         $requiresReactivation = strtolower((string) ($renewalForSubmission['sim_status'] ?? '')) === 'deactive';
         $replacementValidityMonths = $requiresReactivation
@@ -440,8 +467,51 @@ try {
             }
             throw new InvalidArgumentException('A replacement for this vehicle is already awaiting Admin verification.');
         }
+        if ($viaCourier) {
+            $pendingCourierStmt = $conn->prepare(
+                "SELECT id, new_customer_data
+                 FROM courier_requests
+                 WHERE customer_id = ? AND courier_to_person = 'Customer'
+                   AND (
+                       approval_status = 'Pending Approval'
+                       OR (approval_status = 'Approved' AND courier_status <> 'Reached')
+                   )
+                 FOR UPDATE"
+            );
+            if (!$pendingCourierStmt) {
+                throw new RuntimeException('Unable to prepare pending replacement courier check.');
+            }
+            $pendingCourierStmt->bind_param('i', $customerIdForSubmission);
+            if (!$pendingCourierStmt->execute()) {
+                $pendingCourierStmt->close();
+                throw new RuntimeException('Unable to check pending replacement courier requests.');
+            }
+            $pendingCourierRows = $pendingCourierStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+            $pendingCourierStmt->close();
+            foreach ($pendingCourierRows as $pendingCourierRow) {
+                $pendingWorkflow = json_decode((string) $pendingCourierRow['new_customer_data'], true);
+                $pendingReplacement = is_array($pendingWorkflow['replacement'] ?? null)
+                    ? $pendingWorkflow['replacement']
+                    : [];
+                if (($pendingWorkflow['source'] ?? '') !== 'customer_vehicle_replacement'
+                    || (int) ($pendingWorkflow['step2']['vehicle_record_id'] ?? 0) !== $vehicleId) {
+                    continue;
+                }
+                if (($pendingReplacement['request_key'] ?? '') === $requestKey) {
+                    $conn->commit();
+                    $conn->close();
+                    sendResponse(true, 'Replacement is already pending courier delivery.', [
+                        'courier_request_id' => (int) $pendingCourierRow['id'],
+                        'status' => 'Pending Courier Approval',
+                        'vehicle_id' => $vehicleId
+                    ]);
+                }
+                throw new InvalidArgumentException('A replacement courier request for this vehicle is already in progress.');
+            }
+        }
 
         $newDeviceModelName = '';
+        $submissionSim = null;
         if ($changesDevice) {
             $submissionDevice = $resolveAsset($conn, 'devices', 'imei_no', $newImeiNo);
             $requireUsableAsset($submissionDevice, 'Device');
@@ -462,6 +532,10 @@ try {
             if ($newDeviceModelName === '') {
                 throw new InvalidArgumentException('Selected replacement Device Model was not found.');
             }
+        }
+        if ($changesSim) {
+            $submissionSim = $resolveAsset($conn, 'sims', 'sim_no', $newSimNo1);
+            $requireUsableAsset($submissionSim, 'SIM');
         }
 
         $installationPersonName = 'Direct';
@@ -521,6 +595,7 @@ try {
             'vehicle_id' => $vehicleId,
             'request_key' => $requestKey,
             'replacement_type' => $replacementType,
+            'via_courier' => $viaCourier,
             'new_device_model_id' => $newDeviceModelId,
             'new_imei_no' => $newImeiNo,
             'new_sim_no_1' => $newSimNo1,
@@ -544,6 +619,7 @@ try {
             'Customer' => (string) $vehicleForSubmission['username'],
             'Vehicle Number' => (string) $vehicleForSubmission['vehicle_no'],
             'Replacement Type' => $replacementType,
+            'Via Courier' => $viaCourier ? 'Yes' : 'No',
             'Existing Device Model' => (string) ($vehicleForSubmission['old_device_model'] ?? '—'),
             'Existing IMEI Number' => (string) $vehicleForSubmission['imei_no'],
             'Existing SIM Number 1' => (string) $vehicleForSubmission['sim_no_1'],
@@ -589,50 +665,214 @@ try {
             'replacement' => $replacementPayload,
             'replacement_display' => $replacementDisplay
         ];
-        $submissionJson = json_encode($submissionData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if ($submissionJson === false || strlen($submissionJson) > 2000000) {
-            throw new RuntimeException('Replacement verification details could not be encoded.');
-        }
         $submitterId = (int) ($currentUser['user_id'] ?? 0);
         if ($submitterId <= 0) {
             throw new RuntimeException('Unable to resolve the replacement submitter.');
         }
-        $submissionStmt = $conn->prepare(
-            "INSERT INTO customer_payment_verification_submissions
-                (submitter_user_id, existing_customer_id, linked_customer_id, linked_vehicle_id,
-                 status, submission_data, submitted_at)
-             VALUES (?, ?, ?, ?, 'Pending Verification', ?, CURRENT_TIMESTAMP)"
-        );
-        if (!$submissionStmt) {
-            throw new RuntimeException('Unable to prepare replacement verification submission.');
-        }
-        $submissionStmt->bind_param(
-            'iiiis',
-            $submitterId,
-            $customerIdForSubmission,
-            $customerIdForSubmission,
-            $vehicleId,
-            $submissionJson
-        );
-        if (!$submissionStmt->execute()) {
+        $newSubmissionId = 0;
+        if (!$viaCourier) {
+            $submissionJson = json_encode($submissionData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            if ($submissionJson === false || strlen($submissionJson) > 2000000) {
+                throw new RuntimeException('Replacement verification details could not be encoded.');
+            }
+            $submissionStmt = $conn->prepare(
+                "INSERT INTO customer_payment_verification_submissions
+                    (submitter_user_id, existing_customer_id, linked_customer_id, linked_vehicle_id,
+                     status, submission_data, submitted_at)
+                 VALUES (?, ?, ?, ?, 'Pending Verification', ?, CURRENT_TIMESTAMP)"
+            );
+            if (!$submissionStmt) {
+                throw new RuntimeException('Unable to prepare replacement verification submission.');
+            }
+            $submissionStmt->bind_param(
+                'iiiis',
+                $submitterId,
+                $customerIdForSubmission,
+                $customerIdForSubmission,
+                $vehicleId,
+                $submissionJson
+            );
+            if (!$submissionStmt->execute()) {
+                $submissionStmt->close();
+                throw new RuntimeException('Unable to submit replacement for Admin verification.');
+            }
+            $newSubmissionId = (int) $submissionStmt->insert_id;
             $submissionStmt->close();
-            throw new RuntimeException('Unable to submit replacement for Admin verification.');
+            insertCustomerPaymentVerificationHistory(
+                $conn,
+                $newSubmissionId,
+                null,
+                'Pending Verification',
+                null,
+                $submitterId
+            );
         }
-        $newSubmissionId = (int) $submissionStmt->insert_id;
-        $submissionStmt->close();
-        insertCustomerPaymentVerificationHistory(
-            $conn,
-            $newSubmissionId,
-            null,
-            'Pending Verification',
-            null,
-            $submitterId
-        );
+
+        if ($viaCourier) {
+            $courierWorkflow = [
+                'source' => 'customer_vehicle_replacement',
+                'step1' => [
+                    'username' => (string) $vehicleForSubmission['username'],
+                    'primary_mobile_no' => (string) $vehicleForSubmission['primary_mobile_no'],
+                    'platform_id' => (int) ($vehicleForSubmission['platform_id'] ?? 0)
+                ],
+                'step2' => [
+                    'vehicle_no' => (string) $vehicleForSubmission['vehicle_no'],
+                    'vehicle_type_id' => (int) ($vehicleForSubmission['vehicle_type_id'] ?? 0),
+                    'device_model_id' => $changesDevice
+                        ? $newDeviceModelId
+                        : (int) ($vehicleForSubmission['device_model_id'] ?? 0),
+                    'imei_no' => $changesDevice
+                        ? $newImeiNo
+                        : (string) $vehicleForSubmission['imei_no'],
+                    'sim_no_1' => $changesSim
+                        ? $newSimNo1
+                        : (string) $vehicleForSubmission['sim_no_1'],
+                    'sim_no_2' => (string) ($vehicleForSubmission['sim_no_2'] ?? ''),
+                    'validity_id' => $courierValidityId,
+                    'vehicle_record_id' => $vehicleId,
+                    'append_vehicle' => false
+                ],
+                'replacement' => $replacementPayload,
+                'replacement_display' => $replacementDisplay
+            ];
+            $courierWorkflowJson = json_encode($courierWorkflow, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            if ($courierWorkflowJson === false) {
+                throw new RuntimeException('Unable to encode replacement courier details.');
+            }
+
+            $deviceId = $changesDevice ? (int) ($submissionDevice['id'] ?? 0) : 0;
+            $simId = $changesSim ? (int) ($submissionSim['id'] ?? 0) : 0;
+            $simType = $changesSim ? (string) ($submissionSim['sim_type'] ?? '') : '';
+            $deviceCount = $changesDevice ? 1 : 0;
+            $simCount = $changesSim ? 1 : 0;
+            $software = (string) ($vehicleForSubmission['platform_name'] ?? '');
+            $assetType = $changesDevice && $changesSim
+                ? 'both'
+                : ($changesDevice ? 'device' : 'sim');
+            $courierInsert = $conn->prepare(
+                "INSERT INTO courier_requests
+                    (courier_to_person, customer_id, is_new_customer, new_customer_data,
+                     asset_type, device_count, device_model_id, device_id,
+                     sim_count, sim_type, sim_id, software, request_date, notes,
+                     courier_date, approval_status, requested_by_user_id, requested_by_name)
+                 VALUES ('Customer', ?, 0, ?, ?, ?, NULLIF(?, 0), NULLIF(?, 0),
+                         ?, NULLIF(?, ''), NULLIF(?, 0), ?, ?, ?, ?, 'Pending Approval', ?, ?)"
+            );
+            if (!$courierInsert) {
+                throw new RuntimeException('Unable to prepare replacement courier request.');
+            }
+            $courierInsert->bind_param(
+                'issiiiisissssis',
+                $customerIdForSubmission,
+                $courierWorkflowJson,
+                $assetType,
+                $deviceCount,
+                $newDeviceModelId,
+                $deviceId,
+                $simCount,
+                $simType,
+                $simId,
+                $software,
+                $replacementDate,
+                $notes,
+                $replacementDate,
+                $submitterId,
+                $currentUser['username']
+            );
+            if (!$courierInsert->execute()) {
+                $error = $courierInsert->error;
+                $courierInsert->close();
+                throw new RuntimeException('Unable to create replacement courier request: ' . $error);
+            }
+            $courierRequestId = (int) $courierInsert->insert_id;
+            $courierInsert->close();
+
+            $requestCode = 'CR-' . str_pad((string) $courierRequestId, 4, '0', STR_PAD_LEFT);
+            $requestCodeStmt = $conn->prepare('UPDATE courier_requests SET request_code = ? WHERE id = ?');
+            $requestCodeStmt->bind_param('si', $requestCode, $courierRequestId);
+            if (!$requestCodeStmt->execute()) {
+                $requestCodeStmt->close();
+                throw new RuntimeException('Unable to set replacement courier request code.');
+            }
+            $requestCodeStmt->close();
+
+            if ($deviceId > 0) {
+                $reserveDevice = $conn->prepare(
+                    "UPDATE devices SET status = 'reserved'
+                     WHERE id = ? AND status = 'available'"
+                );
+                $reserveDevice->bind_param('i', $deviceId);
+                if (!$reserveDevice->execute() || $reserveDevice->affected_rows !== 1) {
+                    $reserveDevice->close();
+                    throw new RuntimeException('Selected replacement device is no longer available.');
+                }
+                $reserveDevice->close();
+            }
+            if ($simId > 0) {
+                $reserveSim = $conn->prepare(
+                    "UPDATE sims SET status = 'reserved'
+                     WHERE id = ? AND status = 'available'"
+                );
+                $reserveSim->bind_param('i', $simId);
+                if (!$reserveSim->execute() || $reserveSim->affected_rows !== 1) {
+                    $reserveSim->close();
+                    throw new RuntimeException('Selected replacement SIM is no longer available.');
+                }
+                $reserveSim->close();
+            }
+
+            $assignmentStmt = $conn->prepare(
+                'INSERT INTO courier_request_asset_assignments
+                    (request_id, asset_type, vehicle_index, customer_vehicle_id)
+                 VALUES (?, ?, 0, ?)'
+            );
+            foreach ($changesDevice ? ['device'] : [] as $assetTypeForAssignment) {
+                $assignmentStmt->bind_param('isi', $courierRequestId, $assetTypeForAssignment, $vehicleId);
+                if (!$assignmentStmt->execute()) {
+                    $assignmentStmt->close();
+                    throw new RuntimeException('Unable to assign replacement device to courier request.');
+                }
+            }
+            foreach ($changesSim ? ['sim'] : [] as $assetTypeForAssignment) {
+                $assignmentStmt->bind_param('isi', $courierRequestId, $assetTypeForAssignment, $vehicleId);
+                if (!$assignmentStmt->execute()) {
+                    $assignmentStmt->close();
+                    throw new RuntimeException('Unable to assign replacement SIM to courier request.');
+                }
+            }
+            $assignmentStmt->close();
+
+            $courierWorkflow['replacement']['courier_request_id'] = $courierRequestId;
+            $linkedCourierWorkflowJson = json_encode(
+                $courierWorkflow,
+                JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+            );
+            if ($linkedCourierWorkflowJson === false) {
+                throw new RuntimeException('Unable to link replacement details to the courier request.');
+            }
+            $linkCourierWorkflow = $conn->prepare(
+                'UPDATE courier_requests SET new_customer_data = ?
+                 WHERE id = ? AND approval_status = \'Pending Approval\''
+            );
+            if (!$linkCourierWorkflow) {
+                throw new RuntimeException('Unable to prepare replacement courier details link.');
+            }
+            $linkCourierWorkflow->bind_param('si', $linkedCourierWorkflowJson, $courierRequestId);
+            if (!$linkCourierWorkflow->execute() || $linkCourierWorkflow->affected_rows !== 1) {
+                $linkCourierWorkflow->close();
+                throw new RuntimeException('Unable to save replacement details to the courier request.');
+            }
+            $linkCourierWorkflow->close();
+        }
         $conn->commit();
         $conn->close();
-        sendResponse(true, 'Vehicle replacement submitted for Admin verification.', [
-            'submission_id' => $newSubmissionId,
-            'status' => 'Pending Verification',
+        sendResponse(true, $viaCourier
+            ? 'Vehicle replacement sent to courier for approval.'
+            : 'Vehicle replacement submitted for Admin verification.', [
+            'submission_id' => $newSubmissionId ?: null,
+            'courier_request_id' => $viaCourier ? $courierRequestId : null,
+            'status' => $viaCourier ? 'Pending Courier Approval' : 'Pending Verification',
             'vehicle_id' => $vehicleId
         ]);
     }
@@ -680,6 +920,98 @@ try {
     }
 
     $customerId = (int) $vehicle['customer_id'];
+    $replacementDisplay = is_array($storedSubmission['replacement_display'] ?? null)
+        ? $storedSubmission['replacement_display']
+        : [];
+    $alreadyAppliedDevice = $isApprovalApply
+        && $viaCourier
+        && $changesDevice
+        && (string) $vehicle['imei_no'] === $newImeiNo
+        && (string) ($replacementDisplay['Existing IMEI Number'] ?? '') !== $newImeiNo;
+    $alreadyAppliedSim = $isApprovalApply
+        && $viaCourier
+        && $changesSim
+        && (string) $vehicle['sim_no_1'] === $newSimNo1
+        && (string) ($replacementDisplay['Existing SIM Number 1'] ?? '') !== $newSimNo1;
+    $courierRequest = null;
+    $courierVerificationId = 0;
+    $courierVerificationRow = null;
+    $isLegacyReplacementCourier = false;
+    $courierRequestId = (int) ($data['courier_request_id'] ?? 0);
+    if ($isApprovalApply && $viaCourier) {
+        $courierRequestStmt = $conn->prepare(
+            "SELECT id, device_id, sim_id, approval_status, courier_status, new_customer_data
+             FROM courier_requests
+             WHERE customer_id = ? AND courier_to_person = 'Customer'
+               AND approval_status = 'Approved' AND courier_status = 'Reached'
+             ORDER BY id DESC FOR UPDATE"
+        );
+        if (!$courierRequestStmt) {
+            throw new RuntimeException('Unable to prepare replacement courier reservation lookup.');
+        }
+        $courierRequestStmt->bind_param('i', $customerId);
+        if (!$courierRequestStmt->execute()) {
+            $courierRequestStmt->close();
+            throw new RuntimeException('Unable to load replacement courier reservation.');
+        }
+        $courierRequests = $courierRequestStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $courierRequestStmt->close();
+        $matchingRequests = [];
+        foreach ($courierRequests as $candidateRequest) {
+            if ($courierRequestId > 0 && (int) $candidateRequest['id'] !== $courierRequestId) {
+                continue;
+            }
+            $workflow = json_decode((string) $candidateRequest['new_customer_data'], true);
+            $step2 = is_array($workflow['step2'] ?? null) ? $workflow['step2'] : [];
+            if ((int) ($step2['vehicle_record_id'] ?? 0) !== $vehicleId
+                || (string) ($step2['imei_no'] ?? '') !== ($changesDevice ? $newImeiNo : (string) $vehicle['imei_no'])
+                || (string) ($step2['sim_no_1'] ?? '') !== ($changesSim ? $newSimNo1 : (string) $vehicle['sim_no_1'])) {
+                continue;
+            }
+            $matchingRequests[] = $candidateRequest;
+        }
+        if (count($matchingRequests) !== 1) {
+            throw new InvalidArgumentException('The linked courier reservation for this replacement could not be identified uniquely.');
+        }
+        $courierRequest = $matchingRequests[0];
+        $courierRequestId = (int) $courierRequest['id'];
+        $courierWorkflow = json_decode((string) $courierRequest['new_customer_data'], true);
+        $courierVerificationId = (int) ($courierWorkflow['_verification']['submission_id'] ?? 0);
+        if ($courierVerificationId <= 0) {
+            throw new InvalidArgumentException('The replacement courier has not reached the customer yet.');
+        }
+        $courierVerificationStmt = $conn->prepare(
+            'SELECT status, reviewer_user_id, submission_data
+             FROM customer_payment_verification_submissions
+             WHERE id = ? LIMIT 1 FOR UPDATE'
+        );
+        if (!$courierVerificationStmt) {
+            throw new RuntimeException('Unable to prepare replacement courier verification lookup.');
+        }
+        $courierVerificationStmt->bind_param('i', $courierVerificationId);
+        if (!$courierVerificationStmt->execute()) {
+            $courierVerificationStmt->close();
+            throw new RuntimeException('Unable to load replacement courier verification.');
+        }
+        $courierVerificationRow = $courierVerificationStmt->get_result()->fetch_assoc();
+        $courierVerificationStmt->close();
+        $courierVerificationData = $courierVerificationRow
+            ? json_decode((string) $courierVerificationRow['submission_data'], true)
+            : null;
+        $isCurrentReplacementCourier = is_array($courierWorkflow)
+            && ($courierWorkflow['source'] ?? '') === 'customer_vehicle_replacement'
+            && (int) ($courierWorkflow['_verification']['submission_id'] ?? 0) === $approvalSubmissionId
+            && (int) ($courierWorkflow['replacement']['courier_request_id'] ?? 0) === $courierRequestId;
+        $legacyReplacementContext = is_array($courierVerificationData)
+            ? resolveCourierReplacementContext($conn, $courierVerificationData)
+            : null;
+        $isLegacyReplacementCourier = $legacyReplacementContext
+            && (int) $legacyReplacementContext['replacement_submission_id'] === $approvalSubmissionId
+            && (int) $legacyReplacementContext['courier_request_id'] === $courierRequestId;
+        if (!$isCurrentReplacementCourier && !$isLegacyReplacementCourier) {
+            throw new InvalidArgumentException('The courier reservation does not match this replacement verification.');
+        }
+    }
     $renewal = getCustomerReplacementRenewal($conn, $vehicleId, true);
     $requiresReactivation = strtolower((string) ($renewal['sim_status'] ?? '')) === 'deactive';
     if ($isApprovalApply
@@ -723,6 +1055,41 @@ try {
     $oldSimNo1 = (string) ($vehicle['sim_no_1'] ?? '');
     $oldSimId2 = $vehicle['sim_id_2'] !== null ? (int) $vehicle['sim_id_2'] : null;
     $oldSimNo2 = (string) ($vehicle['sim_no_2'] ?? '');
+    if ($alreadyAppliedDevice) {
+        $oldImeiNo = (string) ($replacementDisplay['Existing IMEI Number'] ?? '');
+        $originalDeviceStmt = $conn->prepare(
+            'SELECT id, device_model_id FROM devices WHERE imei_no = ? LIMIT 1 FOR UPDATE'
+        );
+        if (!$originalDeviceStmt) {
+            throw new RuntimeException('Unable to prepare previous replacement device lookup.');
+        }
+        $originalDeviceStmt->bind_param('s', $oldImeiNo);
+        if (!$originalDeviceStmt->execute()) {
+            $originalDeviceStmt->close();
+            throw new RuntimeException('Unable to load the previous replacement device.');
+        }
+        $originalDevice = $originalDeviceStmt->get_result()->fetch_assoc();
+        $originalDeviceStmt->close();
+        $oldDeviceId = $originalDevice ? (int) $originalDevice['id'] : null;
+        $oldDeviceModelId = $originalDevice ? (int) $originalDevice['device_model_id'] : null;
+    }
+    if ($alreadyAppliedSim) {
+        $oldSimNo1 = (string) ($replacementDisplay['Existing SIM Number 1'] ?? '');
+        $originalSimStmt = $conn->prepare(
+            'SELECT id FROM sims WHERE sim_no = ? LIMIT 1 FOR UPDATE'
+        );
+        if (!$originalSimStmt) {
+            throw new RuntimeException('Unable to prepare previous replacement SIM lookup.');
+        }
+        $originalSimStmt->bind_param('s', $oldSimNo1);
+        if (!$originalSimStmt->execute()) {
+            $originalSimStmt->close();
+            throw new RuntimeException('Unable to load the previous replacement SIM.');
+        }
+        $originalSim = $originalSimStmt->get_result()->fetch_assoc();
+        $originalSimStmt->close();
+        $oldSimId1 = $originalSim ? (int) $originalSim['id'] : null;
+    }
 
     $installationStmt = $conn->prepare(
         'SELECT id, installation_person_type, installation_person_id,
@@ -754,7 +1121,21 @@ try {
             throw new InvalidArgumentException('Select a different device for replacement.');
         }
         $deviceAsset = $resolveAsset($conn, 'devices', 'imei_no', $newImeiNo);
-        $requireUsableAsset($deviceAsset, 'Device');
+        if ($alreadyAppliedDevice
+            && (int) ($deviceAsset['id'] ?? 0) !== (int) ($vehicle['device_id'] ?? 0)) {
+            throw new InvalidArgumentException('The already-applied replacement device no longer matches the customer vehicle.');
+        }
+        if ($courierRequest && (int) ($courierRequest['device_id'] ?? 0) !== (int) ($deviceAsset['id'] ?? 0)) {
+            throw new InvalidArgumentException('The reserved courier device does not match this replacement.');
+        }
+        if (!$alreadyAppliedDevice) {
+            $requireUsableAsset(
+                $deviceAsset,
+                'Device',
+                $courierRequest && (int) ($courierRequest['device_id'] ?? 0) === (int) ($deviceAsset['id'] ?? 0),
+                $customerId
+            );
+        }
         $assetModelId = (int) ($deviceAsset['device_model_id'] ?? 0);
         if ($assetModelId <= 0) {
             throw new InvalidArgumentException('The selected IMEI is not linked to a valid Device Model.');
@@ -769,7 +1150,21 @@ try {
             throw new InvalidArgumentException('Select a different SIM for replacement.');
         }
         $simAsset = $resolveAsset($conn, 'sims', 'sim_no', $newSimNo1);
-        $requireUsableAsset($simAsset, 'SIM');
+        if ($alreadyAppliedSim
+            && (int) ($simAsset['id'] ?? 0) !== (int) ($vehicle['sim_id_1'] ?? 0)) {
+            throw new InvalidArgumentException('The already-applied replacement SIM no longer matches the customer vehicle.');
+        }
+        if ($courierRequest && (int) ($courierRequest['sim_id'] ?? 0) !== (int) ($simAsset['id'] ?? 0)) {
+            throw new InvalidArgumentException('The reserved courier SIM does not match this replacement.');
+        }
+        if (!$alreadyAppliedSim) {
+            $requireUsableAsset(
+                $simAsset,
+                'SIM',
+                $courierRequest && (int) ($courierRequest['sim_id'] ?? 0) === (int) ($simAsset['id'] ?? 0),
+                $customerId
+            );
+        }
         $newSimId1 = (int) $simAsset['id'];
         $newSimValue1 = $newSimNo1;
     }
@@ -1175,10 +1570,10 @@ try {
         $statusStmt->close();
     };
 
-    if ($changesDevice && $oldDeviceId && $oldDeviceId !== $newDeviceId) {
+    if ($changesDevice && !$alreadyAppliedDevice && $oldDeviceId && $oldDeviceId !== $newDeviceId) {
         $consumeAsset($conn, 'device', $oldDeviceId);
     }
-    if ($changesSim && $oldSimId1 && $oldSimId1 !== $newSimId1) {
+    if ($changesSim && !$alreadyAppliedSim && $oldSimId1 && $oldSimId1 !== $newSimId1) {
         $returnAsset($conn, 'sim', $oldSimId1);
     }
     if ($changesDevice) {
@@ -1462,6 +1857,35 @@ try {
             null,
             $reviewerId
         );
+        if ($isLegacyReplacementCourier
+            && $courierVerificationId !== $approvalSubmissionId
+            && $courierVerificationRow
+            && $courierVerificationRow['status'] === 'Applying'
+            && (int) ($courierVerificationRow['reviewer_user_id'] ?? 0) === $reviewerId) {
+            $completeCourierVerification = $conn->prepare(
+                "UPDATE customer_payment_verification_submissions
+                 SET status = 'Approved', linked_customer_id = ?, linked_vehicle_id = ?,
+                     decided_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ? AND status = 'Applying' AND reviewer_user_id = ?"
+            );
+            if (!$completeCourierVerification) {
+                throw new RuntimeException('Unable to prepare legacy courier verification completion.');
+            }
+            $completeCourierVerification->bind_param('iiii', $customerId, $vehicleId, $courierVerificationId, $reviewerId);
+            if (!$completeCourierVerification->execute() || $completeCourierVerification->affected_rows !== 1) {
+                $completeCourierVerification->close();
+                throw new RuntimeException('Unable to complete the linked courier verification.');
+            }
+            $completeCourierVerification->close();
+            insertCustomerPaymentVerificationHistory(
+                $conn,
+                $courierVerificationId,
+                'Applying',
+                'Approved',
+                null,
+                $reviewerId
+            );
+        }
     }
     $conn->commit();
     $conn->close();

@@ -42,7 +42,7 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
     const [deviceCount, setDeviceCount] = useState(1);
     const [simCount, setSimCount] = useState(1);
     const [devices, setDevices] = useState([{ id: Date.now(), date: '', item_id: '', amount: '', notes: '' }]);
-    const [sims, setSims] = useState([{ id: Date.now() + 1, date: '', item_id: '', amount: '', notes: '' }]);
+    const [sims, setSims] = useState([{ id: Date.now() + 1, date: '', item_id: '', voice_sim: false, amount: '', notes: '' }]);
     const [totalAmount, setTotalAmount] = useState('');
     const [amountPaid, setAmountPaid] = useState('');
     const [paymentMode, setPaymentMode] = useState('');
@@ -225,7 +225,7 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
         if (count > sims.length) {
             const newItems = [...sims];
             for (let i = sims.length; i < count; i++) {
-                newItems.push({ id: Date.now() + i, date: sims[0]?.date || '', item_id: '', amount: '', notes: '' });
+                newItems.push({ id: Date.now() + i, date: sims[0]?.date || '', item_id: '', voice_sim: false, amount: '', notes: '' });
             }
             setSims(newItems);
         } else if (count < sims.length && count > 0) {
@@ -352,7 +352,7 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
                 transaction_id: transactionRequired ? transactionId.trim() : null,
                 software,
                 devices: activeDevices.map(i => ({ id: i.item_id, allocation_date: i.date, amount: parseFloat(i.amount) || 0, notes: i.notes })),
-                sims: activeSims.map(i => ({ id: i.item_id, allocation_date: i.date, amount: parseFloat(i.amount) || 0, notes: i.notes }))
+                sims: activeSims.map(i => ({ id: i.item_id, allocation_date: i.date, voice_sim: Boolean(i.voice_sim), amount: parseFloat(i.amount) || 0, notes: i.notes }))
             };
 
             const response = await api.post('/allocations/create.php', payload);
@@ -426,7 +426,7 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
                             onChange={(value) => {
                                 setAllocationType(value);
                                 setDevices([{ id: Date.now(), date: '', item_id: '', amount: '', notes: '' }]);
-                                setSims([{ id: Date.now() + 1, date: '', item_id: '', amount: '', notes: '' }]);
+                                setSims([{ id: Date.now() + 1, date: '', item_id: '', voice_sim: false, amount: '', notes: '' }]);
                                 setDeviceCount(1);
                                 setSimCount(1);
                             }}
@@ -515,6 +515,16 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
                                         disabled={stockLoading || Boolean(stockError) || availableSims.length === 0}
                                         placeholder={stockLoading ? 'Loading SIMs...' : stockError ? 'Unable to load SIMs' : availableSims.length ? 'Search SIM...' : 'No available SIMs'}
                                     />
+                                    {ownerType === 'dealer' && (
+                                        <label style={{ display: 'block', marginTop: '8px' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={Boolean(item.voice_sim)}
+                                                onChange={(e) => handleItemChange('sim', item.id, 'voice_sim', e.target.checked)}
+                                            />
+                                            {' '}Voice SIM
+                                        </label>
+                                    )}
                                 </div>
                                 <div className="form-group" style={{ marginBottom: 0 }}>
                                     <label className="form-label">SIM Amount</label>

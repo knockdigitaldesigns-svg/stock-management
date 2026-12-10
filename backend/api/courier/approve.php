@@ -7,6 +7,7 @@ require_once '../../utils/payment_modes.php';
 require_once '../../utils/transaction_ids.php';
 require_once '../../utils/courier_payment_validation.php';
 require_once '../../utils/customer_payment_verification.php';
+require_once '../../utils/courier_customer_verification.php';
 require_once '../../utils/courier_customer_validation.php';
 require_once '../../utils/courier_request_revision.php';
 
@@ -88,7 +89,7 @@ if ($verificationSubmissionId > 0) {
         sendResponse(false, 'This customer courier request must be approved from its linked verification request.', [], [], 403);
     }
     $verificationStmt = $conn->prepare(
-        'SELECT status, reviewer_user_id, linked_customer_id, linked_vehicle_id,
+        'SELECT status, reviewer_user_id, existing_customer_id, linked_customer_id, linked_vehicle_id,
                 linked_payment_id, submission_data
          FROM customer_payment_verification_submissions
          WHERE id = ? FOR UPDATE'
@@ -217,7 +218,52 @@ if ($verificationSubmissionId > 0) {
     $verifiedRequestIds = is_array($verifiedSubmissionData['courier_request_ids'] ?? null)
         ? array_map('intval', $verifiedSubmissionData['courier_request_ids'])
         : [];
-    if (($verifiedSubmissionData['source'] ?? '') !== 'courier'
+    $replacementPayload = is_array($verifiedSubmissionData['replacement'] ?? null)
+        ? $verifiedSubmissionData['replacement']
+        : [];
+    $isReplacementVerification = ($verifiedSubmissionData['source'] ?? '') === 'customer_vehicle_replacement'
+        && !empty($replacementPayload['via_courier'])
+        && (int) ($replacementPayload['courier_request_id'] ?? 0) === $id;
+    if (!$isReplacementVerification && ($verifiedSubmissionData['source'] ?? '') === 'courier') {
+        $legacyContext = resolveCourierReplacementContext($conn, $verifiedSubmissionData);
+        if ($legacyContext && (int) $legacyContext['courier_request_id'] === $id) {
+            $legacyReplacementId = (int) $legacyContext['replacement_submission_id'];
+            $legacyReplacementStmt = $conn->prepare(
+                'SELECT submission_data FROM customer_payment_verification_submissions
+                 WHERE id = ? LIMIT 1 FOR UPDATE'
+            );
+            if (!$legacyReplacementStmt) {
+                $conn->rollback();
+                $conn->close();
+                sendResponse(false, 'Unable to prepare legacy replacement verification lookup.', [], [], 500);
+            }
+            $legacyReplacementStmt->bind_param('i', $legacyReplacementId);
+            if (!$legacyReplacementStmt->execute()) {
+                $legacyReplacementStmt->close();
+                $conn->rollback();
+                $conn->close();
+                sendResponse(false, 'Unable to load the linked legacy replacement verification.', [], [], 500);
+            }
+            $legacyReplacementData = json_decode(
+                (string) ($legacyReplacementStmt->get_result()->fetch_assoc()['submission_data'] ?? ''),
+                true
+            );
+            $legacyReplacementStmt->close();
+            $replacementPayload = is_array($legacyReplacementData['replacement'] ?? null)
+                ? $legacyReplacementData['replacement']
+                : [];
+            $isReplacementVerification = ($legacyReplacementData['source'] ?? '') === 'customer_vehicle_replacement'
+                && !empty($replacementPayload['via_courier'])
+                && (int) ($replacementPayload['vehicle_id'] ?? 0) === (int) $legacyContext['vehicle_id'];
+        }
+    }
+    if ($isReplacementVerification
+        && ($request['approval_status'] !== 'Approved' || $request['courier_status'] !== 'Reached')) {
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'The replacement must be courier-approved and marked Reached before asset allocation.', [], [], 409);
+    }
+    if ((!$isReplacementVerification && ($verifiedSubmissionData['source'] ?? '') !== 'courier')
         || !in_array($id, $verifiedRequestIds, true)) {
         $conn->rollback();
         $conn->close();
@@ -268,6 +314,7 @@ if ($verificationSubmissionId > 0) {
         $conn->close();
         sendResponse(true, 'Courier assets for this request are already committed.');
     }
+
 }
 
 if ($request['approval_status'] === 'Approved' && $verificationSubmissionId <= 0) {
@@ -360,7 +407,12 @@ $owner_type = strtolower($courierTo);
 $isNewCustomer = !empty($request['is_new_customer']);
 $owner_id = 0;
 if ($verificationSubmissionId > 0 && $request['courier_to_person'] === 'Customer') {
-    $owner_id = (int) ($verificationRow['linked_customer_id'] ?? 0);
+    $owner_id = (int) (
+        $verificationRow['linked_customer_id']
+        ?? $verificationRow['existing_customer_id']
+        ?? $request['customer_id']
+        ?? 0
+    );
     $isNewCustomer = $owner_id <= 0 && !empty($request['is_new_customer']);
     if ($owner_id <= 0 && !$isNewCustomer) {
         $conn->rollback();
@@ -399,7 +451,10 @@ $allocationPayment = [
     'transaction_id' => null
 ];
 $customerVehicleId = $verificationSubmissionId > 0
-    ? (int) ($verificationRow['linked_vehicle_id'] ?? 0)
+    ? (int) (
+        $verificationRow['linked_vehicle_id']
+        ?? ($isReplacementVerification ? ($replacementPayload['vehicle_id'] ?? 0) : 0)
+    )
     : null;
 $paymentId = $verificationSubmissionId > 0
     ? (int) ($verificationRow['linked_payment_id'] ?? 0)
@@ -433,7 +488,9 @@ if ($verificationSubmissionId > 0 && $request['courier_to_person'] === 'Customer
     foreach ($requestAssignments as $assignment) {
         $assetType = (string)$assignment['asset_type'];
         $vehicleIndex = (int)($assignment['vehicle_index'] ?? 0);
-        $vehicle = $verifiedVehicles[$vehicleIndex] ?? null;
+        $vehicle = $isReplacementVerification
+            ? ['vehicle_record_id' => (int) ($replacementPayload['vehicle_id'] ?? 0)]
+            : ($verifiedVehicles[$vehicleIndex] ?? null);
         $vehicleId = is_array($vehicle)
             ? (int)($vehicle['vehicle_record_id'] ?? 0)
             : 0;
@@ -1412,7 +1469,7 @@ try {
         if ($updatedSubmissionJson === false) {
             throw new Exception('Unable to save courier asset approval progress.');
         }
-        if ($allCourierRequestsFinalized) {
+        if ($allCourierRequestsFinalized && !$isReplacementVerification) {
             $verificationUpdate = $conn->prepare(
                 "UPDATE customer_payment_verification_submissions
                  SET status = 'Approved', linked_customer_id = ?, linked_vehicle_id = NULLIF(?, 0),

@@ -158,8 +158,8 @@ function renewalSettings($conn) {
     $expired = (int)($row['expired_to_safe_days'] ?? 10);
     $safe = (int)($row['safe_to_deactive_days'] ?? 10);
     return [
-        'expired_to_safe_days' => $expired > 0 ? $expired : 10,
-        'safe_to_deactive_days' => $safe > 0 ? $safe : 10
+        'expired_to_safe_days' => $expired >= 0 ? $expired : 10,
+        'safe_to_deactive_days' => $safe >= 0 ? $safe : 10
     ];
 }
 
@@ -388,8 +388,8 @@ function renewalLifecycle($conn, $settings = []) {
         $settings = renewalSettings($conn);
     }
 
-    $defaultExpiredDays = max(1, (int)($settings['expired_to_safe_days'] ?? 10));
-    $defaultDeactiveDays = max(1, (int)($settings['safe_to_deactive_days'] ?? 10));
+    $defaultExpiredDays = max(0, (int)($settings['expired_to_safe_days'] ?? 10));
+    $defaultDeactiveDays = max(0, (int)($settings['safe_to_deactive_days'] ?? 10));
 
     $result = $conn->query("SELECT * FROM customer_renewals");
     if (!$result) return;
