@@ -629,6 +629,8 @@ $tables = [
         id INT AUTO_INCREMENT PRIMARY KEY,
         expired_to_safe_days INT NOT NULL DEFAULT 10,
         safe_to_deactive_days INT NOT NULL DEFAULT 10,
+        dealer_expired_to_safe_days INT NOT NULL DEFAULT 10,
+        dealer_safe_to_deactive_days INT NOT NULL DEFAULT 10,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     )",
@@ -867,6 +869,8 @@ $columnChecks = [
     ['courier_requests', 'payment_date', "ALTER TABLE courier_requests ADD COLUMN payment_date DATE DEFAULT NULL"],
     ['courier_requests', 'payment_notes', "ALTER TABLE courier_requests ADD COLUMN payment_notes TEXT DEFAULT NULL"],
     ['customer_renewals', 'safe_custody_date', "ALTER TABLE customer_renewals ADD COLUMN safe_custody_date DATE DEFAULT NULL AFTER last_renewed_date"],
+    ['renewal_settings', 'dealer_expired_to_safe_days', "ALTER TABLE renewal_settings ADD COLUMN dealer_expired_to_safe_days INT NOT NULL DEFAULT 10"],
+    ['renewal_settings', 'dealer_safe_to_deactive_days', "ALTER TABLE renewal_settings ADD COLUMN dealer_safe_to_deactive_days INT NOT NULL DEFAULT 10"],
     ['dealer_allocation_payment_requests', 'payload_hash', "ALTER TABLE dealer_allocation_payment_requests ADD COLUMN payload_hash CHAR(64) NOT NULL DEFAULT '' AFTER request_key"],
     ['dealer_allocation_payment_requests', 'transaction_id', "ALTER TABLE dealer_allocation_payment_requests ADD COLUMN transaction_id CHAR(6) DEFAULT NULL AFTER payload_hash"],
     ['renewal_history', 'bulk_payment_request_key', "ALTER TABLE renewal_history ADD COLUMN bulk_payment_request_key VARCHAR(64) DEFAULT NULL AFTER changed_by"],

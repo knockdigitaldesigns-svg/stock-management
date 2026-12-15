@@ -733,6 +733,12 @@ try {
                     'vehicle_record_id' => $vehicleId,
                     'append_vehicle' => false
                 ],
+                'step3' => [
+                    'installation_person_type' => $installationPersonType,
+                    'installation_person_id' => $installationPersonId,
+                    'lead_closure_by_user_id' => $leadClosureByUserId,
+                    'installation_date' => $installationDate
+                ],
                 'replacement' => $replacementPayload,
                 'replacement_display' => $replacementDisplay
             ];

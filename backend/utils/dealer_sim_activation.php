@@ -36,8 +36,8 @@ function preserveDealerSimExpiryDate(string $expiryDate): string
 function syncDealerSimLifecycle(mysqli $conn, array $settings): void
 {
     $today = date('Y-m-d');
-    $expiredToSafeDays = max(0, (int) ($settings['expired_to_safe_days'] ?? 10));
-    $safeToDeactiveDays = max(0, (int) ($settings['safe_to_deactive_days'] ?? 10));
+    $expiredToSafeDays = max(0, (int) ($settings['dealer_expired_to_safe_days'] ?? 10));
+    $safeToDeactiveDays = max(0, (int) ($settings['dealer_safe_to_deactive_days'] ?? 10));
 
     $result = $conn->query(
         "SELECT id, sim_status, sim_expiry_date

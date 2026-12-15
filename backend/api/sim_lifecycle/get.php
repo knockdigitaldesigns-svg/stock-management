@@ -24,7 +24,9 @@ try {
 
     sendResponse(true, 'SIM lifecycle settings fetched successfully.', [
         'expired_to_safe_days' => (int)($settings['expired_to_safe_days'] ?? 10),
-        'safe_to_deactive_days' => (int)($settings['safe_to_deactive_days'] ?? 10)
+        'safe_to_deactive_days' => (int)($settings['safe_to_deactive_days'] ?? 10),
+        'dealer_expired_to_safe_days' => (int)($settings['dealer_expired_to_safe_days'] ?? 10),
+        'dealer_safe_to_deactive_days' => (int)($settings['dealer_safe_to_deactive_days'] ?? 10)
     ]);
 } catch (Throwable $e) {
     if ($conn) $conn->close();

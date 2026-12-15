@@ -10,11 +10,15 @@ const SimLifecyclePage = () => {
 
     const [form, setForm] = useState({
         expired_to_safe_days: '',
-        safe_to_deactive_days: ''
+        safe_to_deactive_days: '',
+        dealer_expired_to_safe_days: '',
+        dealer_safe_to_deactive_days: ''
     });
     const [initialForm, setInitialForm] = useState({
         expired_to_safe_days: '',
-        safe_to_deactive_days: ''
+        safe_to_deactive_days: '',
+        dealer_expired_to_safe_days: '',
+        dealer_safe_to_deactive_days: ''
     });
 
     const [loading, setLoading] = useState(true);
@@ -36,7 +40,9 @@ const SimLifecyclePage = () => {
                 const data = response.data.data || {};
                 const loaded = {
                     expired_to_safe_days: String(data.expired_to_safe_days ?? 10),
-                    safe_to_deactive_days: String(data.safe_to_deactive_days ?? 10)
+                    safe_to_deactive_days: String(data.safe_to_deactive_days ?? 10),
+                    dealer_expired_to_safe_days: String(data.dealer_expired_to_safe_days ?? 10),
+                    dealer_safe_to_deactive_days: String(data.dealer_safe_to_deactive_days ?? 10)
                 };
                 setForm(loaded);
                 setInitialForm(loaded);
@@ -62,8 +68,10 @@ const SimLifecyclePage = () => {
     const validate = () => {
         const exp = form.expired_to_safe_days.trim();
         const safe = form.safe_to_deactive_days.trim();
+        const dealerExp = form.dealer_expired_to_safe_days.trim();
+        const dealerSafe = form.dealer_safe_to_deactive_days.trim();
 
-        if (exp === '' || safe === '') {
+        if (exp === '' || safe === '' || dealerExp === '' || dealerSafe === '') {
             return 'All fields are required.';
         }
 
@@ -73,6 +81,12 @@ const SimLifecyclePage = () => {
 
         if (!/^\d+$/.test(safe)) {
             return 'Safe Custody → Deactive days must be a non-negative whole number (no decimals or negative values).';
+        }
+        if (!/^\d+$/.test(dealerExp)) {
+            return 'Dealer Expired → Safe Custody days must be a non-negative whole number (no decimals or negative values).';
+        }
+        if (!/^\d+$/.test(dealerSafe)) {
+            return 'Dealer Safe Custody → Deactive days must be a non-negative whole number (no decimals or negative values).';
         }
 
         return null;
@@ -98,7 +112,9 @@ const SimLifecyclePage = () => {
             setSaving(true);
             const payload = {
                 expired_to_safe_days: Number(form.expired_to_safe_days),
-                safe_to_deactive_days: Number(form.safe_to_deactive_days)
+                safe_to_deactive_days: Number(form.safe_to_deactive_days),
+                dealer_expired_to_safe_days: Number(form.dealer_expired_to_safe_days),
+                dealer_safe_to_deactive_days: Number(form.dealer_safe_to_deactive_days)
             };
 
             const response = await api.post('/sim_lifecycle/update.php', payload);
@@ -106,7 +122,9 @@ const SimLifecyclePage = () => {
                 setSuccess('SIM lifecycle settings saved successfully.');
                 const updated = {
                     expired_to_safe_days: String(payload.expired_to_safe_days),
-                    safe_to_deactive_days: String(payload.safe_to_deactive_days)
+                    safe_to_deactive_days: String(payload.safe_to_deactive_days),
+                    dealer_expired_to_safe_days: String(payload.dealer_expired_to_safe_days),
+                    dealer_safe_to_deactive_days: String(payload.dealer_safe_to_deactive_days)
                 };
                 setForm(updated);
                 setInitialForm(updated);
@@ -169,6 +187,7 @@ const SimLifecyclePage = () => {
                 </div>
 
                 <form onSubmit={handleSave}>
+                    <h4 style={{ marginBottom: '18px' }}>Customer SIM Lifecycle</h4>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
                         <div>
                             <label className="form-label" style={{ fontWeight: 600, display: 'block', marginBottom: '6px' }}>
@@ -209,6 +228,51 @@ const SimLifecyclePage = () => {
                             />
                             <small style={{ color: '#64748b', marginTop: '4px', display: 'block' }}>
                                 Number of full days after entering Safe Custody before SIM is marked Deactive.
+                            </small>
+                        </div>
+                    </div>
+
+                    <h4 style={{ marginTop: '32px', marginBottom: '18px' }}>Dealer SIM Lifecycle</h4>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+                        <div>
+                            <label className="form-label" style={{ fontWeight: 600, display: 'block', marginBottom: '6px' }}>
+                                Expired → Safe Custody After (Days) <span style={{ color: '#ef4444' }}>*</span>
+                            </label>
+                            <input
+                                type="number"
+                                name="dealer_expired_to_safe_days"
+                                className="form-control"
+                                min="0"
+                                step="1"
+                                value={form.dealer_expired_to_safe_days}
+                                onChange={handleChange}
+                                disabled={loading || saving || !canEdit}
+                                placeholder="e.g. 10"
+                                style={{ width: '100%', maxWidth: '300px' }}
+                            />
+                            <small style={{ color: '#64748b', marginTop: '4px', display: 'block' }}>
+                                Number of full days after a dealer SIM expiry date before it enters Safe Custody.
+                            </small>
+                        </div>
+
+                        <div>
+                            <label className="form-label" style={{ fontWeight: 600, display: 'block', marginBottom: '6px' }}>
+                                Safe Custody → Deactive After (Days) <span style={{ color: '#ef4444' }}>*</span>
+                            </label>
+                            <input
+                                type="number"
+                                name="dealer_safe_to_deactive_days"
+                                className="form-control"
+                                min="0"
+                                step="1"
+                                value={form.dealer_safe_to_deactive_days}
+                                onChange={handleChange}
+                                disabled={loading || saving || !canEdit}
+                                placeholder="e.g. 10"
+                                style={{ width: '100%', maxWidth: '300px' }}
+                            />
+                            <small style={{ color: '#64748b', marginTop: '4px', display: 'block' }}>
+                                Number of full days after a dealer SIM enters Safe Custody before it is marked Deactive.
                             </small>
                         </div>
                     </div>

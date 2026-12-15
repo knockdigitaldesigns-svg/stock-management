@@ -2,6 +2,17 @@
    COURIER PAGE - STYLES
    ========================================================================== */
 
+.courier-modal-form input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.courier-modal-form input[type="number"]::-webkit-inner-spin-button,
+.courier-modal-form input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 /* Typography */
 .courier-page,
 .courier-filter-card,
