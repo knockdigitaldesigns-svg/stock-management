@@ -69,6 +69,8 @@ const inputStyle = {
 const changedVehicleFieldCategories = {
     vehicle: new Set([
         'vehicle_no',
+        'vehicle_username',
+        'vehicle_platform_id',
         'vehicle_type_id',
         'device_model_id',
         'imei_no',
@@ -234,7 +236,7 @@ const createInitialPaymentEntry = (vehicle, ledger = {}) => {
     };
 };
 
-const EditField = ({ label, value, onChange, type = 'text', digitsOnly = false, min, max, step, maxLength, inputMode, id, error, onBlur, disabled = false }) => (
+const EditField = ({ label, value, onChange, type = 'text', digitsOnly = false, min, max, step, maxLength, inputMode, id, error, onBlur, disabled = false, placeholder = '' }) => (
     <div style={fieldStyle}>
         <strong>{label}</strong>
         {type === 'date' ? (
@@ -263,6 +265,7 @@ const EditField = ({ label, value, onChange, type = 'text', digitsOnly = false, 
                 max={max}
                 step={step}
                 disabled={disabled}
+                placeholder={placeholder}
                 style={inputStyle}
             />
         )}
@@ -302,6 +305,7 @@ const CustomerViewPage = () => {
     const isEditMode = location.pathname.endsWith('/edit');
     const canAddVehicle = hasPermission('customers.add');
     const canDeleteVehicle = hasPermission('customers.delete');
+    const canAddPlatform = hasPermission('platforms.add');
 
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -332,6 +336,7 @@ const CustomerViewPage = () => {
     const [installmentForms, setInstallmentForms] = useState({});
     const [installmentSavingVehicleId, setInstallmentSavingVehicleId] = useState(null);
     const [installmentLoadErrors, setInstallmentLoadErrors] = useState({});
+    const [newVehiclePlatformName, setNewVehiclePlatformName] = useState('');
     const [masterData, setMasterData] = useState({
         platforms: [],
         vehicleTypes: [],
@@ -904,6 +909,7 @@ const CustomerViewPage = () => {
     const updateVehicleField = (vehicleId, field, value) => {
         let updatedValue = value;
         if (field === 'vehicle_no') updatedValue = value.toUpperCase().replace(/^\s+/, '').slice(0, 20);
+        if (field === 'vehicle_username') updatedValue = value.trim().slice(0, 100);
         if (field === 'imei_no') updatedValue = value.replace(/\D/g, '').slice(0, 15);
         if (field === 'sim_no_1' || field === 'sim_no_2') updatedValue = value.replace(/\D/g, '').slice(0, 13);
         setError('');
@@ -962,17 +968,29 @@ const CustomerViewPage = () => {
             return getCustomerFieldErrors(customer, true, true);
         }
         if (activeEditStep === 2) {
+            const selectedDeviceModel = masterData.deviceTypes.find(
+                (deviceType) => String(deviceType.id) === String(vehicle.device_model_id)
+            );
+            const isPrimarySimOptional =
+                String(selectedDeviceModel?.device_type || vehicle.device_model || '')
+                    .trim()
+                    .toLowerCase() === 'bharat101 - ais 140';
             return {
                 vehicle_no: String(vehicle.vehicle_no || '').trim() ? '' : 'Vehicle No is required.',
+                vehicle_username: vehicle.vehicle_username
+                    && !/^[a-zA-Z0-9.@_ -]+$/.test(String(vehicle.vehicle_username))
+                    ? 'Vehicle Username can contain only letters, numbers, spaces, @, dot, underscore and hyphen.'
+                    : '',
+                vehicle_platform_id: vehicle.vehicle_platform_id ? '' : '',
                 vehicle_type_id: vehicle.vehicle_type_id ? '' : 'Please select Vehicle Type.',
                 imei_no: !vehicle.imei_no
                     ? 'IMEI No is required.'
                     : !/^\d{15}$/.test(String(vehicle.imei_no))
                         ? 'IMEI No must contain exactly 15 digits.'
                         : '',
-                sim_no_1: !vehicle.sim_no_1
+                sim_no_1: !isPrimarySimOptional && !vehicle.sim_no_1
                     ? 'SIM No 1 is required.'
-                    : !/^(?:\d{10}|\d{13})$/.test(String(vehicle.sim_no_1))
+                    : vehicle.sim_no_1 && !/^(?:\d{10}|\d{13})$/.test(String(vehicle.sim_no_1))
                         ? 'SIM No 1 must contain exactly 10 or 13 digits.'
                         : '',
                 sim_no_2: vehicle.sim_no_2 && !/^(?:\d{10}|\d{13})$/.test(String(vehicle.sim_no_2))
@@ -1605,6 +1623,36 @@ const CustomerViewPage = () => {
             setError('');
             setSuccess('');
 
+            let createdVehiclePlatformId = 0;
+            if (selectedEditVehicle?.vehicle_platform_id === '__create_new__') {
+                const platformName = newVehiclePlatformName.trim();
+                if (!platformName) {
+                    throw new Error('Enter a new platform name.');
+                }
+                const platformResponse = await api.post('/platforms/create.php', {
+                    platform_name: platformName,
+                    status: 'Active'
+                });
+                if (!platformResponse.data?.success) {
+                    throw new Error(platformResponse.data?.message || 'Failed to create platform.');
+                }
+                createdVehiclePlatformId = Number(platformResponse.data?.data?.id || 0);
+                if (!createdVehiclePlatformId) {
+                    throw new Error('The new platform ID was not returned.');
+                }
+                setMasterData((previous) => ({
+                    ...previous,
+                    platforms: [
+                        ...previous.platforms,
+                        {
+                            id: createdVehiclePlatformId,
+                            platform_name: platformName,
+                            status: 'Active'
+                        }
+                    ]
+                }));
+            }
+
             const submissionVehicles = vehicles
                 .filter((vehicle) =>
                     Object.values(changedVehicles[vehicle.id] || {}).some(Boolean) ||
@@ -1664,6 +1712,10 @@ const CustomerViewPage = () => {
                     }
                     return {
                         ...vehicle,
+                        vehicle_platform_id: vehicle.id === selectedEditVehicle?.id
+                            && createdVehiclePlatformId > 0
+                            ? createdVehiclePlatformId
+                            : vehicle.vehicle_platform_id,
                         vehicle_record_id: Number(vehicle.vehicle_record_id || (vehicle.id > 0 ? vehicle.id : 0)),
                         changed,
                         installation: changed.installation && hasCompleteInstallation ? {
@@ -2018,6 +2070,8 @@ const CustomerViewPage = () => {
                         id: vehicleId,
                         customer_id: Number(customerId),
                         vehicle_no: vehicle.vehicle_no,
+                        vehicle_username: String(vehicle.vehicle_username || '').trim(),
+                        vehicle_platform_id: Number(vehicle.vehicle_platform_id || 0) || null,
                         vehicle_type_id: Number(vehicle.vehicle_type_id),
                         imei_no: vehicle.imei_no,
                         sim_no_1: vehicle.sim_no_1,
@@ -2707,6 +2761,49 @@ const CustomerViewPage = () => {
                                 {isEditMode ? (
                                     <>
                                         <EditField label="Vehicle No" value={vehicle.vehicle_no} onChange={(value) => updateVehicleField(vehicle.id, 'vehicle_no', value)} maxLength={20} disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)} {...fieldPresentation('vehicle_no', activeStepErrors, vehicle.id)} />
+                                        <EditField
+                                            label="Vehicle Username"
+                                            value={vehicle.vehicle_username || customer.username || ''}
+                                            placeholder={customer.username ? `Default: ${customer.username}` : ''}
+                                            onChange={(value) => updateVehicleField(vehicle.id, 'vehicle_username', value)}
+                                            maxLength={100}
+                                            disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)}
+                                            {...fieldPresentation('vehicle_username', activeStepErrors, vehicle.id)}
+                                        />
+                                        <EditSelect
+                                            label="Vehicle Platform"
+                                            value={
+                                                vehicle.vehicle_platform_id
+                                                || customer.platform_id
+                                                || ''
+                                            }
+                                            onChange={(value) => updateVehicleField(vehicle.id, 'vehicle_platform_id', value)}
+                                            options={[
+                                                ...existingOption(
+                                                    masterData.platforms,
+                                                    vehicle.vehicle_platform_id || customer.platform_id,
+                                                    'platform_name',
+                                                    vehicle.vehicle_platform_name || customer.platform_name
+                                                ),
+                                                ...(canAddPlatform
+                                                    ? [{ id: '__create_new__', platform_name: '+ Create New Platform' }]
+                                                    : [])
+                                            ]}
+                                            getValue={(option) => option.id}
+                                            getLabel={(option) => option.platform_name}
+                                            disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)}
+                                            {...fieldPresentation('vehicle_platform_id', activeStepErrors, vehicle.id)}
+                                        />
+                                        {vehicle.vehicle_platform_id === '__create_new__' && (
+                                            <input
+                                                type="text"
+                                                value={newVehiclePlatformName}
+                                                onChange={(event) => setNewVehiclePlatformName(event.target.value.slice(0, 100))}
+                                                placeholder="Enter new platform name"
+                                                disabled={saving}
+                                                style={inputStyle}
+                                            />
+                                        )}
                                         <EditSelect
                                             label="Vehicle Type"
                                             value={vehicle.vehicle_type_id}
@@ -2744,6 +2841,8 @@ const CustomerViewPage = () => {
                                 ) : (
                                     <>
                                         <div style={fieldStyle}><strong>Vehicle No</strong><span>{renderValue(vehicle.vehicle_no)}</span></div>
+                                        <div style={fieldStyle}><strong>Vehicle Username</strong><span>{renderValue(vehicle.vehicle_username || customer.username)}</span></div>
+                                        <div style={fieldStyle}><strong>Vehicle Platform</strong><span>{renderValue(vehicle.vehicle_platform_name || customer.platform_name)}</span></div>
                                         <div style={fieldStyle}><strong>Vehicle Type</strong><span>{renderValue(vehicle.vehicle_type)}</span></div>
                                         <div style={fieldStyle}><strong>Device Model</strong><span>{renderValue(vehicle.device_model)}</span></div>
                                         <div style={fieldStyle}><strong>IMEI No</strong><span>{renderValue(vehicle.imei_no)}</span></div>

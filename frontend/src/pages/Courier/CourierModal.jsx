@@ -189,6 +189,66 @@ const createCourierTransactionEntry = () => ({
     lookup: null
 });
 
+const CourierPaymentTransactionEntries = ({
+    entries,
+    saving,
+    onChange,
+    onAdd,
+    onRemove,
+    onLookup
+}) => (
+    <div className="mt-3">
+        <div className="d-flex justify-content-between align-items-center mb-2">
+            <h6 className="font-weight-bold text-primary mb-0">PAYMENT PART 1 — TRANSACTIONS</h6>
+            <button type="button" className="btn btn-outline-primary btn-sm" onClick={onAdd} disabled={saving}>
+                <Plus size={14} /> Add Transaction
+            </button>
+        </div>
+        {(entries || []).map((entry, entryIndex) => (
+            <div key={entry.request_key} className="row align-items-end border rounded p-2 mb-2 bg-white">
+                <div className="col-md-3 mb-2">
+                    <label className="form-label small">Type</label>
+                    <select className="form-control" value={entry.transaction_type} onChange={(event) => onChange(entryIndex, 'transaction_type', event.target.value)} disabled={saving}>
+                        <option value="new">New Transaction</option>
+                        <option value="existing">Existing Transaction</option>
+                        <option value="none">Cash / No Transaction ID</option>
+                    </select>
+                </div>
+                <div className="col-md-3 mb-2">
+                    <label className="form-label small">Transaction ID</label>
+                    <input className="form-control" value={entry.transaction_id} onChange={(event) => onChange(entryIndex, 'transaction_id', event.target.value.replace(/\D/g, '').slice(0, 6))} onBlur={() => onLookup(entryIndex)} disabled={saving || entry.transaction_type === 'none'} maxLength={6} inputMode="numeric" />
+                </div>
+                {entry.transaction_type === 'new' && (
+                    <div className="col-md-2 mb-2">
+                        <label className="form-label small">Original Amount</label>
+                        <input type="number" min="0" step="0.01" className="form-control" value={entry.original_transaction_amount} onChange={(event) => onChange(entryIndex, 'original_transaction_amount', event.target.value)} disabled={saving} />
+                    </div>
+                )}
+                <div className="col-md-2 mb-2">
+                    <label className="form-label small">Allocation Amount</label>
+                    <input type="number" min="0" step="0.01" className="form-control" value={entry.amount} onChange={(event) => onChange(entryIndex, 'amount', event.target.value)} disabled={saving || (entry.transaction_type === 'existing' && Number(entry.lookup?.available_balance) <= 0)} />
+                </div>
+                <div className="col-md-2 mb-2">
+                    <label className="form-label small">Payment Mode</label>
+                    <select className="form-control" value={entry.payment_mode} onChange={(event) => onChange(entryIndex, 'payment_mode', event.target.value)} disabled={saving}>
+                        <option value="">Select Mode</option>
+                        {PAYMENT_MODES.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+                    </select>
+                </div>
+                <div className="col-md-2 mb-2">
+                    <label className="form-label small">Payment Date</label>
+                    <DateInput className="form-control" value={entry.payment_date} onChange={(value) => onChange(entryIndex, 'payment_date', value)} disabled={saving} allowFuture={false} />
+                </div>
+                <div className="col-md-1 mb-2">
+                    <button type="button" className="btn btn-outline-danger" onClick={() => onRemove(entryIndex)} disabled={saving || entries.length <= 1} aria-label="Remove transaction">
+                        <Trash2 size={15} />
+                    </button>
+                </div>
+            </div>
+        ))}
+    </div>
+);
+
 const getTransactionAllocationTotal = (entries) => {
     const totalCents = entries.reduce(
         (total, entry) => total + (currencyToCents(entry.amount) || 0),
@@ -540,6 +600,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
     const [deliveryAddress, setDeliveryAddress] = useState(initialDeliveryAddress);
     const [sameAsCustomerDetailsAddress, setSameAsCustomerDetailsAddress] = useState(false);
     const [paymentDetails, setPaymentDetails]   = useState(initialCourierPayment);
+    const [paymentTransactions, setPaymentTransactions] = useState([createCourierTransactionEntry()]);
 
     // Available Stock & Dropdowns Data
     const [dealersList, setDealersList]         = useState([]);
@@ -641,8 +702,12 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             ...initialDeliveryAddress,
             delivery_recipient_name: person.dealer_name || person.technician_name || person.username || '',
             delivery_mobile_no: person.mobile_no || '',
-            delivery_city: person.location || '',
-            delivery_pincode: person.pincode || ''
+            delivery_address_line1: person.delivery_address_line1 || '',
+            delivery_address_line2: person.delivery_address_line2 || '',
+            delivery_city: person.delivery_city || person.location || '',
+            delivery_district: person.delivery_district || '',
+            delivery_state: person.delivery_state || '',
+            delivery_pincode: person.delivery_pincode || person.pincode || ''
         });
         setSameAsCustomerDetailsAddress(
             type === 'Customer' && Boolean(person.location || person.pincode)
@@ -733,6 +798,87 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             index === vehicleIndex ? { ...vehicle, [field]: value } : vehicle
         )));
         setError('');
+    };
+
+    const handlePaymentTransactionChange = (entryIndex, field, value) => {
+        setPaymentTransactions((previous) => {
+            const nextEntries = previous.map((entry, index) => (
+                index === entryIndex
+                    ? {
+                        ...entry,
+                        [field]: value,
+                        ...(field === 'transaction_type'
+                            ? {
+                                lookup: null,
+                                original_transaction_amount: value === 'new' ? '' : null
+                            }
+                            : field === 'transaction_id'
+                                ? { lookup: null }
+                                : field === 'amount' && entry.transaction_type === 'new' && !entry.original_transaction_amount
+                                    ? { original_transaction_amount: value }
+                                    : {})
+                    }
+                    : entry
+            ));
+            setNewCustomerForm((current) => {
+                const updated = {
+                    ...current,
+                    amountPaid: getTransactionAllocationTotal(nextEntries)
+                };
+                return { ...updated, ...calculatePaymentTotals(updated) };
+            });
+            return nextEntries;
+        });
+        setError('');
+    };
+
+    const addPaymentTransaction = () => {
+        setPaymentTransactions((previous) => [...previous, createCourierTransactionEntry()]);
+    };
+
+    const removePaymentTransaction = (entryIndex) => {
+        setPaymentTransactions((previous) => {
+            const nextEntries = previous.length <= 1
+                ? previous
+                : previous.filter((_, index) => index !== entryIndex);
+            setNewCustomerForm((current) => {
+                const updated = {
+                    ...current,
+                    amountPaid: getTransactionAllocationTotal(nextEntries)
+                };
+                return { ...updated, ...calculatePaymentTotals(updated) };
+            });
+            return nextEntries;
+        });
+    };
+
+    const lookupPaymentTransaction = async (entryIndex) => {
+        const entry = paymentTransactions[entryIndex];
+        if (!entry || entry.transaction_type !== 'existing' || !entry.transaction_id) return;
+        if (!/^\d{6}$/.test(entry.transaction_id)) {
+            handlePaymentTransactionChange(entryIndex, 'lookup', null);
+            return;
+        }
+        try {
+            const response = await api.get(`/courier/lookup_transaction.php?transaction_id=${encodeURIComponent(entry.transaction_id)}`);
+            if (!response.data?.success) {
+                throw new Error(response.data?.message || 'Transaction could not be found.');
+            }
+            const transaction = response.data?.data || {};
+            setPaymentTransactions((previous) => previous.map((currentEntry, index) => (
+                index === entryIndex && currentEntry.transaction_id === entry.transaction_id
+                    ? {
+                        ...currentEntry,
+                        lookup: transaction,
+                        original_transaction_amount: transaction.original_amount,
+                        payment_mode: currentEntry.payment_mode || transaction.payment_mode || ''
+                    }
+                    : currentEntry
+            )));
+        } catch (requestError) {
+            handlePaymentTransactionChange(entryIndex, 'lookup', null);
+            triggerError(requestError.response?.data?.message || requestError.message || 'Transaction could not be found.');
+        }
     };
 
     const handleVehicleTransactionChange = (vehicleIndex, entryIndex, field, value) => {
@@ -1056,6 +1202,17 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             }
             const savedPayment = savedRequestData.payment_workflow || savedRequestData;
             if (toPerson === 'Dealer' || toPerson === 'Technician') {
+                const savedEntries = Array.isArray(savedPayment.step5?.transaction_entries)
+                    ? savedPayment.step5.transaction_entries
+                    : [];
+                setPaymentTransactions(savedEntries.length
+                    ? savedEntries.map((entry) => ({
+                        ...createCourierTransactionEntry(),
+                        ...entry,
+                        request_key: entry.request_key || createCourierTransactionEntry().request_key,
+                        payment_date: entry.payment_date || getTodayDate()
+                    }))
+                    : [createCourierTransactionEntry()]);
                 setNewCustomerForm({
                     ...initialNewCustomerForm,
                     totalSaleAmount: savedPayment.step4?.totalSaleAmount || '',
@@ -1297,6 +1454,11 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                 ...initialCourierPayment,
                 ...(savedDraft?.paymentDetails || {})
             });
+            setPaymentTransactions(
+                Array.isArray(savedDraft?.paymentTransactions) && savedDraft.paymentTransactions.length
+                    ? savedDraft.paymentTransactions
+                    : [createCourierTransactionEntry()]
+            );
             setError('');
             setDraftHydrated(true);
         }
@@ -1325,7 +1487,8 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                 courierDate,
                 notes,
                 deliveryAddress,
-                paymentDetails
+                paymentDetails,
+                paymentTransactions
             }));
         } catch (saveError) {
             console.error('Failed to save courier create draft', saveError);
@@ -1352,7 +1515,8 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
         courierDate,
         notes,
         deliveryAddress,
-        paymentDetails
+        paymentDetails,
+        paymentTransactions
     ]);
 
     // Options mapping
@@ -1632,6 +1796,54 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
         const amountPaid = Number(newCustomerForm.amountPaid) || 0;
         const hasPaymentData = saleAmount > 0 || paymentMode || transactionId ||
             totalCharges > 0 || amountPaid > 0;
+        if (!showCustomerWorkflowSections && hasPaymentData) {
+            const enteredTransactions = paymentTransactions.filter((entry) => (
+                String(entry.amount || '').trim() !== '' ||
+                String(entry.transaction_id || '').trim() !== '' ||
+                String(entry.payment_mode || '').trim() !== ''
+            ));
+            const transactionTotalCents = enteredTransactions.reduce((total, entry) => {
+                const amount = currencyToCents(entry.amount);
+                return amount === null ? null : total + amount;
+            }, 0);
+            if (transactionTotalCents === null || transactionTotalCents < 0
+                || transactionTotalCents !== amountPaidCents) {
+                triggerError('Amount Paid must match the transaction allocations.');
+                return;
+            }
+            for (let entryIndex = 0; entryIndex < paymentTransactions.length; entryIndex += 1) {
+                const entry = paymentTransactions[entryIndex];
+                if (!String(entry.amount || '').trim()
+                    && !String(entry.transaction_id || '').trim()
+                    && !String(entry.payment_mode || '').trim()) continue;
+                const amountCents = currencyToCents(entry.amount);
+                if (amountCents === null || amountCents <= 0 || !entry.payment_mode) {
+                    triggerError(`Enter a valid amount and payment mode for transaction ${entryIndex + 1}.`);
+                    return;
+                }
+                if (entry.transaction_type === 'none') {
+                    if (entry.payment_mode !== 'Cash' || entry.transaction_id) {
+                        triggerError('Cash / No Transaction ID can only use Cash mode without a transaction ID.');
+                        return;
+                    }
+                } else if (!/^\d{6}$/.test(entry.transaction_id)) {
+                    triggerError(`Transaction ID must contain exactly 6 digits for transaction ${entryIndex + 1}.`);
+                    return;
+                }
+                if (entry.transaction_type === 'new') {
+                    const originalAmountCents = currencyToCents(entry.original_transaction_amount);
+                    if (originalAmountCents === null || originalAmountCents < amountCents) {
+                        triggerError(`Original transaction amount must cover transaction ${entryIndex + 1}.`);
+                        return;
+                    }
+                }
+                if (entry.transaction_type === 'existing'
+                    && (!entry.lookup || amountCents > currencyToCents(entry.lookup.available_balance))) {
+                    triggerError(`Existing transaction ${entry.transaction_id} has insufficient or unverified balance.`);
+                    return;
+                }
+            }
+        }
         if (!showCustomerWorkflowSections &&
             (saleAmountCents === null || amountPaidCents === null || chargeValuesCents.some((amount) => amount === null))) {
             triggerError('Payment amounts and charges must be valid currency amounts.');
@@ -1759,11 +1971,32 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                 }))
                 : [];
 
+            const normalizedPaymentTransactions = paymentTransactions
+                .filter((entry) => (
+                    String(entry.amount || '').trim() !== '' ||
+                    String(entry.transaction_id || '').trim() !== '' ||
+                    String(entry.payment_mode || '').trim() !== ''
+                ))
+                .map((entry) => ({
+                    request_key: entry.request_key,
+                    transaction_type: entry.transaction_type,
+                    transaction_id: entry.transaction_type === 'none' ? null : entry.transaction_id,
+                    original_transaction_amount: entry.transaction_type === 'none'
+                        ? null
+                        : entry.transaction_type === 'new'
+                            ? Number(entry.original_transaction_amount || entry.amount)
+                            : Number(entry.lookup?.original_amount),
+                    allocation_amount: Number(entry.amount),
+                    amount: Number(entry.amount),
+                    payment_mode: entry.payment_mode,
+                    payment_date: entry.payment_date
+                }));
+            const firstPaymentTransaction = normalizedPaymentTransactions[0] || {};
             const paymentWorkflowData = {
                 step4: {
                     totalSaleAmount: newCustomerForm.totalSaleAmount,
-                    transactionId,
-                    paymentMode
+                    transactionId: firstPaymentTransaction.transaction_id || transactionId,
+                    paymentMode: firstPaymentTransaction.payment_mode || paymentMode
                 },
                 step5: {
                     deviceCharge: newCustomerForm.deviceCharge,
@@ -1775,11 +2008,12 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                     amountPaid: String(amountPaid),
                     amountPending: calculatePaymentTotals(newCustomerForm).amountPending,
                     paymentStatus: calculatePaymentTotals(newCustomerForm).paymentStatus,
-                    paymentMode,
-                    transactionId,
+                    paymentMode: firstPaymentTransaction.payment_mode || paymentMode,
+                    transactionId: firstPaymentTransaction.transaction_id || transactionId,
                     cashToTechnician: Boolean(newCustomerForm.cashToTechnician),
                     cashToDealer: Boolean(newCustomerForm.cashToDealer),
-                    cashToEt: Boolean(newCustomerForm.cashToEt)
+                    cashToEt: Boolean(newCustomerForm.cashToEt),
+                    transaction_entries: normalizedPaymentTransactions
                 }
             };
             const vehicleWorkflowData = vehicleForms.map((vehicle) => {
@@ -2463,26 +2697,21 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                             ))}
                                         </select>
                                     </div>
-                                    <div className="col-md-4 mb-3">
-                                        <label className="form-label small font-weight-bold">Transaction ID</label>
-                                        <input
-                                            type="text"
-                                            className="form-control"
-                                            name="payment_step4_transaction_id"
-                                            placeholder="Transaction ID"
-                                            value={newCustomerForm.payment_step4_transaction_id}
-                                            onChange={handleNewCustomerChange}
-                                            inputMode="numeric"
-                                            maxLength={6}
-                                            pattern="[0-9]{6}"
-                                            disabled={saving}
-                                        />
-                                    </div>
                                 </div>
                                 {paymentMismatchError && (
                                     <div className="alert alert-danger py-2 mb-0" role="alert">
                                         {paymentMismatchError}
                                     </div>
+                                )}
+                                {!showCustomerWorkflowSections && (
+                                    <CourierPaymentTransactionEntries
+                                        entries={paymentTransactions}
+                                        saving={saving}
+                                        onChange={handlePaymentTransactionChange}
+                                        onAdd={addPaymentTransaction}
+                                        onRemove={removePaymentTransaction}
+                                        onLookup={lookupPaymentTransaction}
+                                    />
                                 )}
                             </div>
 

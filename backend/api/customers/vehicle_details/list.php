@@ -42,6 +42,9 @@ $sql = '
         cvd.id,
         cvd.customer_id,
         cvd.vehicle_no,
+        cvd.vehicle_username,
+        cvd.vehicle_platform_id,
+        vp.platform_name AS vehicle_platform_name,
         cvd.vehicle_type_id,
         cvd.device_id,
         cvd.device_model_id,
@@ -65,6 +68,9 @@ $sql = '
 
     LEFT JOIN device_types dt
         ON dt.id = cvd.device_model_id
+
+    LEFT JOIN platforms vp
+        ON vp.id = cvd.vehicle_platform_id
 ';
 
 

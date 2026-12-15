@@ -142,6 +142,9 @@ try {
             cvd.verification_submission_id,
             cvd.customer_id,
             cvd.vehicle_no,
+            cvd.vehicle_username,
+            cvd.vehicle_platform_id,
+            vp.platform_name AS vehicle_platform_name,
             cvd.vehicle_type_id,
             vt.vehicle_type,
             cvd.device_id,
@@ -222,6 +225,8 @@ try {
             END AS sim_owner_name,
             simdlr.installation_status AS sim_owner_installation_status
          FROM customer_vehicle_details cvd
+         LEFT JOIN platforms vp
+            ON vp.id = cvd.vehicle_platform_id
          LEFT JOIN vehicle_types vt
             ON vt.id = cvd.vehicle_type_id
          LEFT JOIN device_types dt

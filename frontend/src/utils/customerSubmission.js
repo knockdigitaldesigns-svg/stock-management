@@ -231,6 +231,14 @@ export const commitCustomerSubmission = async (submission, submissionId, onProgr
                 customer_id: customerId,
                 append_vehicle: Boolean(vehicle.append_vehicle),
                 vehicle_no: vehicle.vehicle_no,
+                ...(Object.prototype.hasOwnProperty.call(vehicle, 'vehicle_username')
+                    ? { vehicle_username: String(vehicle.vehicle_username || '').trim() }
+                    : {}),
+                ...(Object.prototype.hasOwnProperty.call(vehicle, 'vehicle_platform_id')
+                    ? {
+                        vehicle_platform_id: Number(vehicle.vehicle_platform_id || 0) || null
+                    }
+                    : {}),
                 vehicle_type_id: Number(vehicle.vehicle_type_id),
                 imei_no: vehicle.imei_no,
                 sim_no_1: vehicle.sim_no_1,

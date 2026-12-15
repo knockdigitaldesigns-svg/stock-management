@@ -91,6 +91,40 @@ try {
         $types .= 's';
     }
 
+    $effectiveStatusSql = "LOWER(CASE
+        WHEN EXISTS (
+            SELECT 1
+            FROM customer_vehicle_details cvd_status
+            WHERE cvd_status.sim_id_1 = s.id
+               OR cvd_status.sim_id_2 = s.id
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM stock_transactions st_status
+            WHERE st_status.sim_id = s.id
+              AND st_status.from_owner_type = sa.owner_type
+              AND st_status.from_owner_id = sa.owner_id
+              AND st_status.id = (
+                  SELECT MAX(st_latest_status.id)
+                  FROM stock_transactions st_latest_status
+                  WHERE st_latest_status.sim_id = s.id
+                    AND st_latest_status.from_owner_type = sa.owner_type
+                    AND st_latest_status.from_owner_id = sa.owner_id
+              )
+              AND st_status.transaction_type = 'USE'
+        ) THEN 'used'
+        WHEN LOWER(COALESCE(s.status, 'available')) = 'active' THEN 'available'
+        WHEN LOWER(COALESCE(s.status, '')) IN ('deactive', 'expired') THEN 'used'
+        WHEN LOWER(COALESCE(s.status, '')) = 'safe custody' THEN 'allocated'
+        ELSE LOWER(COALESCE(s.status, 'available'))
+    END)";
+
+    if (($status = strtolower(trim((string) ($_GET['status'] ?? '')))) !== '') {
+        $where[] = "$effectiveStatusSql = ?";
+        $params[] = $status;
+        $types .= 's';
+    }
+
     $page = max(1, (int) ($_GET['page'] ?? 1));
     $pageSize = min(100, max(1, (int) ($_GET['page_size'] ?? 10)));
     $offset = ($page - 1) * $pageSize;
@@ -104,7 +138,12 @@ try {
         )';
     }
     $whereSql = ' WHERE ' . implode(' AND ', $where);
-    $countSql = 'SELECT COUNT(*) AS total FROM sims s' . $whereSql;
+    $countSql = 'SELECT COUNT(*) AS total
+        FROM sims s
+        LEFT JOIN stock_allocations sa
+            ON sa.sim_id = s.id
+           AND sa.id = (SELECT MAX(id) FROM stock_allocations WHERE sim_id = s.id)'
+        . $whereSql;
     $countStmt = $conn->prepare($countSql);
     if (!$countStmt) {
         sendResponse(false, 'Failed to prepare SIM count query.', [], [], 500);

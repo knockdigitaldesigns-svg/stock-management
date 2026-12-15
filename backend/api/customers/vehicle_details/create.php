@@ -48,6 +48,10 @@ if (!$data) {
 
 $customerId = isset($data->customer_id) ? (int) $data->customer_id : 0;
 $vehicleNo = trim((string) ($data->vehicle_no ?? ''));
+$vehicleUsernameProvided = property_exists($data, 'vehicle_username');
+$vehicleUsername = trim((string) ($data->vehicle_username ?? ''));
+$vehiclePlatformProvided = property_exists($data, 'vehicle_platform_id');
+$vehiclePlatformId = max(0, (int) ($data->vehicle_platform_id ?? 0));
 $vehicleTypeId = isset($data->vehicle_type_id) ? (int) $data->vehicle_type_id : 0;
 $deviceModelId = isset($data->device_model_id) ? (int) $data->device_model_id : 0;
 $imeiNo = trim((string) ($data->imei_no ?? ''));
@@ -72,6 +76,16 @@ if ($customerId <= 0) {
 
 if ($vehicleNo === '') {
     sendResponse(false, 'Vehicle No is required.', [], [], 400);
+}
+
+if ($vehicleUsernameProvided && strlen($vehicleUsername) > 100) {
+    sendResponse(false, 'Vehicle Username must not exceed 100 characters.', [], [], 400);
+}
+
+if ($vehicleUsernameProvided
+    && $vehicleUsername !== ''
+    && !preg_match('/^[a-zA-Z0-9.@_\- ]+$/', $vehicleUsername)) {
+    sendResponse(false, 'Vehicle Username can contain only letters, numbers, spaces, @, dot, underscore and hyphen.', [], [], 400);
 }
 
 if ($vehicleTypeId <= 0) {
@@ -132,6 +146,24 @@ $conn = $db->getConnection();
 
 if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
+}
+
+if ($vehiclePlatformProvided && $vehiclePlatformId > 0) {
+    $platformStmt = $conn->prepare(
+        "SELECT id FROM platforms WHERE id = ? AND status = 'Active' LIMIT 1"
+    );
+    if (!$platformStmt) {
+        $conn->close();
+        sendResponse(false, 'Unable to validate the vehicle platform.', [], [], 500);
+    }
+    $platformStmt->bind_param('i', $vehiclePlatformId);
+    $platformStmt->execute();
+    $validPlatform = $platformStmt->get_result()->fetch_assoc();
+    $platformStmt->close();
+    if (!$validPlatform) {
+        $conn->close();
+        sendResponse(false, 'Select a valid active vehicle platform.', [], [], 400);
+    }
 }
 
 $conn->begin_transaction();
@@ -261,6 +293,12 @@ try {
         $existingVehicleStmt->close();
     }
     $existingVehicleId = (int) ($existingRow['id'] ?? 0);
+    if (!$vehicleUsernameProvided) {
+        $vehicleUsername = (string) ($existingRow['vehicle_username'] ?? '');
+    }
+    if (!$vehiclePlatformProvided) {
+        $vehiclePlatformId = (int) ($existingRow['vehicle_platform_id'] ?? 0);
+    }
 
     /*
     |--------------------------------------------------------------------------
@@ -744,14 +782,19 @@ try {
     if ($existingRow && !$appendVehicle) {
         $vehicleDetailsId = (int) $existingRow['id'];
         writeChangedFields($conn, $vehicleDetailsId, 'Customer Vehicle Details', $existingRow, [
-            'vehicle_no' => $vehicleNo, 'vehicle_type_id' => $vehicleTypeId, 'device_id' => $deviceId,
+            'vehicle_username' => $vehicleUsername,
+            'vehicle_platform_id' => $vehiclePlatformId,
+            'vehicle_no' => $vehicleNo,
+            'vehicle_type_id' => $vehicleTypeId, 'device_id' => $deviceId,
             'device_model_id' => $deviceModelId, 'imei_no' => $imeiNo, 'sim_id_1' => $simId1,
             'sim_no_1' => $cleanSimNo1, 'sim_id_2' => $simId2, 'sim_no_2' => $cleanSimNo2,
             'validity_months' => $validityMonths
         ], $currentUser);
         $stmt = $conn->prepare(
             'UPDATE customer_vehicle_details
-             SET vehicle_no = ?,
+             SET vehicle_username = NULLIF(?, ""),
+                 vehicle_platform_id = NULLIF(?, 0),
+                 vehicle_no = ?,
                  vehicle_type_id = ?,
                  device_id = ?,
                  device_model_id = ?,
@@ -768,7 +811,9 @@ try {
             throw new Exception('Failed to prepare update customer vehicle details query.');
         }
         $stmt->bind_param(
-            'siiisisssii',
+            'sisiiisisisii',
+            $vehicleUsername,
+            $vehiclePlatformId,
             $vehicleNo,
             $vehicleTypeId,
             $deviceId,
@@ -791,6 +836,8 @@ try {
             'INSERT INTO customer_vehicle_details
             (
                 customer_id,
+                vehicle_username,
+                vehicle_platform_id,
                 vehicle_no,
                 vehicle_type_id,
                 device_id,
@@ -803,14 +850,16 @@ try {
                 validity_months,
                 verification_submission_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0))'
+            VALUES (?, NULLIF(?, ""), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0))'
         );
         if (!$stmt) {
             throw new Exception('Failed to prepare customer vehicle insert.');
         }
         $stmt->bind_param(
-            'isiiisisssii',
+            'isisiiisisisii',
             $customerId,
+            $vehicleUsername,
+            $vehiclePlatformId,
             $vehicleNo,
             $vehicleTypeId,
             $deviceId,
@@ -846,7 +895,9 @@ try {
             $linkStmt->close();
         }
         writeCreatedFields($conn, $vehicleDetailsId, 'Customer Vehicle Details', [
-            'customer_id' => $customerId, 'vehicle_no' => $vehicleNo, 'vehicle_type_id' => $vehicleTypeId,
+            'customer_id' => $customerId, 'vehicle_username' => $vehicleUsername,
+            'vehicle_platform_id' => $vehiclePlatformId,
+            'vehicle_no' => $vehicleNo, 'vehicle_type_id' => $vehicleTypeId,
             'device_id' => $deviceId, 'device_model_id' => $deviceModelId, 'imei_no' => $imeiNo,
             'sim_id_1' => $simId1, 'sim_no_1' => $cleanSimNo1, 'sim_id_2' => $simId2,
             'sim_no_2' => $cleanSimNo2, 'validity_months' => $validityMonths

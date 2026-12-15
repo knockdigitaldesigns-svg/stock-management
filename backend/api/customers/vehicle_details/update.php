@@ -49,6 +49,10 @@ $id = isset($data->id)
 $vehicleNo = trim(
     (string) ($data->vehicle_no ?? '')
 );
+$vehicleUsernameProvided = property_exists($data, 'vehicle_username');
+$vehicleUsername = trim((string) ($data->vehicle_username ?? ''));
+$vehiclePlatformProvided = property_exists($data, 'vehicle_platform_id');
+$vehiclePlatformId = max(0, (int) ($data->vehicle_platform_id ?? 0));
 
 $vehicleTypeId = isset($data->vehicle_type_id)
     ? (int) $data->vehicle_type_id
@@ -89,6 +93,16 @@ if ($id <= 0) {
 
 if ($vehicleNo === '') {
     sendResponse(false, 'Vehicle No is required.', [], [], 400);
+}
+
+if ($vehicleUsernameProvided && strlen($vehicleUsername) > 100) {
+    sendResponse(false, 'Vehicle Username must not exceed 100 characters.', [], [], 400);
+}
+
+if ($vehicleUsernameProvided
+    && $vehicleUsername !== ''
+    && !preg_match('/^[a-zA-Z0-9.@_\- ]+$/', $vehicleUsername)) {
+    sendResponse(false, 'Vehicle Username can contain only letters, numbers, spaces, @, dot, underscore and hyphen.', [], [], 400);
 }
 
 if ($vehicleTypeId <= 0) {
@@ -179,6 +193,24 @@ if (!$conn) {
     );
 }
 
+if ($vehiclePlatformProvided && $vehiclePlatformId > 0) {
+    $platformStmt = $conn->prepare(
+        "SELECT id FROM platforms WHERE id = ? AND status = 'Active' LIMIT 1"
+    );
+    if (!$platformStmt) {
+        $conn->close();
+        sendResponse(false, 'Unable to validate the vehicle platform.', [], [], 500);
+    }
+    $platformStmt->bind_param('i', $vehiclePlatformId);
+    $platformStmt->execute();
+    $validPlatform = $platformStmt->get_result()->fetch_assoc();
+    $platformStmt->close();
+    if (!$validPlatform) {
+        $conn->close();
+        sendResponse(false, 'Select a valid active vehicle platform.', [], [], 400);
+    }
+}
+
 $conn->begin_transaction();
 
 try {
@@ -255,6 +287,8 @@ try {
             id,
             customer_id,
             vehicle_no,
+            vehicle_username,
+            vehicle_platform_id,
             vehicle_type_id,
             device_id,
             device_model_id,
@@ -293,6 +327,13 @@ try {
     $old = $result->fetch_assoc();
 
     $stmt->close();
+
+    if (!$vehicleUsernameProvided) {
+        $vehicleUsername = (string) ($old['vehicle_username'] ?? '');
+    }
+    if (!$vehiclePlatformProvided) {
+        $vehiclePlatformId = (int) ($old['vehicle_platform_id'] ?? 0);
+    }
 
     $deviceTypeStmt = $conn->prepare('SELECT device_type FROM device_types WHERE id = ? LIMIT 1');
     if (!$deviceTypeStmt) {
@@ -419,6 +460,8 @@ try {
 
     writeChangedFields($conn, $id, 'Customer Vehicle Details', $old, [
         'vehicle_no' => $vehicleNo,
+        'vehicle_username' => $vehicleUsername,
+        'vehicle_platform_id' => $vehiclePlatformId,
         'vehicle_type_id' => $vehicleTypeId,
         'device_id' => $newDeviceId,
         'device_model_id' => $deviceModelId,
@@ -656,6 +699,8 @@ try {
     $stmt = $conn->prepare(
         'UPDATE customer_vehicle_details
          SET
+            vehicle_username = NULLIF(?, ""),
+            vehicle_platform_id = NULLIF(?, 0),
             vehicle_no = ?,
             vehicle_type_id = ?,
             device_id = ?,
@@ -677,7 +722,9 @@ try {
     }
 
     $stmt->bind_param(
-        'siiisisisii',
+        'sisiiisisisii',
+        $vehicleUsername,
+        $vehiclePlatformId,
         $vehicleNo,
         $vehicleTypeId,
         $newDeviceId,

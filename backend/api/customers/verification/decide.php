@@ -479,6 +479,25 @@ try {
         throw new RuntimeException('Unable to save verification decision.');
     }
     $stmt->close();
+    if (($submissionData['source'] ?? '') === 'customer_vehicle_addition') {
+        $clearProgressLinks = $conn->prepare(
+            'UPDATE customer_payment_verification_submissions
+             SET linked_customer_id = NULL,
+                 linked_vehicle_id = NULL,
+                 linked_payment_id = NULL,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?'
+        );
+        if (!$clearProgressLinks) {
+            throw new RuntimeException('Unable to prepare customer vehicle addition progress cleanup.');
+        }
+        $clearProgressLinks->bind_param('i', $submissionId);
+        if (!$clearProgressLinks->execute()) {
+            $clearProgressLinks->close();
+            throw new RuntimeException('Unable to clear stale customer vehicle addition progress links.');
+        }
+        $clearProgressLinks->close();
+    }
     if (($submissionData['source'] ?? '') === 'payment_installment') {
         $installmentStatus = $newStatus;
         $installmentStmt = $conn->prepare(

@@ -22,6 +22,8 @@ import { fetchAllPaginatedRecords } from '../../utils/fetchAllPaginatedRecords';
 
 const initialForm = {
     vehicle_no: '',
+    vehicle_username: '',
+    vehicle_platform_id: '',
     vehicle_type_id: '',
     imei_no: '',
     sim_no_1: '',
@@ -52,6 +54,13 @@ const CustomerVehicleDetailsPage = () => {
     const [deviceTypes, setDeviceTypes] = useState([]);
 
     const [simValidities, setSimValidities] = useState([]);
+    const [platforms, setPlatforms] = useState([]);
+    const [customerProfile, setCustomerProfile] = useState({
+        username: '',
+        platform_id: '',
+        platform_name: ''
+    });
+    const [newPlatformName, setNewPlatformName] = useState('');
 
 
     const [loading, setLoading] = useState(true);
@@ -102,6 +111,8 @@ const CustomerVehicleDetailsPage = () => {
 
     const canEditCustomer =
         hasPermission('customers.edit');
+    const canAddPlatform =
+        hasPermission('platforms.add');
 
 
     /*
@@ -343,7 +354,8 @@ const CustomerVehicleDetailsPage = () => {
         const [
             vehicleResponse,
             deviceResponse,
-            validityResponse
+            validityResponse,
+            platformResponse
         ] = await Promise.all([
 
             fetchAllPaginatedRecords(
@@ -359,6 +371,11 @@ const CustomerVehicleDetailsPage = () => {
             fetchAllPaginatedRecords(
                 '/sim_validities/list.php',
                 'validities'
+            ),
+
+            fetchAllPaginatedRecords(
+                '/platforms/list.php',
+                'platforms'
             )
 
         ]);
@@ -499,6 +516,12 @@ const CustomerVehicleDetailsPage = () => {
             normalizedValidityData
         );
 
+        const platformData = extractArray(platformResponse, ['platforms']);
+        setPlatforms(platformData.filter((platform) =>
+            !platform?.status ||
+            String(platform.status).toLowerCase() === 'active'
+        ));
+
 
         return {
             vehicleTypes:
@@ -508,7 +531,10 @@ const CustomerVehicleDetailsPage = () => {
                 activeDeviceTypes,
 
             simValidities:
-                normalizedValidityData
+                normalizedValidityData,
+
+            platforms:
+                platformData
         };
 
     };
@@ -541,6 +567,16 @@ const CustomerVehicleDetailsPage = () => {
 
         }
 
+    };
+
+    const getStoredCustomerProfile = () => {
+        const stored = getStoredCustomerData();
+        const step1 = stored.step1 || stored.customer || {};
+        return {
+            username: String(step1.username || stored.customer_username || '').trim(),
+            platform_id: String(step1.platform_id || stored.platform_id || ''),
+            platform_name: String(step1.platform_name || stored.platform_name || '').trim()
+        };
     };
 
 
@@ -608,6 +644,15 @@ const CustomerVehicleDetailsPage = () => {
                 vehicle.vehicle_no ??
                 '',
 
+            vehicle_username:
+                vehicle.vehicle_username ??
+                '',
+
+            vehicle_platform_id:
+                vehicle.vehicle_platform_id
+                    ? String(vehicle.vehicle_platform_id)
+                    : '',
+
             vehicle_type_id:
                 vehicle.vehicle_type_id ??
                 '',
@@ -656,12 +701,24 @@ const CustomerVehicleDetailsPage = () => {
 
         const stored =
             getStoredCustomerData();
+        const storedProfile = getStoredCustomerProfile();
+        if (!storedProfile.platform_name && storedProfile.platform_id) {
+            storedProfile.platform_name = String(
+                (masterData.platforms || []).find(
+                    (platform) => String(platform.id) === storedProfile.platform_id
+                )?.platform_name || ''
+            );
+        }
+        if (storedProfile.username || storedProfile.platform_id) {
+            setCustomerProfile(storedProfile);
+        }
 
         const requestedAddNewVehicle =
             !routeLooksLikeEdit &&
             ((Boolean(stored.append_vehicle) && !stored.step2) || new URLSearchParams(location.search).get('mode') === 'add');
 
         if (requestedAddNewVehicle) {
+            setCustomerProfile(storedProfile);
             setAppendVehicle(true);
             setVehicleRecordId(null);
             setExistingVehicleImei('');
@@ -670,7 +727,35 @@ const CustomerVehicleDetailsPage = () => {
             setLoadedVehicleFromApi(false);
             setImeiLookupStatus('');
             setImeiLookupMessage('');
-            setForm({ ...initialForm });
+            setForm({
+                ...initialForm,
+                vehicle_username: storedProfile.username,
+                vehicle_platform_id: storedProfile.platform_id
+            });
+            if (Number(customerId) > 0
+                && (!storedProfile.username || !storedProfile.platform_id)) {
+                try {
+                    const profileResponse = await api.get(
+                        `/customers/details.php?customer_id=${encodeURIComponent(customerId)}`
+                    );
+                    const profile = profileResponse.data?.data?.customer;
+                    if (profile) {
+                        const loadedProfile = {
+                            username: String(profile.username || '').trim(),
+                            platform_id: String(profile.platform_id || ''),
+                            platform_name: String(profile.platform_name || '').trim()
+                        };
+                        setCustomerProfile(loadedProfile);
+                        setForm((previous) => ({
+                            ...previous,
+                            vehicle_username: loadedProfile.username,
+                            vehicle_platform_id: loadedProfile.platform_id
+                        }));
+                    }
+                } catch (profileError) {
+                    console.error('Failed to load customer profile for new vehicle', profileError);
+                }
+            }
             return;
         }
 
@@ -706,6 +791,15 @@ const CustomerVehicleDetailsPage = () => {
                 vehicle_no:
                     stored.step2.vehicle_no ??
                     '',
+
+                vehicle_username:
+                    stored.step2.vehicle_username ??
+                    '',
+
+                vehicle_platform_id:
+                    stored.step2.vehicle_platform_id
+                        ? String(stored.step2.vehicle_platform_id)
+                        : '',
 
                 vehicle_type_id:
                     stored.step2.vehicle_type_id ??
@@ -820,6 +914,15 @@ const CustomerVehicleDetailsPage = () => {
                 response.data?.data?.vehicle_details ||
                 response.data?.vehicle ||
                 null;
+
+            const profile = response.data?.data?.customer;
+            if (profile) {
+                setCustomerProfile({
+                    username: String(profile.username || '').trim(),
+                    platform_id: String(profile.platform_id || ''),
+                    platform_name: String(profile.platform_name || '').trim()
+                });
+            }
 
 
             if (!vehicle) {
@@ -1366,6 +1469,14 @@ const CustomerVehicleDetailsPage = () => {
 
         }
 
+        if (name === 'vehicle_username') {
+            updatedValue = value.trim().slice(0, 100);
+        }
+
+        if (name === 'vehicle_platform_id' && value === '__create_new__') {
+            setNewPlatformName('');
+        }
+
 
         /*
         |--------------------------------------------------------------------------
@@ -1478,6 +1589,20 @@ const CustomerVehicleDetailsPage = () => {
                 'Vehicle No is required.'
             );
 
+        }
+
+        if (
+            form.vehicle_username &&
+            !/^[a-zA-Z0-9.@_\- ]+$/.test(form.vehicle_username)
+        ) {
+            return 'Vehicle Username can contain only letters, numbers, spaces, @, dot, underscore and hyphen.';
+        }
+
+        if (
+            form.vehicle_platform_id === '__create_new__' &&
+            !newPlatformName.trim()
+        ) {
+            return 'Enter a new platform name.';
         }
 
 
@@ -1769,6 +1894,28 @@ const CustomerVehicleDetailsPage = () => {
             setSaving(true);
 
             const existing = getStoredCustomerData();
+            let vehiclePlatformId = form.vehicle_platform_id;
+            if (vehiclePlatformId === '__create_new__') {
+                const platformResponse = await api.post('/platforms/create.php', {
+                    platform_name: newPlatformName.trim(),
+                    status: 'Active'
+                });
+                if (!platformResponse.data?.success) {
+                    throw new Error(platformResponse.data?.message || 'Failed to create platform.');
+                }
+                vehiclePlatformId = Number(platformResponse.data?.data?.id || 0);
+                if (!vehiclePlatformId) {
+                    throw new Error('The new platform ID was not returned.');
+                }
+                setPlatforms((previous) => [
+                    ...previous,
+                    {
+                        id: vehiclePlatformId,
+                        platform_name: newPlatformName.trim(),
+                        status: 'Active'
+                    }
+                ]);
+            }
 
             const payload = {
 
@@ -1780,6 +1927,14 @@ const CustomerVehicleDetailsPage = () => {
 
                 vehicle_no:
                     form.vehicle_no.trim(),
+
+                vehicle_username:
+                    form.vehicle_username.trim(),
+
+                vehicle_platform_id:
+                    vehiclePlatformId
+                        ? Number(vehiclePlatformId)
+                        : null,
 
                 vehicle_type_id:
                     Number(
@@ -2462,6 +2617,30 @@ const CustomerVehicleDetailsPage = () => {
                         }
                     >
 
+                        {(customerProfile.username || customerProfile.platform_name) && (
+                            <div
+                                style={{
+                                    display: 'grid',
+                                    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                                    gap: '12px',
+                                    marginBottom: '18px',
+                                    padding: '14px',
+                                    border: '1px solid #dbeafe',
+                                    borderRadius: '10px',
+                                    background: '#eff6ff'
+                                }}
+                            >
+                                <div>
+                                    <strong style={{ display: 'block', color: '#475569' }}>Customer Username</strong>
+                                    <span>{customerProfile.username || '-'}</span>
+                                </div>
+                                <div>
+                                    <strong style={{ display: 'block', color: '#475569' }}>Customer Platform</strong>
+                                    <span>{customerProfile.platform_name || '-'}</span>
+                                </div>
+                            </div>
+                        )}
+
                         <div
                             className="customer-vehicle-grid"
                         >
@@ -2499,6 +2678,64 @@ const CustomerVehicleDetailsPage = () => {
                                     disabled={saving}
                                 />
 
+                            </div>
+
+                            {/* =================================================
+                                VEHICLE USERNAME
+                            ================================================= */}
+
+                            <div className="form-group">
+                                <label className="form-label">Vehicle Username</label>
+                                <input
+                                    type="text"
+                                    name="vehicle_username"
+                                    value={form.vehicle_username}
+                                    onChange={handleChange}
+                                    className="form-control"
+                                    placeholder={customerProfile.username ? `Default: ${customerProfile.username}` : 'Enter vehicle username'}
+                                    maxLength={100}
+                                    disabled={saving}
+                                />
+                            </div>
+
+                            {/* =================================================
+                                VEHICLE PLATFORM
+                            ================================================= */}
+
+                            <div className="form-group">
+                                <label className="form-label">Vehicle Platform</label>
+                                <select
+                                    name="vehicle_platform_id"
+                                    value={form.vehicle_platform_id}
+                                    onChange={handleChange}
+                                    className="form-control"
+                                    disabled={saving}
+                                >
+                                    <option value="">
+                                        {customerProfile.platform_name
+                                            ? `Default: ${customerProfile.platform_name}`
+                                            : 'Select Vehicle Platform'}
+                                    </option>
+                                    {platforms.map((platform) => (
+                                        <option key={platform.id} value={platform.id}>
+                                            {platform.platform_name}
+                                        </option>
+                                    ))}
+                                    {canAddPlatform && (
+                                        <option value="__create_new__">+ Create New Platform</option>
+                                    )}
+                                </select>
+                                {form.vehicle_platform_id === '__create_new__' && (
+                                    <input
+                                        type="text"
+                                        value={newPlatformName}
+                                        onChange={(event) => setNewPlatformName(event.target.value.slice(0, 100))}
+                                        className="form-control"
+                                        placeholder="Enter new platform name"
+                                        disabled={saving}
+                                        style={{ marginTop: '8px' }}
+                                    />
+                                )}
                             </div>
 
 

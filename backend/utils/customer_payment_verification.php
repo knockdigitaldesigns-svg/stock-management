@@ -297,6 +297,7 @@ function rejectCustomerPaymentVerificationApplication(
     }
 
     $existingVehicleEdits = [];
+    $isCustomerVehicleAddition = ($submissionData['source'] ?? '') === 'customer_vehicle_addition';
     $vehicles = is_array($submissionData['vehicles'] ?? null)
         ? $submissionData['vehicles']
         : (!empty($submissionData['vehicle']) ? [$submissionData['vehicle']] : []);
@@ -335,15 +336,20 @@ function rejectCustomerPaymentVerificationApplication(
     $vehiclesStmt->close();
 
     $ownedVehicleIds = array_map(static fn(array $vehicle): int => (int) $vehicle['id'], $vehiclesToRemove);
-    if ($linkedVehicleId > 0 && !in_array($linkedVehicleId, $ownedVehicleIds, true) && in_array($linkedVehicleId, $existingVehicleEdits, true)) {
+    if (!$isCustomerVehicleAddition
+        && $linkedVehicleId > 0
+        && !in_array($linkedVehicleId, $ownedVehicleIds, true)
+        && in_array($linkedVehicleId, $existingVehicleEdits, true)) {
         throw new RuntimeException('This submission modified an existing approved vehicle. Its device and SIM history cannot be safely rolled back automatically.');
     }
     foreach ($existingVehicleEdits as $vehicleId) {
-        if (!in_array($vehicleId, $ownedVehicleIds, true)) {
+        if (!$isCustomerVehicleAddition && !in_array($vehicleId, $ownedVehicleIds, true)) {
             throw new RuntimeException('This submission modified an existing approved vehicle. Its device and SIM history cannot be safely rolled back automatically.');
         }
     }
-    if ($linkedVehicleId > 0 && !in_array($linkedVehicleId, $ownedVehicleIds, true)) {
+    if (!$isCustomerVehicleAddition
+        && $linkedVehicleId > 0
+        && !in_array($linkedVehicleId, $ownedVehicleIds, true)) {
         $linkedStmt = $conn->prepare(
             'SELECT id FROM customer_vehicle_details WHERE id = ? AND customer_id = ? FOR UPDATE'
         );

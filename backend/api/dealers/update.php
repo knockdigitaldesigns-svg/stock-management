@@ -50,7 +50,12 @@ if (!empty($dbErrors)) {
 }
 
 $oldStmt = $conn->prepare(
-    'SELECT dealer_name, mobile_no, alternate_mobile_no, location, installation_service_areas, enrolled_date, installation_status, status, software, threshold_amount, notes FROM dealers WHERE id = ? LIMIT 1'
+    'SELECT dealer_name, mobile_no, alternate_mobile_no, location,
+            delivery_address_line1, delivery_address_line2, delivery_city,
+            delivery_district, delivery_state, delivery_pincode,
+            installation_service_areas, enrolled_date, installation_status,
+            status, software, threshold_amount, notes
+     FROM dealers WHERE id = ? LIMIT 1'
 );
 $oldStmt->bind_param('i', $id);
 $oldStmt->execute();
@@ -67,6 +72,12 @@ $newDealer = [
     'mobile_no' => $validData['mobile_no'],
     'alternate_mobile_no' => $validData['alternate_mobile_no'],
     'location' => $validData['location'],
+    'delivery_address_line1' => $validData['delivery_address_line1'],
+    'delivery_address_line2' => $validData['delivery_address_line2'],
+    'delivery_city' => $validData['delivery_city'],
+    'delivery_district' => $validData['delivery_district'],
+    'delivery_state' => $validData['delivery_state'],
+    'delivery_pincode' => $validData['delivery_pincode'],
     'installation_service_areas' => $validData['installation_service_areas'],
     'enrolled_date' => $validData['enrolled_date'],
     'installation_status' => $validData['installation_status'],
@@ -80,15 +91,26 @@ try {
     writeChangedFields($conn, $id, 'Dealer', $oldDealer, $newDealer, $currentUser);
 
    $stmt = $conn->prepare(
-    'UPDATE dealers SET dealer_name = ?, mobile_no = ?, alternate_mobile_no = ?, location = ?, installation_service_areas = ?, enrolled_date = ?, installation_status = ?, status = ?, software = ?, threshold_amount = ?, notes = ? WHERE id = ?'
+    'UPDATE dealers SET dealer_name = ?, mobile_no = ?, alternate_mobile_no = ?, location = ?,
+        delivery_address_line1 = ?, delivery_address_line2 = ?, delivery_city = ?,
+        delivery_district = ?, delivery_state = ?, delivery_pincode = ?,
+        installation_service_areas = ?, enrolled_date = ?, installation_status = ?,
+        status = ?, software = ?, threshold_amount = ?, notes = ?
+     WHERE id = ?'
 );
 
 $stmt->bind_param(
-    'sssssssssdsi',
+    'ssssssssssssssssdsi',
     $validData['dealer_name'],
     $validData['mobile_no'],
     $validData['alternate_mobile_no'],
     $validData['location'],
+    $validData['delivery_address_line1'],
+    $validData['delivery_address_line2'],
+    $validData['delivery_city'],
+    $validData['delivery_district'],
+    $validData['delivery_state'],
+    $validData['delivery_pincode'],
     $validData['installation_service_areas'],
     $validData['enrolled_date'],
     $validData['installation_status'],

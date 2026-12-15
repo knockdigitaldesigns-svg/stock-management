@@ -121,20 +121,28 @@ try {
     $stmt = $conn->prepare(
         'INSERT INTO dealers (
             dealer_code, dealer_name, mobile_no, alternate_mobile_no, location,
+            delivery_address_line1, delivery_address_line2, delivery_city,
+            delivery_district, delivery_state, delivery_pincode,
             installation_service_areas, enrolled_date, installation_status,
             status, software, threshold_amount, notes, user_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
     if (!$stmt) {
         throw new RuntimeException('Failed to prepare dealer creation: ' . $conn->error);
     }
     $stmt->bind_param(
-        'ssssssssssdsi',
+        'ssssssssssssssssdsi',
         $dealerCode,
         $validData['dealer_name'],
         $validData['mobile_no'],
         $validData['alternate_mobile_no'],
         $validData['location'],
+        $validData['delivery_address_line1'],
+        $validData['delivery_address_line2'],
+        $validData['delivery_city'],
+        $validData['delivery_district'],
+        $validData['delivery_state'],
+        $validData['delivery_pincode'],
         $validData['installation_service_areas'],
         $validData['enrolled_date'],
         $validData['installation_status'],
