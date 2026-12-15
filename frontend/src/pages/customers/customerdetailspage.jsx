@@ -967,7 +967,20 @@ const CustomerDetailsPage = () => {
                                             <td>{item.primary_mobile_no || item.mobile_no || '-'}</td>
                                             <td>{item.location || '-'}</td>
                                             <td>{item.vehicles.length}</td>
-                                            <td>{item.vehicles.map((vehicle) => vehicle.vehicle_no).filter(Boolean).join(', ') || '-'}</td>
+                                            <td>
+                                                {item.vehicles.length > 0
+                                                    ? item.vehicles.map((vehicle) => (
+                                                        <div key={vehicle.id} style={{ marginBottom: '6px' }}>
+                                                            <strong>{vehicle.vehicle_no || '-'}</strong>
+                                                            <div style={{ fontSize: '12px', color: '#64748b' }}>
+                                                                {vehicle.vehicle_username || item.username || '-'}
+                                                                {' / '}
+                                                                {vehicle.vehicle_platform_name || item.platform_name || '-'}
+                                                            </div>
+                                                        </div>
+                                                    ))
+                                                    : '-'}
+                                            </td>
                                             <td>{formatInstallationDates(item.installation_dates || item.installation_date)}</td>
                                             <td>{getDisplayTotalAmount(item)}</td>
                                             <td>{formatCurrency(item.amount_paid)}</td>

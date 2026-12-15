@@ -13,6 +13,12 @@ const EditTechnicianModal = ({ technician, onClose, onSuccess }) => {
         mobile_no: technician?.mobile_no || '',
         alternate_mobile_no: technician?.alternate_mobile_no || '',
         location: technician?.location || '',
+        delivery_address_line1: technician?.delivery_address_line1 || '',
+        delivery_address_line2: technician?.delivery_address_line2 || '',
+        delivery_city: technician?.delivery_city || technician?.location || '',
+        delivery_district: technician?.delivery_district || '',
+        delivery_state: technician?.delivery_state || '',
+        delivery_pincode: technician?.delivery_pincode || '',
         installation_service_areas: technician?.installation_service_areas || '',
         enrolled_date: technician?.enrolled_date || '',
         status: technician?.status || 'active',
@@ -55,7 +61,10 @@ const EditTechnicianModal = ({ technician, onClose, onSuccess }) => {
         event.preventDefault();
         setError('');
 
-        if (!formData.technician_name || !formData.mobile_no || !formData.location || !formData.enrolled_date) {
+        if (!formData.technician_name || !formData.mobile_no || !formData.location
+            || !formData.delivery_address_line1 || !formData.delivery_city
+            || !formData.delivery_state || !formData.delivery_pincode
+            || !formData.enrolled_date) {
             return triggerError('All required fields must be filled.');
         }
 
@@ -66,6 +75,9 @@ const EditTechnicianModal = ({ technician, onClose, onSuccess }) => {
 
         if (formData.alternate_mobile_no && (formData.alternate_mobile_no.length !== 10 || !/^\d{10}$/.test(formData.alternate_mobile_no))) {
             return triggerError('Alternate mobile number must contain exactly 10 digits.');
+        }
+        if (!/^\d{6}$/.test(formData.delivery_pincode)) {
+            return triggerError('Delivery Pincode must contain exactly 6 digits.');
         }
 
         setLoading(true);
@@ -164,6 +176,33 @@ const EditTechnicianModal = ({ technician, onClose, onSuccess }) => {
                 <div className="form-group">
                     <label className="form-label">Location *</label>
                     <input type="text" className="form-control" value={formData.location} onChange={(e) => setFormData((prev) => ({ ...prev, location: e.target.value }))} required />
+                </div>
+                <div style={{ borderTop: '1px solid #e5e7eb', marginTop: '18px', paddingTop: '14px' }}>
+                    <h4 style={{ marginBottom: '12px' }}>Delivery Address</h4>
+                    <div className="form-group">
+                        <label className="form-label">Address Line 1 *</label>
+                        <input type="text" className="form-control" value={formData.delivery_address_line1} onChange={(e) => setFormData((prev) => ({ ...prev, delivery_address_line1: e.target.value }))} required />
+                    </div>
+                    <div className="form-group">
+                        <label className="form-label">Address Line 2</label>
+                        <input type="text" className="form-control" value={formData.delivery_address_line2} onChange={(e) => setFormData((prev) => ({ ...prev, delivery_address_line2: e.target.value }))} />
+                    </div>
+                    <div className="form-group">
+                        <label className="form-label">City *</label>
+                        <input type="text" className="form-control" value={formData.delivery_city} onChange={(e) => setFormData((prev) => ({ ...prev, delivery_city: e.target.value }))} required />
+                    </div>
+                    <div className="form-group">
+                        <label className="form-label">District</label>
+                        <input type="text" className="form-control" value={formData.delivery_district} onChange={(e) => setFormData((prev) => ({ ...prev, delivery_district: e.target.value }))} />
+                    </div>
+                    <div className="form-group">
+                        <label className="form-label">State *</label>
+                        <input type="text" className="form-control" value={formData.delivery_state} onChange={(e) => setFormData((prev) => ({ ...prev, delivery_state: e.target.value }))} required />
+                    </div>
+                    <div className="form-group">
+                        <label className="form-label">Pincode *</label>
+                        <input type="text" className="form-control" value={formData.delivery_pincode} onChange={(e) => setFormData((prev) => ({ ...prev, delivery_pincode: e.target.value.replace(/\D/g, '').slice(0, 6) }))} maxLength={6} required />
+                    </div>
                 </div>
                 <div className="form-group">
                     <label className="form-label">Installation Service Areas</label>

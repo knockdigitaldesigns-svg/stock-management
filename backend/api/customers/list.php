@@ -176,6 +176,9 @@ $sql = "
         cv.id AS vehicle_id,
         cv.customer_id AS vehicle_customer_id,
         cv.vehicle_no,
+        cv.vehicle_username,
+        cv.vehicle_platform_id,
+        vp.platform_name AS vehicle_platform_name,
         cv.vehicle_type_id,
         vt.vehicle_type,
         cv.device_id,
@@ -250,6 +253,8 @@ $sql = "
 
     LEFT JOIN device_types dt
         ON dt.id = cv.device_model_id
+    LEFT JOIN platforms vp
+        ON vp.id = cv.vehicle_platform_id
 
     LEFT JOIN customer_installations ci
         ON ci.id = (
@@ -363,6 +368,11 @@ while ($row = $result->fetch_assoc()) {
             'id' => (int) $row['vehicle_id'],
             'customer_id' => (int) $row['vehicle_customer_id'],
             'vehicle_no' => $row['vehicle_no'],
+            'vehicle_username' => $row['vehicle_username'],
+            'vehicle_platform_id' => $row['vehicle_platform_id'] !== null
+                ? (int) $row['vehicle_platform_id']
+                : null,
+            'vehicle_platform_name' => $row['vehicle_platform_name'],
             'vehicle_type_id' => $row['vehicle_type_id'],
             'vehicle_type' => $row['vehicle_type'],
             'device_id' => $row['device_id'],

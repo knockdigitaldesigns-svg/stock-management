@@ -24,6 +24,187 @@ $conn = (new Database())->getConnection();
 if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
 }
+
+function splitCustomerVehicleProfile(
+    mysqli $conn,
+    int $vehicleId,
+    int $oldCustomerId,
+    int $submissionId
+): int {
+    $vehicleStmt = $conn->prepare(
+        'SELECT customer_id, vehicle_username, vehicle_platform_id
+         FROM customer_vehicle_details
+         WHERE id = ? FOR UPDATE'
+    );
+    if (!$vehicleStmt) {
+        throw new RuntimeException('Unable to prepare vehicle profile lookup.');
+    }
+    $vehicleStmt->bind_param('i', $vehicleId);
+    if (!$vehicleStmt->execute()) {
+        $vehicleStmt->close();
+        throw new RuntimeException('Unable to load vehicle profile details.');
+    }
+    $vehicle = $vehicleStmt->get_result()->fetch_assoc();
+    $vehicleStmt->close();
+    if (!$vehicle || (int) $vehicle['customer_id'] !== $oldCustomerId) {
+        return $oldCustomerId;
+    }
+
+    $customerStmt = $conn->prepare(
+        'SELECT platform_id, username, primary_mobile_no, secondary_mobile_no,
+                email, location, pincode, status
+         FROM customers
+         WHERE id = ? FOR UPDATE'
+    );
+    if (!$customerStmt) {
+        throw new RuntimeException('Unable to prepare original customer lookup.');
+    }
+    $customerStmt->bind_param('i', $oldCustomerId);
+    if (!$customerStmt->execute()) {
+        $customerStmt->close();
+        throw new RuntimeException('Unable to load original customer details.');
+    }
+    $oldCustomer = $customerStmt->get_result()->fetch_assoc();
+    $customerStmt->close();
+    if (!$oldCustomer) {
+        throw new RuntimeException('The original customer record was not found.');
+    }
+
+    $vehicleUsername = trim((string) ($vehicle['vehicle_username'] ?? ''));
+    $vehiclePlatformId = (int) ($vehicle['vehicle_platform_id'] ?? 0);
+    $newUsername = $vehicleUsername !== '' ? $vehicleUsername : (string) $oldCustomer['username'];
+    $newPlatformId = $vehiclePlatformId > 0
+        ? $vehiclePlatformId
+        : (int) $oldCustomer['platform_id'];
+
+    if (strtolower(trim($newUsername)) === strtolower(trim((string) $oldCustomer['username']))
+        && $newPlatformId === (int) $oldCustomer['platform_id']) {
+        return $oldCustomerId;
+    }
+
+    $existingStmt = $conn->prepare(
+        'SELECT id, primary_mobile_no
+         FROM customers
+         WHERE platform_id = ? AND LOWER(TRIM(username)) = LOWER(TRIM(?))
+         LIMIT 1 FOR UPDATE'
+    );
+    if (!$existingStmt) {
+        throw new RuntimeException('Unable to prepare vehicle customer profile lookup.');
+    }
+    $existingStmt->bind_param('is', $newPlatformId, $newUsername);
+    if (!$existingStmt->execute()) {
+        $existingStmt->close();
+        throw new RuntimeException('Unable to look up the vehicle customer profile.');
+    }
+    $existingCustomer = $existingStmt->get_result()->fetch_assoc();
+    $existingStmt->close();
+
+    $newCustomerId = (int) ($existingCustomer['id'] ?? 0);
+    if ($newCustomerId > 0) {
+        if (trim((string) ($existingCustomer['primary_mobile_no'] ?? ''))
+            !== trim((string) $oldCustomer['primary_mobile_no'])) {
+            throw new RuntimeException('The vehicle username already exists on this platform with a different mobile number.');
+        }
+    } else {
+        $insertCustomer = $conn->prepare(
+            'INSERT INTO customers (
+                platform_id, username, primary_mobile_no, secondary_mobile_no,
+                email, location, pincode, status, verification_status
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, \'Approved\')'
+        );
+        if (!$insertCustomer) {
+            throw new RuntimeException('Unable to prepare vehicle customer profile creation.');
+        }
+        $insertCustomer->bind_param(
+            'isssssss',
+            $newPlatformId,
+            $newUsername,
+            $oldCustomer['primary_mobile_no'],
+            $oldCustomer['secondary_mobile_no'],
+            $oldCustomer['email'],
+            $oldCustomer['location'],
+            $oldCustomer['pincode'],
+            $oldCustomer['status']
+        );
+        if (!$insertCustomer->execute()) {
+            $insertCustomer->close();
+            throw new RuntimeException('Unable to create the vehicle customer profile.');
+        }
+        $newCustomerId = (int) $insertCustomer->insert_id;
+        $insertCustomer->close();
+    }
+
+    $moveVehicle = $conn->prepare(
+        'UPDATE customer_vehicle_details
+         SET customer_id = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND customer_id = ?'
+    );
+    if (!$moveVehicle) {
+        throw new RuntimeException('Unable to prepare vehicle customer move.');
+    }
+    $moveVehicle->bind_param('iii', $newCustomerId, $vehicleId, $oldCustomerId);
+    if (!$moveVehicle->execute() || $moveVehicle->affected_rows !== 1) {
+        $moveVehicle->close();
+        throw new RuntimeException('Unable to move the vehicle to its customer profile.');
+    }
+    $moveVehicle->close();
+
+    foreach ([
+        'customer_installations',
+        'customer_payments',
+        'customer_renewals'
+    ] as $table) {
+        $moveRelated = $conn->prepare(
+            "UPDATE {$table}
+             SET customer_id = ?
+             WHERE vehicle_id = ? AND customer_id = ?"
+        );
+        if (!$moveRelated) {
+            throw new RuntimeException("Unable to prepare {$table} customer move.");
+        }
+        $moveRelated->bind_param('iii', $newCustomerId, $vehicleId, $oldCustomerId);
+        if (!$moveRelated->execute()) {
+            $moveRelated->close();
+            throw new RuntimeException("Unable to move {$table} records to the vehicle customer.");
+        }
+        $moveRelated->close();
+    }
+
+    $moveCollections = $conn->prepare(
+        'UPDATE customer_cash_collections cc
+         INNER JOIN customer_payments cp ON cp.id = cc.payment_id
+         SET cc.customer_id = ?
+         WHERE cp.vehicle_id = ? AND cc.customer_id = ?'
+    );
+    if (!$moveCollections) {
+        throw new RuntimeException('Unable to prepare cash collection customer move.');
+    }
+    $moveCollections->bind_param('iii', $newCustomerId, $vehicleId, $oldCustomerId);
+    if (!$moveCollections->execute()) {
+        $moveCollections->close();
+        throw new RuntimeException('Unable to move cash collection records to the vehicle customer.');
+    }
+    $moveCollections->close();
+
+    $moveAllocations = $conn->prepare(
+        'UPDATE cash_collection_settlement_allocations ca
+         INNER JOIN customer_cash_collections cc ON cc.id = ca.collection_id
+         INNER JOIN customer_payments cp ON cp.id = cc.payment_id
+         SET ca.customer_id = ?
+         WHERE cp.vehicle_id = ? AND ca.customer_id = ?'
+    );
+    if (!$moveAllocations) {
+        throw new RuntimeException('Unable to prepare cash allocation customer move.');
+    }
+    $moveAllocations->bind_param('iii', $newCustomerId, $vehicleId, $oldCustomerId);
+    if (!$moveAllocations->execute()) {
+        $moveAllocations->close();
+        throw new RuntimeException('Unable to move cash allocation records to the vehicle customer.');
+    }
+    $moveAllocations->close();
+
+    return $newCustomerId;
+}
 try {
     $conn->begin_transaction();
     $stmt = $conn->prepare(
@@ -80,6 +261,14 @@ try {
     if (($existingCustomerId > 0 && $existingCustomerId !== $customerId)
         || ($linkedCustomerId > 0 && $linkedCustomerId !== $customerId)) {
         throw new RuntimeException('The customer does not match this verification submission.');
+    }
+    if ($isCustomerDetailsEdit && $vehicleId > 0) {
+        $customerId = splitCustomerVehicleProfile(
+            $conn,
+            $vehicleId,
+            $customerId,
+            $submissionId
+        );
     }
     if (($submissionData['source'] ?? '') === 'payment_installment') {
         $installmentStmt = $conn->prepare(

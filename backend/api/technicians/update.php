@@ -50,7 +50,11 @@ if (!empty($dbErrors)) {
 }
 
 $oldStmt = $conn->prepare(
-    'SELECT technician_name, mobile_no, alternate_mobile_no, location, installation_service_areas, enrolled_date, status, notes FROM technicians WHERE id = ? LIMIT 1'
+    'SELECT technician_name, mobile_no, alternate_mobile_no, location,
+            delivery_address_line1, delivery_address_line2, delivery_city,
+            delivery_district, delivery_state, delivery_pincode,
+            installation_service_areas, enrolled_date, status, notes
+     FROM technicians WHERE id = ? LIMIT 1'
 );
 $oldStmt->bind_param('i', $id);
 $oldStmt->execute();
@@ -66,15 +70,25 @@ writeChangedFields($conn, $id, 'Technician', $oldTechnician, $validData, $curren
 
 
 $stmt = $conn->prepare(
-    'UPDATE technicians SET technician_name = ?, mobile_no = ?, alternate_mobile_no = ?, location = ?, installation_service_areas = ?, enrolled_date = ?, status = ?, notes = ? WHERE id = ?'
+    'UPDATE technicians SET technician_name = ?, mobile_no = ?, alternate_mobile_no = ?, location = ?,
+        delivery_address_line1 = ?, delivery_address_line2 = ?, delivery_city = ?,
+        delivery_district = ?, delivery_state = ?, delivery_pincode = ?,
+        installation_service_areas = ?, enrolled_date = ?, status = ?, notes = ?
+     WHERE id = ?'
 );
 
 $stmt->bind_param(
-    'ssssssssi',
+    'sssssssssssssssi',
     $validData['technician_name'],
     $validData['mobile_no'],
     $validData['alternate_mobile_no'],
     $validData['location'],
+    $validData['delivery_address_line1'],
+    $validData['delivery_address_line2'],
+    $validData['delivery_city'],
+    $validData['delivery_district'],
+    $validData['delivery_state'],
+    $validData['delivery_pincode'],
     $validData['installation_service_areas'],
     $validData['enrolled_date'],
     $status,

@@ -19,7 +19,11 @@ if (!$conn) {
 }
 
 // 1. Fetch Dealers (including Onsite, Offsite, Not Willing)
-$dealersSql = "SELECT id, dealer_name, mobile_no, location, installation_status, software FROM dealers ORDER BY dealer_name ASC";
+$dealersSql = "SELECT id, dealer_name, mobile_no, location,
+    delivery_address_line1, delivery_address_line2, delivery_city,
+    delivery_district, delivery_state, delivery_pincode,
+    installation_status, software
+ FROM dealers ORDER BY dealer_name ASC";
 $dealersRes = $conn->query($dealersSql);
 $dealers = [];
 if ($dealersRes) {
@@ -44,7 +48,10 @@ if ($dealersRes) {
 }
 
 // 2. Fetch Technicians
-$techSql = "SELECT id, technician_name, mobile_no, location FROM technicians ORDER BY technician_name ASC";
+$techSql = "SELECT id, technician_name, mobile_no, location,
+    delivery_address_line1, delivery_address_line2, delivery_city,
+    delivery_district, delivery_state, delivery_pincode
+ FROM technicians ORDER BY technician_name ASC";
 $techRes = $conn->query($techSql);
 $technicians = [];
 if ($techRes) {

@@ -1093,6 +1093,16 @@ try {
         $amountPaid = (float)($paymentStep2['amountPaid'] ?? 0);
         $paymentMode = trim((string)($paymentStep1['paymentMode'] ?? ''));
         $transactionId = normalizeTransactionId((string)($paymentStep1['transactionId'] ?? ''));
+        $paymentEntries = is_array($paymentStep2['transaction_entries'] ?? null)
+            ? $paymentStep2['transaction_entries']
+            : [];
+        $firstPaymentEntry = is_array($paymentEntries[0] ?? null) ? $paymentEntries[0] : [];
+        if (!empty($firstPaymentEntry['payment_mode'])) {
+            $paymentMode = trim((string) ($firstPaymentEntry['payment_mode'] ?? $paymentMode));
+        }
+        if (!empty($firstPaymentEntry['transaction_id'])) {
+            $transactionId = normalizeTransactionId((string) $firstPaymentEntry['transaction_id']);
+        }
         $chargesTotal = round(
             $deviceCharge + $softwareCharge + $technicianCharge + $simCharge + $courierCharge,
             2

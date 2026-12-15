@@ -544,6 +544,12 @@ CREATE TABLE IF NOT EXISTS dealers (
     mobile_no VARCHAR(15) NOT NULL,
     alternate_mobile_no VARCHAR(10) DEFAULT NULL,
     location VARCHAR(255) NOT NULL,
+    delivery_address_line1 VARCHAR(255) DEFAULT NULL,
+    delivery_address_line2 VARCHAR(255) DEFAULT NULL,
+    delivery_city VARCHAR(100) DEFAULT NULL,
+    delivery_district VARCHAR(100) DEFAULT NULL,
+    delivery_state VARCHAR(100) DEFAULT NULL,
+    delivery_pincode VARCHAR(10) DEFAULT NULL,
     enrolled_date DATE NOT NULL,
     installation_status ENUM('Onsite', 'Offsite', 'Not Willing') NOT NULL,
     software VARCHAR(50) DEFAULT NULL,
@@ -572,6 +578,12 @@ CREATE TABLE IF NOT EXISTS technicians (
     mobile_no VARCHAR(15) NOT NULL,
     alternate_mobile_no VARCHAR(10) DEFAULT NULL,
     location VARCHAR(255) NOT NULL,
+    delivery_address_line1 VARCHAR(255) DEFAULT NULL,
+    delivery_address_line2 VARCHAR(255) DEFAULT NULL,
+    delivery_city VARCHAR(100) DEFAULT NULL,
+    delivery_district VARCHAR(100) DEFAULT NULL,
+    delivery_state VARCHAR(100) DEFAULT NULL,
+    delivery_pincode VARCHAR(10) DEFAULT NULL,
     enrolled_date DATE NOT NULL,
     notes TEXT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -1071,6 +1083,8 @@ CREATE TABLE IF NOT EXISTS customer_vehicle_details (
     vehicle_id INT DEFAULT NULL,
 
     vehicle_no VARCHAR(30) NOT NULL,
+    vehicle_username VARCHAR(100) DEFAULT NULL,
+    vehicle_platform_id INT DEFAULT NULL,
     vehicle_type_id INT NOT NULL,
 
     device_id INT DEFAULT NULL,
@@ -1114,7 +1128,13 @@ CREATE TABLE IF NOT EXISTS customer_vehicle_details (
         FOREIGN KEY (customer_id)
         REFERENCES customers(id)
         ON UPDATE CASCADE
-        ON DELETE CASCADE
+        ON DELETE CASCADE,
+
+    CONSTRAINT fk_customer_vehicle_platform
+        FOREIGN KEY (vehicle_platform_id)
+        REFERENCES platforms(id)
+        ON UPDATE CASCADE
+        ON DELETE SET NULL
 
 ) ENGINE=InnoDB
 DEFAULT CHARSET=utf8mb4

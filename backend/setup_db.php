@@ -462,6 +462,12 @@ $tables = [
         mobile_no VARCHAR(15) NOT NULL,
         alternate_mobile_no VARCHAR(10) DEFAULT NULL,
         location VARCHAR(255) NOT NULL,
+        delivery_address_line1 VARCHAR(255) DEFAULT NULL,
+        delivery_address_line2 VARCHAR(255) DEFAULT NULL,
+        delivery_city VARCHAR(100) DEFAULT NULL,
+        delivery_district VARCHAR(100) DEFAULT NULL,
+        delivery_state VARCHAR(100) DEFAULT NULL,
+        delivery_pincode VARCHAR(10) DEFAULT NULL,
         enrolled_date DATE NOT NULL,
         installation_status ENUM('Onsite', 'Offsite', 'Not Willing') NOT NULL,
         status ENUM('active','inactive') NOT NULL DEFAULT 'active',
@@ -476,6 +482,12 @@ $tables = [
         mobile_no VARCHAR(15) NOT NULL,
         alternate_mobile_no VARCHAR(10) DEFAULT NULL,
         location VARCHAR(255) NOT NULL,
+        delivery_address_line1 VARCHAR(255) DEFAULT NULL,
+        delivery_address_line2 VARCHAR(255) DEFAULT NULL,
+        delivery_city VARCHAR(100) DEFAULT NULL,
+        delivery_district VARCHAR(100) DEFAULT NULL,
+        delivery_state VARCHAR(100) DEFAULT NULL,
+        delivery_pincode VARCHAR(10) DEFAULT NULL,
         enrolled_date DATE NOT NULL,
         status ENUM('active','inactive') NOT NULL DEFAULT 'active',
         notes TEXT NULL,
@@ -830,6 +842,12 @@ $columnChecks = [
     ['sims', 'deleted_at', "ALTER TABLE sims ADD COLUMN deleted_at DATETIME DEFAULT NULL AFTER status"],
     ['dealers', 'notes', "ALTER TABLE dealers ADD COLUMN notes TEXT NULL AFTER installation_status"],
     ['dealers', 'software', "ALTER TABLE dealers ADD COLUMN software VARCHAR(50) DEFAULT NULL AFTER installation_status"],
+    ['dealers', 'delivery_address_line1', "ALTER TABLE dealers ADD COLUMN delivery_address_line1 VARCHAR(255) DEFAULT NULL AFTER location"],
+    ['dealers', 'delivery_address_line2', "ALTER TABLE dealers ADD COLUMN delivery_address_line2 VARCHAR(255) DEFAULT NULL AFTER delivery_address_line1"],
+    ['dealers', 'delivery_city', "ALTER TABLE dealers ADD COLUMN delivery_city VARCHAR(100) DEFAULT NULL AFTER delivery_address_line2"],
+    ['dealers', 'delivery_district', "ALTER TABLE dealers ADD COLUMN delivery_district VARCHAR(100) DEFAULT NULL AFTER delivery_city"],
+    ['dealers', 'delivery_state', "ALTER TABLE dealers ADD COLUMN delivery_state VARCHAR(100) DEFAULT NULL AFTER delivery_district"],
+    ['dealers', 'delivery_pincode', "ALTER TABLE dealers ADD COLUMN delivery_pincode VARCHAR(10) DEFAULT NULL AFTER delivery_state"],
     ['dealers', 'alternate_mobile_no', "ALTER TABLE dealers ADD COLUMN alternate_mobile_no VARCHAR(10) DEFAULT NULL AFTER mobile_no"],
     ['dealers', 'status', "ALTER TABLE dealers ADD COLUMN status ENUM('active','inactive') NOT NULL DEFAULT 'active' AFTER installation_status"],
     ['stock_allocations', 'amount_paid', "ALTER TABLE stock_allocations ADD COLUMN amount_paid DECIMAL(10,2) DEFAULT 0.00 AFTER total_amount"],
@@ -846,6 +864,12 @@ $columnChecks = [
     ['renewal_history', 'allocation_id', "ALTER TABLE renewal_history ADD COLUMN allocation_id INT DEFAULT NULL AFTER renewal_id"],
     ['renewal_history', 'payment_date', "ALTER TABLE renewal_history ADD COLUMN payment_date DATE DEFAULT NULL AFTER payment_mode"],
     ['technicians', 'notes', "ALTER TABLE technicians ADD COLUMN notes TEXT NULL AFTER enrolled_date"],
+    ['technicians', 'delivery_address_line1', "ALTER TABLE technicians ADD COLUMN delivery_address_line1 VARCHAR(255) DEFAULT NULL AFTER location"],
+    ['technicians', 'delivery_address_line2', "ALTER TABLE technicians ADD COLUMN delivery_address_line2 VARCHAR(255) DEFAULT NULL AFTER delivery_address_line1"],
+    ['technicians', 'delivery_city', "ALTER TABLE technicians ADD COLUMN delivery_city VARCHAR(100) DEFAULT NULL AFTER delivery_address_line2"],
+    ['technicians', 'delivery_district', "ALTER TABLE technicians ADD COLUMN delivery_district VARCHAR(100) DEFAULT NULL AFTER delivery_city"],
+    ['technicians', 'delivery_state', "ALTER TABLE technicians ADD COLUMN delivery_state VARCHAR(100) DEFAULT NULL AFTER delivery_district"],
+    ['technicians', 'delivery_pincode', "ALTER TABLE technicians ADD COLUMN delivery_pincode VARCHAR(10) DEFAULT NULL AFTER delivery_state"],
     ['technicians', 'alternate_mobile_no', "ALTER TABLE technicians ADD COLUMN alternate_mobile_no VARCHAR(10) DEFAULT NULL AFTER mobile_no"],
     ['technicians', 'status', "ALTER TABLE technicians ADD COLUMN status ENUM('active','inactive') NOT NULL DEFAULT 'active' AFTER enrolled_date"],
     ['stock_allocations', 'notes', "ALTER TABLE stock_allocations ADD COLUMN notes TEXT NULL AFTER payment_mode"],
@@ -869,6 +893,8 @@ $columnChecks = [
     ['courier_requests', 'payment_date', "ALTER TABLE courier_requests ADD COLUMN payment_date DATE DEFAULT NULL"],
     ['courier_requests', 'payment_notes', "ALTER TABLE courier_requests ADD COLUMN payment_notes TEXT DEFAULT NULL"],
     ['customer_renewals', 'safe_custody_date', "ALTER TABLE customer_renewals ADD COLUMN safe_custody_date DATE DEFAULT NULL AFTER last_renewed_date"],
+    ['customer_vehicle_details', 'vehicle_username', "ALTER TABLE customer_vehicle_details ADD COLUMN vehicle_username VARCHAR(100) DEFAULT NULL AFTER vehicle_no"],
+    ['customer_vehicle_details', 'vehicle_platform_id', "ALTER TABLE customer_vehicle_details ADD COLUMN vehicle_platform_id INT DEFAULT NULL AFTER vehicle_username"],
     ['renewal_settings', 'dealer_expired_to_safe_days', "ALTER TABLE renewal_settings ADD COLUMN dealer_expired_to_safe_days INT NOT NULL DEFAULT 10"],
     ['renewal_settings', 'dealer_safe_to_deactive_days', "ALTER TABLE renewal_settings ADD COLUMN dealer_safe_to_deactive_days INT NOT NULL DEFAULT 10"],
     ['dealer_allocation_payment_requests', 'payload_hash', "ALTER TABLE dealer_allocation_payment_requests ADD COLUMN payload_hash CHAR(64) NOT NULL DEFAULT '' AFTER request_key"],
@@ -892,6 +918,22 @@ foreach ($columnChecks as [$table, $column, $alterSql]) {
             echo "Error adding column: " . $conn->error . "\n";
         }
     }
+}
+
+$vehiclePlatformFk = $conn->query(
+    "SELECT 1 FROM information_schema.KEY_COLUMN_USAGE
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = 'customer_vehicle_details'
+       AND CONSTRAINT_NAME = 'fk_customer_vehicle_platform'
+     LIMIT 1"
+);
+if ($vehiclePlatformFk && $vehiclePlatformFk->num_rows === 0) {
+    $conn->query(
+        "ALTER TABLE customer_vehicle_details
+         ADD CONSTRAINT fk_customer_vehicle_platform
+         FOREIGN KEY (vehicle_platform_id) REFERENCES platforms(id)
+         ON UPDATE CASCADE ON DELETE SET NULL"
+    );
 }
 
 $installationTypeColumn = $conn->query("SHOW COLUMNS FROM customer_installations LIKE 'installation_person_type'");

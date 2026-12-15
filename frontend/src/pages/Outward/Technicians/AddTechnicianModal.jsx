@@ -14,6 +14,12 @@ const AddTechnicianModal = ({ onClose, onSuccess }) => {
         mobile_no: '',
         alternate_mobile_no: '',
         location: '',
+        delivery_address_line1: '',
+        delivery_address_line2: '',
+        delivery_city: '',
+        delivery_district: '',
+        delivery_state: '',
+        delivery_pincode: '',
         installation_service_areas: '',
         enrolled_date: '',
         status: 'active',
@@ -42,7 +48,10 @@ const AddTechnicianModal = ({ onClose, onSuccess }) => {
         e.preventDefault();
         setError('');
 
-        if (!formData.technician_name || !formData.mobile_no || !formData.location || !formData.enrolled_date) {
+        if (!formData.technician_name || !formData.mobile_no || !formData.location
+            || !formData.delivery_address_line1 || !formData.delivery_city
+            || !formData.delivery_state || !formData.delivery_pincode
+            || !formData.enrolled_date) {
             triggerError('All fields are required');
             return;
         }
@@ -59,6 +68,10 @@ const AddTechnicianModal = ({ onClose, onSuccess }) => {
 
         if (formData.alternate_mobile_no && (formData.alternate_mobile_no.length !== 10 || !/^\d{10}$/.test(formData.alternate_mobile_no))) {
             triggerError('Alternate mobile number must contain exactly 10 digits.');
+            return;
+        }
+        if (!/^\d{6}$/.test(formData.delivery_pincode)) {
+            triggerError('Delivery Pincode must contain exactly 6 digits.');
             return;
         }
 
@@ -180,6 +193,33 @@ const AddTechnicianModal = ({ onClose, onSuccess }) => {
                                 onChange={handleChange}
                                 required
                             />
+                        </div>
+                        <div style={{ borderTop: '1px solid #e5e7eb', marginTop: '18px', paddingTop: '14px' }}>
+                            <h4 style={{ marginBottom: '12px' }}>Delivery Address</h4>
+                            <div className="form-group">
+                                <label className="form-label">Address Line 1 *</label>
+                                <input type="text" name="delivery_address_line1" className="form-control" value={formData.delivery_address_line1} onChange={handleChange} required />
+                            </div>
+                            <div className="form-group">
+                                <label className="form-label">Address Line 2</label>
+                                <input type="text" name="delivery_address_line2" className="form-control" value={formData.delivery_address_line2} onChange={handleChange} />
+                            </div>
+                            <div className="form-group">
+                                <label className="form-label">City *</label>
+                                <input type="text" name="delivery_city" className="form-control" value={formData.delivery_city} onChange={handleChange} required />
+                            </div>
+                            <div className="form-group">
+                                <label className="form-label">District</label>
+                                <input type="text" name="delivery_district" className="form-control" value={formData.delivery_district} onChange={handleChange} />
+                            </div>
+                            <div className="form-group">
+                                <label className="form-label">State *</label>
+                                <input type="text" name="delivery_state" className="form-control" value={formData.delivery_state} onChange={handleChange} required />
+                            </div>
+                            <div className="form-group">
+                                <label className="form-label">Pincode *</label>
+                                <input type="text" name="delivery_pincode" className="form-control" value={formData.delivery_pincode} onChange={(event) => setFormData((previous) => ({ ...previous, delivery_pincode: event.target.value.replace(/\D/g, '').slice(0, 6) }))} maxLength={6} required />
+                            </div>
                         </div>
                         <div className="form-group">
                             <label className="form-label">Installation Service Areas</label>

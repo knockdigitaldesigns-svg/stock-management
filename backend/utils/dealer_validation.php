@@ -20,6 +20,12 @@ function validateDealerFields($input, $rowNumber = null) {
     $rawMobile = (string) ($input['mobile_no'] ?? $input['Mobile No'] ?? '');
     $rawAlternateMobile = (string) ($input['alternate_mobile_no'] ?? $input['Alternate Mobile No'] ?? '');
     $location = trim((string) ($input['location'] ?? $input['Location'] ?? ''));
+    $deliveryAddressLine1 = trim((string) ($input['delivery_address_line1'] ?? ''));
+    $deliveryAddressLine2 = trim((string) ($input['delivery_address_line2'] ?? ''));
+    $deliveryCity = trim((string) ($input['delivery_city'] ?? ''));
+    $deliveryDistrict = trim((string) ($input['delivery_district'] ?? ''));
+    $deliveryState = trim((string) ($input['delivery_state'] ?? ''));
+    $deliveryPincode = trim((string) ($input['delivery_pincode'] ?? ''));
     $installationServiceAreas = trim((string) ($input['installation_service_areas'] ?? ''));
     $enrolledDate = trim((string) ($input['enrolled_date'] ?? $input['Enrolled Date'] ?? ''));
     $installationStatus = trim((string) ($input['installation_status'] ?? $input['Installation Status'] ?? ''));
@@ -43,6 +49,18 @@ function validateDealerFields($input, $rowNumber = null) {
     // 3. Location
     if ($location === '') {
         $errors[] = "{$prefix}Location is required.";
+    }
+    if ($deliveryAddressLine1 === '') {
+        $errors[] = "{$prefix}Delivery Address Line 1 is required.";
+    }
+    if ($deliveryCity === '') {
+        $errors[] = "{$prefix}Delivery City is required.";
+    }
+    if ($deliveryState === '') {
+        $errors[] = "{$prefix}Delivery State is required.";
+    }
+    if ($deliveryPincode === '' || !preg_match('/^\d{6}$/', $deliveryPincode)) {
+        $errors[] = "{$prefix}Delivery Pincode must contain exactly 6 digits.";
     }
     if (mb_strlen($installationServiceAreas) > 2000) {
         $errors[] = "{$prefix}Installation service areas cannot exceed 2,000 characters.";
@@ -112,6 +130,12 @@ function validateDealerFields($input, $rowNumber = null) {
             'raw_mobile' => $rawMobile,
             'alternate_mobile_no' => $rawAlternateMobile !== '' ? $rawAlternateMobile : null,
             'location' => $location,
+            'delivery_address_line1' => $deliveryAddressLine1,
+            'delivery_address_line2' => $deliveryAddressLine2,
+            'delivery_city' => $deliveryCity,
+            'delivery_district' => $deliveryDistrict,
+            'delivery_state' => $deliveryState,
+            'delivery_pincode' => $deliveryPincode,
             'installation_service_areas' => $installationServiceAreas,
             'enrolled_date' => $isoDate,
             'installation_status' => $normalizedStatus,

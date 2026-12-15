@@ -301,4 +301,70 @@ function validateCourierPaymentWorkflow($requestData, string $recipientType, ?my
             '). Please correct the amounts before saving.'
         );
     }
+
+    $entries = $step5['transaction_entries'] ?? [];
+    if (!is_array($entries)) {
+        throw new InvalidArgumentException('Courier transaction entries must be a list.');
+    }
+    if (count($entries) === 0) {
+        return;
+    }
+    $entryTotalCents = 0;
+    $transactionIds = [];
+    foreach ($entries as $entryIndex => $entry) {
+        if (!is_array($entry)) {
+            throw new InvalidArgumentException('Courier transaction entry is invalid.');
+        }
+        $entryAmount = courierPaymentAmountToCents(
+            $entry['allocation_amount'] ?? $entry['amount'] ?? '',
+            'Courier transaction allocation'
+        );
+        if ($entryAmount <= 0) {
+            throw new InvalidArgumentException('Courier transaction allocations must be greater than zero.');
+        }
+        $entryTotalCents += $entryAmount;
+        $entryType = strtolower(trim((string)($entry['transaction_type'] ?? '')));
+        $entryTransactionId = trim((string)($entry['transaction_id'] ?? ''));
+        $entryMode = trim((string)($entry['payment_mode'] ?? ''));
+        if (!in_array($entryMode, getPaymentModes(), true)) {
+            throw new InvalidArgumentException('Select a valid payment mode for every courier transaction.');
+        }
+        if ($entryType === 'none') {
+            if ($entryTransactionId !== '' || $entryMode !== 'Cash') {
+                throw new InvalidArgumentException('Cash / No Transaction ID entries must use Cash mode without a transaction ID.');
+            }
+        } elseif (in_array($entryType, ['new', 'existing'], true)) {
+            if (!preg_match('/^\d{6}$/', $entryTransactionId) || $entryMode === 'Cash') {
+                throw new InvalidArgumentException('Each non-cash courier transaction must have a six-digit ID and payment mode.');
+            }
+            if (isset($transactionIds[$entryTransactionId])) {
+                throw new InvalidArgumentException('A transaction ID can appear only once in courier payment entries.');
+            }
+            $transactionIds[$entryTransactionId] = true;
+            if ($entryType === 'new') {
+                $originalCents = courierPaymentAmountToCents(
+                    $entry['original_transaction_amount'] ?? '',
+                    'Original transaction amount'
+                );
+                if ($originalCents < $entryAmount) {
+                    throw new InvalidArgumentException('A new courier transaction allocation cannot exceed its original amount.');
+                }
+            }
+        } else {
+            throw new InvalidArgumentException('Select New Transaction, Existing Transaction, or Cash / No Transaction ID.');
+        }
+        $paymentDate = trim((string)($entry['payment_date'] ?? ''));
+        $parsedPaymentDate = DateTime::createFromFormat('!Y-m-d', $paymentDate);
+        if (!$parsedPaymentDate || $parsedPaymentDate->format('Y-m-d') !== $paymentDate
+            || $paymentDate > date('Y-m-d')) {
+            throw new InvalidArgumentException('Payment Date must be valid and no later than today.');
+        }
+    }
+    $amountPaid = courierPaymentAmountToCents(
+        $step5['amountPaid'] ?? 0,
+        'Courier Amount Paid'
+    );
+    if ($entryTotalCents !== $amountPaid) {
+        throw new InvalidArgumentException('Courier Amount Paid must equal its transaction allocations.');
+    }
 }

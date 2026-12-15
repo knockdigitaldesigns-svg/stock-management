@@ -171,12 +171,17 @@ try {
             $previousSubmissionData = [];
         }
         $clearRejectedProgressLinks = $wasRejectedSubmission
-            && $existingCustomerId <= 0
-            && empty($previousSubmissionData['legacy_customer_review'])
-            && !in_array(
-                (string) ($previousSubmissionData['source'] ?? ''),
-                ['customer_vehicle_addition', 'payment_installment', 'crm_installation', 'courier'],
-                true
+            && (
+                (
+                    $existingCustomerId <= 0
+                    && empty($previousSubmissionData['legacy_customer_review'])
+                    && !in_array(
+                        (string) ($previousSubmissionData['source'] ?? ''),
+                        ['customer_vehicle_addition', 'payment_installment', 'crm_installation', 'courier'],
+                        true
+                    )
+                )
+                || ($previousSubmissionData['source'] ?? '') === 'customer_vehicle_addition'
             );
         $stmt = $conn->prepare(
             "UPDATE customer_payment_verification_submissions
