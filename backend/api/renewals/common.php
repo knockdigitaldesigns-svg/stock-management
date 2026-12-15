@@ -12,11 +12,28 @@ function ensureRenewalTables($conn) {
         id INT AUTO_INCREMENT PRIMARY KEY,
         expired_to_safe_days INT NOT NULL DEFAULT 10,
         safe_to_deactive_days INT NOT NULL DEFAULT 10,
+        dealer_expired_to_safe_days INT NOT NULL DEFAULT 10,
+        dealer_safe_to_deactive_days INT NOT NULL DEFAULT 10,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
 
-    $conn->query("INSERT IGNORE INTO renewal_settings (id, expired_to_safe_days, safe_to_deactive_days) VALUES (1, 10, 10)");
+    $dealerExpiredColumn = $conn->query("SHOW COLUMNS FROM renewal_settings LIKE 'dealer_expired_to_safe_days'");
+    if ($dealerExpiredColumn && $dealerExpiredColumn->num_rows === 0) {
+        $conn->query("ALTER TABLE renewal_settings ADD COLUMN dealer_expired_to_safe_days INT NOT NULL DEFAULT 10");
+    }
+    $dealerSafeColumn = $conn->query("SHOW COLUMNS FROM renewal_settings LIKE 'dealer_safe_to_deactive_days'");
+    if ($dealerSafeColumn && $dealerSafeColumn->num_rows === 0) {
+        $conn->query("ALTER TABLE renewal_settings ADD COLUMN dealer_safe_to_deactive_days INT NOT NULL DEFAULT 10");
+    }
+
+    $conn->query("INSERT IGNORE INTO renewal_settings (
+        id,
+        expired_to_safe_days,
+        safe_to_deactive_days,
+        dealer_expired_to_safe_days,
+        dealer_safe_to_deactive_days
+    ) VALUES (1, 10, 10, 10, 10)");
 
     $conn->query("CREATE TABLE IF NOT EXISTS customer_renewals (
         id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -153,13 +170,21 @@ function ensureRenewalTables($conn) {
 
 function renewalSettings($conn) {
     ensureRenewalTables($conn);
-    $result = $conn->query('SELECT expired_to_safe_days, safe_to_deactive_days FROM renewal_settings ORDER BY id DESC LIMIT 1');
+    $result = $conn->query(
+        'SELECT expired_to_safe_days, safe_to_deactive_days,
+                dealer_expired_to_safe_days, dealer_safe_to_deactive_days
+         FROM renewal_settings
+         ORDER BY id DESC
+         LIMIT 1'
+    );
     $row = $result ? $result->fetch_assoc() : [];
     $expired = (int)($row['expired_to_safe_days'] ?? 10);
     $safe = (int)($row['safe_to_deactive_days'] ?? 10);
     return [
         'expired_to_safe_days' => $expired >= 0 ? $expired : 10,
-        'safe_to_deactive_days' => $safe >= 0 ? $safe : 10
+        'safe_to_deactive_days' => $safe >= 0 ? $safe : 10,
+        'dealer_expired_to_safe_days' => max(0, (int)($row['dealer_expired_to_safe_days'] ?? 10)),
+        'dealer_safe_to_deactive_days' => max(0, (int)($row['dealer_safe_to_deactive_days'] ?? 10))
     ];
 }
 

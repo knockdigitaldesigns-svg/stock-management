@@ -9,6 +9,26 @@ import { showGlobalError } from '../../context/ErrorContext';
 import { getTodayDate } from '../../utils/date';
 import { UserPlus, Car, Wrench, CreditCard, DollarSign, MapPin, Plus, Trash2 } from 'lucide-react';
 
+const COURIER_CREATE_DRAFT_KEY = 'courier_create_draft';
+
+const readCourierCreateDraft = () => {
+    try {
+        const savedDraft = sessionStorage.getItem(COURIER_CREATE_DRAFT_KEY);
+        return savedDraft ? JSON.parse(savedDraft) : null;
+    } catch (error) {
+        console.error('Failed to read courier create draft', error);
+        return null;
+    }
+};
+
+const clearCourierCreateDraft = () => {
+    try {
+        sessionStorage.removeItem(COURIER_CREATE_DRAFT_KEY);
+    } catch (error) {
+        console.error('Failed to clear courier create draft', error);
+    }
+};
+
 const isCourierAis140DeviceModel = (deviceModelName) =>
     /bharat/i.test(deviceModelName || '') && /ais\s*140/i.test(deviceModelName || '');
 
@@ -543,6 +563,8 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
     const [loadingStock, setLoadingStock]       = useState(false);
     const [saving, setSaving]                   = useState(false);
     const [error, setError]                     = useState('');
+    const [draftHydrated, setDraftHydrated]     = useState(false);
+    const courierFormRef = useRef(null);
 
     const isCreatingNewCustomer = (courierToPerson === 'Customer' && selectedCustomer === '__create_new__');
     const isExistingCustomer = courierToPerson === 'Customer' && selectedCustomer && selectedCustomer !== '__create_new__';
@@ -971,6 +993,20 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
         customerSearchRequestRef.current += 1;
     }, []);
 
+    useEffect(() => {
+        const form = courierFormRef.current;
+        if (!form || !isOpen) return undefined;
+
+        const preventNumberWheel = (event) => {
+            if (event.target?.type === 'number') {
+                event.preventDefault();
+            }
+        };
+
+        form.addEventListener('wheel', preventNumberWheel, { passive: false });
+        return () => form.removeEventListener('wheel', preventNumberWheel);
+    }, [isOpen, editData]);
+
     // Populate edit data
     useEffect(() => {
         if (editData && isOpen) {
@@ -1092,6 +1128,20 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                         .then((response) => {
                             if (response.data?.success) {
                                 const details = response.data?.data || {};
+                                const customer = details.customer || null;
+                                if (customer) {
+                                    setCustomersList([customer]);
+                                    setNewCustomerForm((previous) => ({
+                                        ...previous,
+                                        platform_id: customer.platform_id ? String(customer.platform_id) : '',
+                                        username: customer.username || '',
+                                        primary_mobile_no: customer.mobile_no || '',
+                                        secondary_mobile_no: customer.secondary_mobile_no || '',
+                                        email: customer.email || '',
+                                        location: customer.location || '',
+                                        pincode: customer.pincode || ''
+                                    }));
+                                }
                                 setExistingCustomerVehicles(Array.isArray(details.vehicles) ? details.vehicles : []);
                             }
                         })
@@ -1103,8 +1153,18 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                     const parsed = typeof editData.new_customer_data === 'string'
                         ? JSON.parse(editData.new_customer_data)
                         : (editData.new_customer_data || {});
+                    const savedInstallation = parsed.step3 || parsed.replacement || {};
                     setNewCustomerForm({
                         ...initialNewCustomerForm,
+                        ...(parsed.step1 ? {
+                            platform_id: parsed.step1.platform_id ? String(parsed.step1.platform_id) : '',
+                            username: parsed.step1.username || '',
+                            primary_mobile_no: parsed.step1.primary_mobile_no || '',
+                            secondary_mobile_no: parsed.step1.secondary_mobile_no || '',
+                            email: parsed.step1.email || '',
+                            location: parsed.step1.location || '',
+                            pincode: parsed.step1.pincode || ''
+                        } : {}),
                         ...(parsed.step2 ? {
                             vehicle_no: parsed.step2.vehicle_no || '',
                             vehicle_type_id: parsed.step2.vehicle_type_id || '',
@@ -1114,11 +1174,11 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                             vehicle_sim_no_2: parsed.step2.sim_no_2 || '',
                             validity_id: parsed.step2.validity_id || ''
                         } : {}),
-                        ...(parsed.step3 ? {
-                            installation_person_type: parsed.step3.installation_person_type || 'Direct',
-                            installation_person_id: parsed.step3.installation_person_id || '',
-                            installation_date: parsed.step3.installation_date || getTodayDate(),
-                            lead_closure_by_user_id: parsed.step3.lead_closure_by_user_id || ''
+                        ...(savedInstallation ? {
+                            installation_person_type: savedInstallation.installation_person_type || 'Direct',
+                            installation_person_id: savedInstallation.installation_person_id || '',
+                            installation_date: savedInstallation.installation_date || getTodayDate(),
+                            lead_closure_by_user_id: savedInstallation.lead_closure_by_user_id || ''
                         } : {}),
                         ...(parsed.step4 ? {
                             totalSaleAmount: parsed.step4.totalSaleAmount || '',
@@ -1192,32 +1252,108 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             });
             setError('');
         } else if (!editData && isOpen) {
-            setCourierToPerson('Dealer');
-            setSelectedDealer('');
-            setSelectedTechnician('');
-            setSelectedCustomer('');
-            setNewCustomerForm(initialNewCustomerForm);
-            setVehicleCount(1);
-            setVehicleForms([createCourierVehicleForm()]);
-            setExistingCustomerVehicles([]);
-            setSameAsCustomerDetailsAddress(false);
-            setAssetType('device');
-            setDeviceCount(1);
-            setSimCount(1);
-            setDeviceRows([
-                { id: 1, device_model_id: '', device_id: '', vehicle_index: 0 }
-            ]);
-            setSimRows([
-                { id: 1, sim_type: '', sim_id: '', voice_sim: false, vehicle_index: 0 }
-            ]);
-            setSoftware('');
-            setCourierDate(getTodayDate());
-            setNotes('');
-            setDeliveryAddress(initialDeliveryAddress);
-            setPaymentDetails(initialCourierPayment);
+            const savedDraft = readCourierCreateDraft();
+            setCourierToPerson(savedDraft?.courierToPerson || 'Dealer');
+            setSelectedDealer(savedDraft?.selectedDealer || '');
+            setSelectedTechnician(savedDraft?.selectedTechnician || '');
+            setSelectedCustomer(savedDraft?.selectedCustomer || '');
+            setNewCustomerForm({
+                ...initialNewCustomerForm,
+                ...(savedDraft?.newCustomerForm || {})
+            });
+            setVehicleCount(savedDraft?.vehicleCount || 1);
+            setVehicleForms(
+                Array.isArray(savedDraft?.vehicleForms) && savedDraft.vehicleForms.length
+                    ? savedDraft.vehicleForms
+                    : [createCourierVehicleForm()]
+            );
+            setExistingCustomerVehicles(
+                Array.isArray(savedDraft?.existingCustomerVehicles)
+                    ? savedDraft.existingCustomerVehicles
+                    : []
+            );
+            setSameAsCustomerDetailsAddress(Boolean(savedDraft?.sameAsCustomerDetailsAddress));
+            setAssetType(savedDraft?.assetType || 'device');
+            setDeviceCount(savedDraft?.deviceCount || 1);
+            setSimCount(savedDraft?.simCount || 1);
+            setDeviceRows(
+                Array.isArray(savedDraft?.deviceRows) && savedDraft.deviceRows.length
+                    ? savedDraft.deviceRows
+                    : [{ id: 1, device_model_id: '', device_id: '', vehicle_index: 0 }]
+            );
+            setSimRows(
+                Array.isArray(savedDraft?.simRows) && savedDraft.simRows.length
+                    ? savedDraft.simRows
+                    : [{ id: 1, sim_type: '', sim_id: '', voice_sim: false, vehicle_index: 0 }]
+            );
+            setSoftware(savedDraft?.software || '');
+            setCourierDate(savedDraft?.courierDate || getTodayDate());
+            setNotes(savedDraft?.notes || '');
+            setDeliveryAddress({
+                ...initialDeliveryAddress,
+                ...(savedDraft?.deliveryAddress || {})
+            });
+            setPaymentDetails({
+                ...initialCourierPayment,
+                ...(savedDraft?.paymentDetails || {})
+            });
             setError('');
+            setDraftHydrated(true);
         }
     }, [editData, isOpen]);
+
+    useEffect(() => {
+        if (!draftHydrated || editData || !isOpen) return;
+
+        try {
+            sessionStorage.setItem(COURIER_CREATE_DRAFT_KEY, JSON.stringify({
+                courierToPerson,
+                selectedDealer,
+                selectedTechnician,
+                selectedCustomer,
+                newCustomerForm,
+                vehicleCount,
+                vehicleForms,
+                existingCustomerVehicles,
+                sameAsCustomerDetailsAddress,
+                assetType,
+                deviceCount,
+                simCount,
+                deviceRows,
+                simRows,
+                software,
+                courierDate,
+                notes,
+                deliveryAddress,
+                paymentDetails
+            }));
+        } catch (saveError) {
+            console.error('Failed to save courier create draft', saveError);
+        }
+    }, [
+        draftHydrated,
+        editData,
+        isOpen,
+        courierToPerson,
+        selectedDealer,
+        selectedTechnician,
+        selectedCustomer,
+        newCustomerForm,
+        vehicleCount,
+        vehicleForms,
+        existingCustomerVehicles,
+        sameAsCustomerDetailsAddress,
+        assetType,
+        deviceCount,
+        simCount,
+        deviceRows,
+        simRows,
+        software,
+        courierDate,
+        notes,
+        deliveryAddress,
+        paymentDetails
+    ]);
 
     // Options mapping
     const dealerOptions = dealersList.map((d) => ({
@@ -1766,6 +1902,9 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             }
 
             if (res.data?.success) {
+                if (!isEdit) {
+                    clearCourierCreateDraft();
+                }
                 onClose();
                 if (onSuccess) onSuccess();
             } else {
@@ -1788,7 +1927,19 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             maxWidth={isCreatingNewCustomer ? "960px" : "920px"}
         >
             <div style={{ maxHeight: '78vh', overflowY: 'auto', paddingRight: '4px' }}>
-                <form onSubmit={handleSubmit} className="courier-modal-form">
+                <form
+                    ref={courierFormRef}
+                    onSubmit={handleSubmit}
+                    onKeyDown={(event) => {
+                        if (
+                            event.target?.type === 'number'
+                            && (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+                        ) {
+                            event.preventDefault();
+                        }
+                    }}
+                    className="courier-modal-form"
+                >
                     
                     {error && <div className="alert alert-danger mb-3">{error}</div>}
                     {isApproved && (

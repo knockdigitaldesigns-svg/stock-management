@@ -48,6 +48,6 @@ function pendingLoginToken() {
 function isOtpExemptRoleName($roleName) {
     $normalized = strtolower(trim((string) $roleName));
     $normalized = preg_replace('/[^a-z0-9]/', '', $normalized);
-    return in_array($normalized, ['dealer', 'technician'], true);
+    return in_array($normalized, ['dealer', 'technician', 'seniortl'], true);
 }
 
