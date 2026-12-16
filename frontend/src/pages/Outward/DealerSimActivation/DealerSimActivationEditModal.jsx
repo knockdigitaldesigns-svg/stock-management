@@ -3,7 +3,7 @@ import api from '../../../services/api';
 import Modal from '../../../components/Modal/Modal';
 import DateInput from '../../../components/DateInput';
 import FilterSelect from '../../../components/FilterSelect/FilterSelect';
-import { PAYMENT_MODES } from '../../../constants/paymentModes';
+import { usePaymentModes } from '../../../constants/paymentModes';
 import { formatDate } from '../../../utils/date';
 import { fetchAllPaginatedRecords } from '../../../utils/fetchAllPaginatedRecords';
 import { Signal } from 'lucide-react';
@@ -32,6 +32,7 @@ const DealerSimActivationEditModal = ({
     onSuccess,
     onPaymentSuccess
 }) => {
+    const PAYMENT_MODES = usePaymentModes();
     const [allocation, setAllocation] = useState(null);
     const [payments, setPayments] = useState([]);
     const [lifecyclePayments, setLifecyclePayments] = useState([]);

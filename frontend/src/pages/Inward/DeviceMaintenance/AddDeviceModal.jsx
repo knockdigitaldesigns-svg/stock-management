@@ -10,7 +10,7 @@ import { showGlobalError } from '../../../context/ErrorContext';
 const AddDeviceModal = ({ onClose, onSuccess }) => {
     const { models, loading: modelsLoading } = useDeviceModels();
     const [deviceCount, setDeviceCount] = useState(1);
-    const [devices, setDevices] = useState([{ id: Date.now(), purchase_date: '', device_model_id: '', imei_no: '', notes: '' }]);
+    const [devices, setDevices] = useState([{ id: Date.now(), purchase_date: '', device_model_id: '', device_condition: 'New Device', imei_no: '', notes: '' }]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
 
@@ -24,6 +24,7 @@ const AddDeviceModal = ({ onClose, onSuccess }) => {
                     id: Date.now() + i,
                     purchase_date: firstRow.purchase_date || '',
                     device_model_id: firstRow.device_model_id || '',
+                    device_condition: 'New Device',
                     imei_no: '',
                     notes: ''
                 });
@@ -82,6 +83,7 @@ const AddDeviceModal = ({ onClose, onSuccess }) => {
                 devices: devices.map(d => ({
                     purchase_date: d.purchase_date,
                     device_model_id: d.device_model_id,
+                    device_condition: d.device_condition,
                     imei_no: d.imei_no,
                     notes: d.notes
                 }))
@@ -158,6 +160,17 @@ const AddDeviceModal = ({ onClose, onSuccess }) => {
                                     onChange={(value) => handleDeviceChange(device.id, 'purchase_date', value)}
                                     required
                                 />
+                            </div>
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                                <label className="form-label">Device Condition *</label>
+                                <select
+                                    className="form-control"
+                                    value={device.device_condition}
+                                    onChange={(event) => handleDeviceChange(device.id, 'device_condition', event.target.value)}
+                                >
+                                    <option value="New Device">New Device</option>
+                                    <option value="Old Device">Old Device</option>
+                                </select>
                             </div>
                             <div className="form-group" style={{ marginBottom: 0 }}>
                                 <label className="form-label">Device Model *</label>

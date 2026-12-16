@@ -70,7 +70,7 @@ function accountImpersonationUserIsEligible(array $user): bool
     );
     return strtolower(trim((string) ($user['status'] ?? 'active'))) === 'active'
         && strtolower(trim((string) ($user['role_status'] ?? 'active'))) === 'active'
-        && !in_array($roleName, ['superadmin', 'dealer', 'technician'], true)
+        && !in_array($roleName, ['dealer', 'technician'], true)
         && empty($user['is_dealer'])
         && empty($user['is_technician']);
 }

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import api from '../../../services/api';
 import Modal from '../../../components/Modal/Modal';
 import DateInput from '../../../components/DateInput';
-import { PAYMENT_MODES } from '../../../constants/paymentModes';
+import { usePaymentModes } from '../../../constants/paymentModes';
 
 const localToday = () => {
     const today = new Date();
@@ -22,6 +22,7 @@ const outstandingFor = (allocation) => Math.max(
 );
 
 const DealerSimActivationBulkPaymentModal = ({ selectedIds, onClose, onSuccess }) => {
+    const PAYMENT_MODES = usePaymentModes();
     const [rows, setRows] = useState([]);
     const [amounts, setAmounts] = useState({});
     const [paymentMode, setPaymentMode] = useState('');

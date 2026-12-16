@@ -116,6 +116,7 @@ try {
     $vehicleLeadClosureNameSelect = "COALESCE(
         NULLIF(TRIM(vclosure_user.employee_name), ''),
         NULLIF(TRIM(vclosure_user.username), ''),
+        NULLIF(TRIM(vclosure_technician.technician_name), ''),
         vlc.lead_closure_name
     )";
     if ($crmClosureColumnResult->num_rows > 0) {
@@ -132,6 +133,7 @@ try {
                 NULLIF(TRIM(vlead_owner.username), ''),
                 NULLIF(TRIM(vclosure_user.employee_name), ''),
                 NULLIF(TRIM(vclosure_user.username), ''),
+                NULLIF(TRIM(vclosure_technician.technician_name), ''),
                 vlc.lead_closure_name
             )";
     }
@@ -167,8 +169,11 @@ try {
             END AS vehicle_installation_person_type,
             vci.installation_person_id AS vehicle_installation_person_id,
             vci.lead_closure_id AS vehicle_lead_closure_id,
+            vci.lead_closure_by_type AS vehicle_lead_closure_by_type,
             vci.lead_closure_by_user_id AS vehicle_lead_closure_by_user_id,
+            vci.lead_closure_by_technician_id AS vehicle_lead_closure_by_technician_id,
             COALESCE(NULLIF(TRIM(vclosure_user.employee_name), ''), NULLIF(TRIM(vclosure_user.username), '')) AS vehicle_lead_closure_by_user,
+            vclosure_technician.technician_name AS vehicle_lead_closure_by_technician,
             CASE
                 WHEN vci.installation_person_type = 'Dealer' THEN vdlr.dealer_name
                 ELSE vtech.technician_name
@@ -249,6 +254,8 @@ try {
             ON vlc.id = vci.lead_closure_id
          LEFT JOIN users vclosure_user
             ON vclosure_user.id = vci.lead_closure_by_user_id
+         LEFT JOIN technicians vclosure_technician
+            ON vclosure_technician.id = vci.lead_closure_by_technician_id
          {$vehicleCrmClosureJoins}
          LEFT JOIN customer_payments vcp
             ON vcp.id = (
@@ -339,9 +346,12 @@ try {
                 ELSE ci.installation_person_type
             END AS installation_type,
             ci.lead_closure_id,
+            ci.lead_closure_by_type,
             ci.lead_closure_by_user_id,
-            COALESCE(NULLIF(TRIM(closure_user.employee_name), ''), NULLIF(TRIM(closure_user.username), ''), lc.lead_closure_name) AS lead_closure,
+            ci.lead_closure_by_technician_id,
+            COALESCE(NULLIF(TRIM(closure_user.employee_name), ''), NULLIF(TRIM(closure_user.username), ''), NULLIF(TRIM(closure_technician.technician_name), ''), lc.lead_closure_name) AS lead_closure,
             COALESCE(NULLIF(TRIM(closure_user.employee_name), ''), NULLIF(TRIM(closure_user.username), '')) AS lead_closure_by_user,
+            closure_technician.technician_name AS lead_closure_by_technician,
             ci.installation_date
          FROM customer_installations ci
          LEFT JOIN technicians t
@@ -352,6 +362,8 @@ try {
             ON lc.id = ci.lead_closure_id
          LEFT JOIN users closure_user
             ON closure_user.id = ci.lead_closure_by_user_id
+         LEFT JOIN technicians closure_technician
+            ON closure_technician.id = ci.lead_closure_by_technician_id
          WHERE ci.customer_id = ? AND ci.vehicle_id IS NULL
          ORDER BY ci.id ASC"
     );
@@ -384,8 +396,11 @@ try {
                 'vehicle_installation_person' => $legacyInstallation['installation_person'],
                 'vehicle_installation_type' => $legacyInstallation['installation_type'],
                 'vehicle_lead_closure_id' => $legacyInstallation['lead_closure_id'],
+                'vehicle_lead_closure_by_type' => $legacyInstallation['lead_closure_by_type'],
                 'vehicle_lead_closure_by_user_id' => $legacyInstallation['lead_closure_by_user_id'],
+                'vehicle_lead_closure_by_technician_id' => $legacyInstallation['lead_closure_by_technician_id'],
                 'vehicle_lead_closure_by_user' => $legacyInstallation['lead_closure_by_user'],
+                'vehicle_lead_closure_by_technician' => $legacyInstallation['lead_closure_by_technician'],
                 'vehicle_lead_closure' => $legacyInstallation['lead_closure'],
                 'vehicle_installation_date' => $legacyInstallation['installation_date']
             ]);
@@ -503,9 +518,12 @@ $installationStmt = $conn->prepare(
             ELSE t.technician_name
         END AS installation_person,
         ci.lead_closure_id,
+        ci.lead_closure_by_type,
         ci.lead_closure_by_user_id,
-        COALESCE(NULLIF(TRIM(closure_user.employee_name), ''), NULLIF(TRIM(closure_user.username), ''), lc.lead_closure_name) AS lead_closure,
+        ci.lead_closure_by_technician_id,
+        COALESCE(NULLIF(TRIM(closure_user.employee_name), ''), NULLIF(TRIM(closure_user.username), ''), NULLIF(TRIM(closure_technician.technician_name), ''), lc.lead_closure_name) AS lead_closure,
         COALESCE(NULLIF(TRIM(closure_user.employee_name), ''), NULLIF(TRIM(closure_user.username), '')) AS lead_closure_by_user,
+        closure_technician.technician_name AS lead_closure_by_technician,
         ci.installation_date,
         ci.created_at,
         ci.updated_at
@@ -518,6 +536,8 @@ $installationStmt = $conn->prepare(
         ON lc.id = ci.lead_closure_id
     LEFT JOIN users closure_user
         ON closure_user.id = ci.lead_closure_by_user_id
+    LEFT JOIN technicians closure_technician
+        ON closure_technician.id = ci.lead_closure_by_technician_id
     WHERE ci.id = ?
     LIMIT 1"
 );
@@ -747,7 +767,10 @@ $installationStmt = $conn->prepare(
                 'installation_type' => $vehicle['vehicle_installation_type'],
                 'lead_closure_id' => $vehicle['vehicle_lead_closure_id'] ?? null,
                 'lead_closure_by_user_id' => $vehicle['vehicle_lead_closure_by_user_id'] ?? null,
+                'lead_closure_by_type' => $vehicle['vehicle_lead_closure_by_type'] ?? 'ET Office',
+                'lead_closure_by_technician_id' => $vehicle['vehicle_lead_closure_by_technician_id'] ?? null,
                 'lead_closure_by_user' => $vehicle['vehicle_lead_closure_by_user'] ?? null,
+                'lead_closure_by_technician' => $vehicle['vehicle_lead_closure_by_technician'] ?? null,
                 'lead_closure' => $vehicle['vehicle_lead_closure'],
                 'installation_date' => $vehicle['vehicle_installation_date']
             ]

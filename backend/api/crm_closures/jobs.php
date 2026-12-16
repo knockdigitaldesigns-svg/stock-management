@@ -245,7 +245,7 @@ sendResponse(true, 'Assigned installation jobs loaded successfully.', [
     'jobs' => $jobs,
     'vehicle_types' => $vehicleTypes,
     'device_types' => $deviceTypes,
-    'payment_modes' => getPaymentModes(),
+    'payment_modes' => getPaymentModes(null, true),
     'total' => $total,
     'pagination' => [
         'total' => $total,

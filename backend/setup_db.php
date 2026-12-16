@@ -436,6 +436,7 @@ $tables = [
         id INT AUTO_INCREMENT PRIMARY KEY,
         purchase_date DATE NOT NULL,
         device_model_id INT NOT NULL,
+        device_condition ENUM('New Device', 'Old Device') NOT NULL DEFAULT 'New Device',
         imei_no VARCHAR(15) NOT NULL UNIQUE,
         notes TEXT NULL,
         status ENUM('available', 'allocated', 'used', 'reserved') DEFAULT 'available',
@@ -510,7 +511,7 @@ $tables = [
         software VARCHAR(50) DEFAULT NULL,
         payment_status ENUM('Paid', 'Partially Paid', 'Not Paid') DEFAULT 'Not Paid',
         payment_date DATE DEFAULT NULL,
-        payment_mode ENUM('ET Gpay', 'ET Phonepe', 'ET Paytm', 'ET Account', '8002 Gpay', '8002 Phonepe', '8002 Paytm', 'Wati Gpay', 'Wati Phonepe', 'Wati Paytm', 'PG Gateway', 'Cash', 'UPI', 'Bank Transfer', 'Card', 'Other') DEFAULT NULL,
+        payment_mode VARCHAR(100) DEFAULT NULL,
         transaction_id CHAR(6) DEFAULT NULL,
         notes TEXT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -797,6 +798,31 @@ foreach ($tables as $sql) {
     }
 }
 
+$paymentModesTableSql = "CREATE TABLE IF NOT EXISTS payment_modes (
+    id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    mode_name VARCHAR(50) NOT NULL,
+    status ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_payment_modes_name (mode_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
+if (!$conn->query($paymentModesTableSql)) {
+    echo "Error creating payment modes table: " . $conn->error . "\n";
+} else {
+    $paymentModeSeed = $conn->prepare('INSERT IGNORE INTO payment_modes (mode_name) VALUES (?)');
+    if (!$paymentModeSeed) {
+        echo "Error preparing payment mode seeds: " . $conn->error . "\n";
+    } else {
+        foreach (['ET Gpay', 'ET Phonepe', 'ET Paytm', 'ET Account', '8002 Gpay', '8002 Phonepe', '8002 Paytm', 'Wati Gpay', 'Wati Phonepe', 'Wati Paytm', 'PG Gateway', 'Cash'] as $paymentModeName) {
+            $paymentModeSeed->bind_param('s', $paymentModeName);
+            if (!$paymentModeSeed->execute()) {
+                echo "Error seeding payment mode: " . $paymentModeSeed->error . "\n";
+            }
+        }
+        $paymentModeSeed->close();
+    }
+}
+
 $seedSimTypesSql = "INSERT INTO sim_types (sim_type)
     SELECT seed.sim_type
     FROM (
@@ -837,6 +863,7 @@ $columnChecks = [
     ['sims', 'sim_validity_id', "ALTER TABLE sims ADD COLUMN sim_validity_id INT DEFAULT NULL AFTER sim_type"],
     ['sim_validities', 'status', "ALTER TABLE sim_validities ADD COLUMN status ENUM('active', 'inactive') DEFAULT 'active' AFTER months"],
     ['devices', 'notes', "ALTER TABLE devices ADD COLUMN notes TEXT NULL AFTER imei_no"],
+    ['devices', 'device_condition', "ALTER TABLE devices ADD COLUMN device_condition ENUM('New Device', 'Old Device') NOT NULL DEFAULT 'New Device' AFTER device_model_id"],
     ['devices', 'deleted_at', "ALTER TABLE devices ADD COLUMN deleted_at DATETIME DEFAULT NULL AFTER status"],
     ['sims', 'notes', "ALTER TABLE sims ADD COLUMN notes TEXT NULL AFTER sim_validity_id"],
     ['sims', 'deleted_at', "ALTER TABLE sims ADD COLUMN deleted_at DATETIME DEFAULT NULL AFTER status"],
@@ -876,6 +903,9 @@ $columnChecks = [
     ['stock_transactions', 'notes', "ALTER TABLE stock_transactions ADD COLUMN notes TEXT NULL AFTER transaction_date"],
     ['stock_alert_settings', 'notes', "ALTER TABLE stock_alert_settings ADD COLUMN notes TEXT NULL AFTER minimum_sim_count"],
     ['customer_installations', 'vehicle_id', "ALTER TABLE customer_installations ADD COLUMN vehicle_id INT DEFAULT NULL AFTER customer_id"],
+    ['customer_installations', 'lead_closure_by_user_id', "ALTER TABLE customer_installations ADD COLUMN lead_closure_by_user_id INT DEFAULT NULL AFTER lead_closure_id"],
+    ['customer_installations', 'lead_closure_by_type', "ALTER TABLE customer_installations ADD COLUMN lead_closure_by_type ENUM('ET Office', 'Technician') NOT NULL DEFAULT 'ET Office' AFTER lead_closure_by_user_id"],
+    ['customer_installations', 'lead_closure_by_technician_id', "ALTER TABLE customer_installations ADD COLUMN lead_closure_by_technician_id INT DEFAULT NULL AFTER lead_closure_by_type"],
     ['customer_payments', 'vehicle_id', "ALTER TABLE customer_payments ADD COLUMN vehicle_id INT DEFAULT NULL AFTER customer_id"],
     ['courier_requests', 'delivery_recipient_name', "ALTER TABLE courier_requests ADD COLUMN delivery_recipient_name VARCHAR(150) DEFAULT NULL"],
     ['courier_requests', 'delivery_mobile_no', "ALTER TABLE courier_requests ADD COLUMN delivery_mobile_no VARCHAR(20) DEFAULT NULL"],
@@ -971,7 +1001,7 @@ if ($installationLeadClosureColumn && ($column = $installationLeadClosureColumn-
 }
 
 $conn->query("ALTER TABLE stock_allocations MODIFY COLUMN sim_status ENUM('Available', 'Active', 'Renewed', 'Deactive', 'Expired', 'Safe Custody') DEFAULT 'Available'");
-$paymentModeColumnUpdated = $conn->query("ALTER TABLE stock_allocations MODIFY COLUMN payment_mode ENUM('ET Gpay', 'ET Phonepe', 'ET Paytm', 'ET Account', '8002 Gpay', '8002 Phonepe', '8002 Paytm', 'Wati Gpay', 'Wati Phonepe', 'Wati Paytm', 'PG Gateway', 'Cash', 'UPI', 'Bank Transfer', 'Card', 'Other') DEFAULT NULL");
+$paymentModeColumnUpdated = $conn->query("ALTER TABLE stock_allocations MODIFY COLUMN payment_mode VARCHAR(100) DEFAULT NULL");
 if (!$paymentModeColumnUpdated) {
     echo "Error updating stock allocation payment modes: " . $conn->error . "\n";
 } else {
@@ -1255,6 +1285,10 @@ $permissionDefinitions = [
     ,['platforms.add', 'Platform Add', 'platforms', 'ADD']
     ,['platforms.edit', 'Platform Edit', 'platforms', 'EDIT']
     ,['platforms.delete', 'Platform Delete', 'platforms', 'DELETE']
+    ,['payment_modes.view', 'Payment Modes View', 'payment_modes', 'VIEW']
+    ,['payment_modes.add', 'Payment Modes Add', 'payment_modes', 'ADD']
+    ,['payment_modes.edit', 'Payment Modes Edit', 'payment_modes', 'EDIT']
+    ,['payment_modes.delete', 'Payment Modes Delete', 'payment_modes', 'DELETE']
     ,['vehicle_types.view', 'Vehicle Types View', 'vehicle_types', 'VIEW']
     ,['vehicle_types.add', 'Vehicle Types Add', 'vehicle_types', 'ADD']
     ,['vehicle_types.edit', 'Vehicle Types Edit', 'vehicle_types', 'EDIT']

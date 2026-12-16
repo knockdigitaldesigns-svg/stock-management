@@ -283,7 +283,13 @@ export const commitCustomerSubmission = async (submission, submissionId, onProgr
                 installation_person_id: installation.installation_person_id
                     ? Number(installation.installation_person_id)
                     : null,
-                lead_closure_by_user_id: Number(installation.lead_closure_by_user_id),
+                lead_closure_by_type: installation.lead_closure_by_type || 'ET Office',
+                lead_closure_by_user_id: installation.lead_closure_by_type === 'Technician'
+                    ? null
+                    : Number(installation.lead_closure_by_user_id),
+                lead_closure_by_technician_id: installation.lead_closure_by_type === 'Technician'
+                    ? Number(installation.lead_closure_by_technician_id)
+                    : null,
                 installation_date: installation.installation_date
             }), 'Failed to save installation details.');
         }

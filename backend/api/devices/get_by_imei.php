@@ -27,7 +27,7 @@ if (!$conn) {
 }
 
 $stmt = $conn->prepare(
-    "SELECT d.id, d.imei_no, d.device_model_id,
+    "SELECT d.id, d.imei_no, d.device_model_id, d.device_condition,
             CASE
                 WHEN EXISTS (
                     SELECT 1 FROM customer_vehicle_details cvd

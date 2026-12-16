@@ -3,13 +3,14 @@ import api from '../../services/api';
 import Modal from '../../components/Modal/Modal';
 import SearchableDropdown from '../../components/SearchableDropdown/SearchableDropdown';
 import { softwareDropdownOptions } from '../../constants/software';
-import { PAYMENT_MODES } from '../../constants/paymentModes';
+import { usePaymentModes } from '../../constants/paymentModes';
 import { formatDate } from '../../utils/date';
 import DateInput from '../../components/DateInput';
 import { showGlobalError } from '../../context/ErrorContext';
 import { useAuth } from '../../context/AuthContext';
 
 const StockAllocationEditModal = ({ allocationId, onClose, onSuccess }) => {
+    const PAYMENT_MODES = usePaymentModes();
     const { currentUser } = useAuth();
     const [allocation, setAllocation] = useState(null);
     const [ownerOptions, setOwnerOptions] = useState([]);

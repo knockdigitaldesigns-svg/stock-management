@@ -70,6 +70,20 @@ function splitCustomerVehicleProfile(
         throw new RuntimeException('The original customer record was not found.');
     }
 
+    $customerVehiclesStmt = $conn->prepare(
+        'SELECT id FROM customer_vehicle_details WHERE customer_id = ? FOR UPDATE'
+    );
+    if (!$customerVehiclesStmt) {
+        throw new RuntimeException('Unable to prepare customer vehicle count lookup.');
+    }
+    $customerVehiclesStmt->bind_param('i', $oldCustomerId);
+    if (!$customerVehiclesStmt->execute()) {
+        $customerVehiclesStmt->close();
+        throw new RuntimeException('Unable to load customer vehicles.');
+    }
+    $customerVehicleCount = $customerVehiclesStmt->get_result()->num_rows;
+    $customerVehiclesStmt->close();
+
     $vehicleUsername = trim((string) ($vehicle['vehicle_username'] ?? ''));
     $vehiclePlatformId = (int) ($vehicle['vehicle_platform_id'] ?? 0);
     $newUsername = $vehicleUsername !== '' ? $vehicleUsername : (string) $oldCustomer['username'];
@@ -105,6 +119,23 @@ function splitCustomerVehicleProfile(
             !== trim((string) $oldCustomer['primary_mobile_no'])) {
             throw new RuntimeException('The vehicle username already exists on this platform with a different mobile number.');
         }
+    } elseif ($customerVehicleCount === 1) {
+        $updateCustomer = $conn->prepare(
+            'UPDATE customers
+             SET platform_id = ?, username = ?, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?'
+        );
+        if (!$updateCustomer) {
+            throw new RuntimeException('Unable to prepare single-vehicle customer profile update.');
+        }
+        $updateCustomer->bind_param('isi', $newPlatformId, $newUsername, $oldCustomerId);
+        if (!$updateCustomer->execute()) {
+            $updateCustomer->close();
+            throw new RuntimeException('Unable to update single-vehicle customer profile.');
+        }
+        $updateCustomer->close();
+
+        return $oldCustomerId;
     } else {
         $insertCustomer = $conn->prepare(
             'INSERT INTO customers (

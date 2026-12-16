@@ -16,7 +16,7 @@ import api from '../../services/api';
 import { showGlobalError } from '../../context/ErrorContext';
 import { fetchAllPaginatedRecords } from '../../utils/fetchAllPaginatedRecords';
 import { useAuth } from '../../context/AuthContext';
-import { PAYMENT_MODES } from '../../constants/paymentModes';
+import { usePaymentModes } from '../../constants/paymentModes';
 import {
     saveCustomerDraft
 } from '../../utils/customerSubmission';
@@ -296,6 +296,7 @@ const EditSelect = ({ label, value, onChange, options, getValue, getLabel, place
 );
 
 const CustomerViewPage = () => {
+    const PAYMENT_MODES = usePaymentModes();
     const navigate = useNavigate();
     const location = useLocation();
     const { customerId } = useParams();
@@ -1662,14 +1663,18 @@ const CustomerViewPage = () => {
                     const changed = changedVehicles[vehicle.id] || {};
                     const installationValues = [
                         vehicle.vehicle_installation_type,
-                        vehicle.vehicle_lead_closure_by_user_id,
+                        vehicle.vehicle_lead_closure_by_type === 'Technician'
+                            ? vehicle.vehicle_lead_closure_by_technician_id
+                            : vehicle.vehicle_lead_closure_by_user_id,
                         vehicle.vehicle_installation_date
                     ];
                     const hasInstallationData = installationValues.some((value) => value !== null && value !== undefined && value !== '');
                     const hasCompleteInstallation = isInstallationDetailsComplete({
                         installation_person_type: vehicle.vehicle_installation_type,
                         installation_person_id: vehicle.vehicle_installation_person_id,
+                        lead_closure_by_type: vehicle.vehicle_lead_closure_by_type,
                         lead_closure_by_user_id: vehicle.vehicle_lead_closure_by_user_id,
+                        lead_closure_by_technician_id: vehicle.vehicle_lead_closure_by_technician_id,
                         installation_date: vehicle.vehicle_installation_date
                     });
                     const isLeavingInstallationStep = activeEditStep >= 3 ||

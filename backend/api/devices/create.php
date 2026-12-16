@@ -40,6 +40,7 @@ try {
         $purchaseDate = parseAndNormalizeDate($purchaseDateRaw);
         $deviceModelId = (int) ($device->device_model_id ?? 0);
         $deviceModelName = trim((string) ($device->device_model_name ?? ''));
+        $deviceCondition = trim((string) ($device->device_condition ?? 'New Device'));
         $imeiNo = trim((string) ($device->imei_no ?? ''));
         $notes = trim((string) ($device->notes ?? ''));
         $rowErrors = [];
@@ -57,6 +58,9 @@ try {
             } else {
                 $rowErrors[] = "Row {$rowNum}: Device Model - Device model '{$deviceModelName}' does not exist in Device Types.";
             }
+        }
+        if (!in_array($deviceCondition, ['New Device', 'Old Device'], true)) {
+            $rowErrors[] = "Row {$rowNum}: Device Condition - Select New Device or Old Device.";
         }
         if ($imeiNo === '') {
             $rowErrors[] = "Row {$rowNum}: IMEI No - IMEI No is required.";
@@ -100,6 +104,7 @@ try {
                 'row_number' => $rowNum,
                 'purchase_date' => $purchaseDate,
                 'device_model_id' => $deviceModelId,
+                'device_condition' => $deviceCondition,
                 'imei_no' => $imeiNo,
                 'notes' => $notes
             ];
@@ -112,12 +117,12 @@ try {
         sendValidationErrorResponse('Excel validation failed; no devices were added.', $validationErrors);
     }
 
-    $stmt = $conn->prepare('INSERT INTO devices (purchase_date, device_model_id, imei_no, notes) VALUES (?, ?, ?, ?)');
+    $stmt = $conn->prepare('INSERT INTO devices (purchase_date, device_model_id, device_condition, imei_no, notes) VALUES (?, ?, ?, ?, ?)');
     if (!$stmt) {
         throw new RuntimeException('Failed to prepare device insert.');
     }
     foreach ($validatedDevices as $device) {
-        $stmt->bind_param('siss', $device['purchase_date'], $device['device_model_id'], $device['imei_no'], $device['notes']);
+        $stmt->bind_param('sisss', $device['purchase_date'], $device['device_model_id'], $device['device_condition'], $device['imei_no'], $device['notes']);
         if (!$stmt->execute()) {
             if ($stmt->errno === 1062) {
                 throw new RuntimeException("IMEI '{$device['imei_no']}' already exists.");

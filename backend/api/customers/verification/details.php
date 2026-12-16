@@ -34,6 +34,32 @@ function customerVerificationLookup(mysqli $conn, string $table, string $labelCo
     return $value !== null && trim((string) $value) !== '' ? (string) $value : null;
 }
 
+function customerVerificationUserLookup(mysqli $conn, int $id): ?string
+{
+    if ($id <= 0) {
+        return null;
+    }
+
+    $stmt = $conn->prepare(
+        "SELECT COALESCE(NULLIF(TRIM(employee_name), ''), NULLIF(TRIM(username), '')) AS display_name
+         FROM users
+         WHERE id = ?
+         LIMIT 1"
+    );
+    if (!$stmt) {
+        throw new RuntimeException('Unable to prepare verification user lookup.');
+    }
+    $stmt->bind_param('i', $id);
+    if (!$stmt->execute()) {
+        $stmt->close();
+        throw new RuntimeException('Unable to resolve verification user name.');
+    }
+    $value = $stmt->get_result()->fetch_assoc()['display_name'] ?? null;
+    $stmt->close();
+
+    return $value !== null && trim((string) $value) !== '' ? (string) $value : null;
+}
+
 function customerVerificationMergeMissing(array $values, array $fallback): array
 {
     foreach ($fallback as $field => $value) {
@@ -148,9 +174,11 @@ function customerVerificationLoadInstallation(mysqli $conn, int $customerId, int
                         THEN t.technician_name
                     ELSE NULL
                 END AS installation_person,
-                ci.lead_closure_id, ci.lead_closure_by_user_id,
-                COALESCE(NULLIF(TRIM(closure_user.employee_name), ''), NULLIF(TRIM(closure_user.username), ''), lc.lead_closure_name) AS lead_closure,
+                ci.lead_closure_id, ci.lead_closure_by_type, ci.lead_closure_by_user_id,
+                ci.lead_closure_by_technician_id,
+                COALESCE(NULLIF(TRIM(closure_user.employee_name), ''), NULLIF(TRIM(closure_user.username), ''), NULLIF(TRIM(closure_technician.technician_name), ''), lc.lead_closure_name) AS lead_closure,
                 COALESCE(NULLIF(TRIM(closure_user.employee_name), ''), NULLIF(TRIM(closure_user.username), '')) AS lead_closure_by_user,
+                closure_technician.technician_name AS lead_closure_by_technician,
                 ci.installation_date
          FROM customer_installations ci
          LEFT JOIN dealers d
@@ -161,6 +189,7 @@ function customerVerificationLoadInstallation(mysqli $conn, int $customerId, int
            AND LOWER(TRIM(COALESCE(ci.installation_person_type, ''))) = 'technician'
          LEFT JOIN lead_closures lc ON lc.id = ci.lead_closure_id
          LEFT JOIN users closure_user ON closure_user.id = ci.lead_closure_by_user_id
+         LEFT JOIN technicians closure_technician ON closure_technician.id = ci.lead_closure_by_technician_id
          WHERE ci.customer_id = ? AND ci.vehicle_id = ?
          ORDER BY ci.id DESC
          LIMIT 1"
@@ -310,9 +339,11 @@ function customerVerificationLoadLegacyInstallationMap(mysqli $conn, int $custom
                         THEN t.technician_name
                     ELSE NULL
                 END AS installation_person,
-                ci.lead_closure_id, ci.lead_closure_by_user_id,
-                COALESCE(NULLIF(TRIM(closure_user.employee_name), ''), NULLIF(TRIM(closure_user.username), ''), lc.lead_closure_name) AS lead_closure,
+                ci.lead_closure_id, ci.lead_closure_by_type, ci.lead_closure_by_user_id,
+                ci.lead_closure_by_technician_id,
+                COALESCE(NULLIF(TRIM(closure_user.employee_name), ''), NULLIF(TRIM(closure_user.username), ''), NULLIF(TRIM(closure_technician.technician_name), ''), lc.lead_closure_name) AS lead_closure,
                 COALESCE(NULLIF(TRIM(closure_user.employee_name), ''), NULLIF(TRIM(closure_user.username), '')) AS lead_closure_by_user,
+                closure_technician.technician_name AS lead_closure_by_technician,
                 ci.installation_date
          FROM customer_installations ci
          LEFT JOIN dealers d
@@ -323,6 +354,7 @@ function customerVerificationLoadLegacyInstallationMap(mysqli $conn, int $custom
            AND LOWER(TRIM(COALESCE(ci.installation_person_type, ''))) = 'technician'
          LEFT JOIN lead_closures lc ON lc.id = ci.lead_closure_id
          LEFT JOIN users closure_user ON closure_user.id = ci.lead_closure_by_user_id
+         LEFT JOIN technicians closure_technician ON closure_technician.id = ci.lead_closure_by_technician_id
          WHERE ci.customer_id = ? AND ci.vehicle_id IS NULL
          ORDER BY ci.id ASC"
     );
@@ -470,7 +502,9 @@ function customerVerificationPayment(
     }
     $display = ['Vehicle' => $vehicleName];
     foreach ($fields as $label => $keys) {
-        $display[$label] = customerVerificationFirstValue($payment, $keys);
+        $display[$label] = $label === 'Transaction ID'
+            ? customerVerificationDisplayTransactionIds($payment)
+            : customerVerificationFirstValue($payment, $keys);
     }
     if ($part2) {
         $recipient = trim((string) (
@@ -889,8 +923,11 @@ if (is_array($installation)) {
         'installation_person_id' => $installation['installationPersonId'] ?? null,
         'installation_person' => $installation['installationPerson'] ?? null,
         'lead_closure_id' => $installation['leadClosureId'] ?? null,
+        'lead_closure_by_type' => $installation['leadClosureByType'] ?? null,
         'lead_closure_by_user_id' => $installation['leadClosureByUserId'] ?? null,
+        'lead_closure_by_technician_id' => $installation['leadClosureByTechnicianId'] ?? null,
         'lead_closure_by_user' => $installation['leadClosureByUser'] ?? null,
+        'lead_closure_by_technician' => $installation['leadClosureByTechnician'] ?? null,
         'lead_closure' => $installation['leadClosure'] ?? null,
         'installation_date' => $installation['installationDate'] ?? null
     ]);
@@ -921,8 +958,11 @@ if (!is_array($installation) && (
         'installation_person_id' => $vehicle['vehicle_installation_person_id'] ?? 0,
         'installation_person' => $vehicle['vehicle_installation_person'] ?? null,
         'lead_closure_id' => $vehicle['vehicle_lead_closure_id'] ?? 0,
+        'lead_closure_by_type' => $vehicle['vehicle_lead_closure_by_type'] ?? 'ET Office',
         'lead_closure_by_user_id' => $vehicle['vehicle_lead_closure_by_user_id'] ?? null,
+        'lead_closure_by_technician_id' => $vehicle['vehicle_lead_closure_by_technician_id'] ?? null,
         'lead_closure_by_user' => $vehicle['vehicle_lead_closure_by_user'] ?? null,
+        'lead_closure_by_technician' => $vehicle['vehicle_lead_closure_by_technician'] ?? null,
         'lead_closure' => $vehicle['vehicle_lead_closure'] ?? null,
         'installation_date' => $vehicle['vehicle_installation_date'] ?? null
     ];
@@ -987,12 +1027,38 @@ $leadClosure = trim((string) customerVerificationFirstValue($installation, [
 ]));
 
 if ($leadClosure === '') {
-    $leadClosure = customerVerificationLookup(
-        $conn,
-        'lead_closures',
-        'lead_closure_name',
-        (int) customerVerificationFirstValue($installation, ['lead_closure_id', 'leadClosureId'])
-    ) ?? '';
+    $closureType = trim((string) customerVerificationFirstValue($installation, [
+        'lead_closure_by_type',
+        'leadClosureByType'
+    ]));
+    $closureTechnicianId = (int) customerVerificationFirstValue($installation, [
+        'lead_closure_by_technician_id',
+        'leadClosureByTechnicianId'
+    ]);
+    $closureUserId = (int) customerVerificationFirstValue($installation, [
+        'lead_closure_by_user_id',
+        'leadClosureByUserId'
+    ]);
+
+    if ($closureType === 'Technician' || $closureTechnicianId > 0) {
+        $leadClosure = customerVerificationLookup(
+            $conn,
+            'technicians',
+            'technician_name',
+            $closureTechnicianId
+        ) ?? '';
+    } elseif ($closureUserId > 0) {
+        $leadClosure = customerVerificationUserLookup($conn, $closureUserId) ?? '';
+    }
+
+    if ($leadClosure === '') {
+        $leadClosure = customerVerificationLookup(
+            $conn,
+            'lead_closures',
+            'lead_closure_name',
+            (int) customerVerificationFirstValue($installation, ['lead_closure_id', 'leadClosureId'])
+        ) ?? '';
+    }
 }
         $displayInstallations[] = [
     'Installation Type' => $displayPersonType,

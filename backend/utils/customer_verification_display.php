@@ -42,6 +42,33 @@ function customerVerificationDisplayValue(array $source, array $fields)
     return null;
 }
 
+function customerVerificationDisplayTransactionIds(array $payment): ?string
+{
+    $entries = $payment['transaction_entries'] ?? $payment['transactionEntries'] ?? null;
+    if (is_array($entries)) {
+        $transactionIds = [];
+        foreach ($entries as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $transactionId = trim((string) (
+                $entry['transaction_id'] ??
+                $entry['transactionId'] ??
+                ''
+            ));
+            if ($transactionId !== '') {
+                $transactionIds[] = $transactionId;
+            }
+        }
+        if ($transactionIds) {
+            return implode(', ', $transactionIds);
+        }
+    }
+
+    $transactionId = customerVerificationDisplayValue($payment, ['transaction_id', 'transactionId']);
+    return $transactionId !== null ? (string) $transactionId : null;
+}
+
 function customerVerificationDisplayNamedValue(
     mysqli $conn,
     array $source,
@@ -81,7 +108,9 @@ function customerVerificationDisplayPayment(array $payment, bool $part2): array
         ];
     $display = [];
     foreach ($fields as $label => $keys) {
-        $display[$label] = customerVerificationDisplayValue($payment, $keys);
+        $display[$label] = $label === 'Transaction ID'
+            ? customerVerificationDisplayTransactionIds($payment)
+            : customerVerificationDisplayValue($payment, $keys);
     }
     if (!$part2) {
         $paymentStatus = customerVerificationDisplayValue($payment, ['payment_status', 'paymentStatus']);

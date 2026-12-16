@@ -55,6 +55,19 @@ $leadClosureByUserId = isset(
 )
     ? (int) $data->lead_closure_by_user_id
     : 0;
+$leadClosureByType = trim(
+    (string) ($data->lead_closure_by_type ?? 'ET Office')
+);
+$leadClosureByTechnicianId = isset(
+    $data->lead_closure_by_technician_id
+)
+    ? (int) $data->lead_closure_by_technician_id
+    : 0;
+if ($leadClosureByType === 'Technician') {
+    $leadClosureByUserId = 0;
+} else {
+    $leadClosureByTechnicianId = 0;
+}
 
 $installationDate = trim(
     (string) (
@@ -115,10 +128,25 @@ if ($installationPersonType !== 'Direct' && $installationPersonId <= 0) {
     );
 }
 
-if ($leadClosureByUserId <= 0) {
+if (!in_array($leadClosureByType, ['ET Office', 'Technician'], true)) {
     sendResponse(
         false,
-        'Lead Closure By user is required.',
+        'Invalid Lead Closure By type.',
+        [],
+        [],
+        400
+    );
+}
+
+if (
+    ($leadClosureByType === 'ET Office' && $leadClosureByUserId <= 0) ||
+    ($leadClosureByType === 'Technician' && $leadClosureByTechnicianId <= 0)
+) {
+    sendResponse(
+        false,
+        $leadClosureByType === 'Technician'
+            ? 'Lead Closure By technician is required.'
+            : 'Lead Closure By user is required.',
         [],
         [],
         400
@@ -292,6 +320,8 @@ try {
             installation_person_id,
             lead_closure_id,
             lead_closure_by_user_id,
+            lead_closure_by_type,
+            lead_closure_by_technician_id,
             installation_date
          FROM customer_installations
          WHERE {$installationWhere}
@@ -609,59 +639,88 @@ try {
 
     /*
     |--------------------------------------------------------------------------
-    | 3. Lead Closure By user validation
+    | 3. Lead Closure By validation
     |--------------------------------------------------------------------------
     |
-    | Only active regular users can be selected.
+    | ET Office uses active regular users; Technician uses the technician list.
     |--------------------------------------------------------------------------
     */
 
-    $closureUserStmt = $conn->prepare(
-        "SELECT u.id
-         FROM users u
-         LEFT JOIN roles r ON r.id = u.role_id
-         WHERE u.id = ?
-           AND LOWER(COALESCE(u.status, 'active')) = 'active'
-           AND LOWER(COALESCE(r.status, 'active')) = 'active'
-           AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', '')) NOT IN ('dealer', 'technician')
-           AND NOT EXISTS (SELECT 1 FROM dealers d WHERE d.user_id = u.id)
-           AND NOT EXISTS (SELECT 1 FROM technicians t WHERE t.user_id = u.id)
-         LIMIT 1"
-    );
-
-    if (!$closureUserStmt) {
-        throw new Exception(
-            'Failed to prepare Lead Closure By user validation.'
+    if ($leadClosureByType === 'ET Office') {
+        $closureUserStmt = $conn->prepare(
+            "SELECT u.id
+             FROM users u
+             LEFT JOIN roles r ON r.id = u.role_id
+             WHERE u.id = ?
+               AND LOWER(COALESCE(u.status, 'active')) = 'active'
+               AND LOWER(COALESCE(r.status, 'active')) = 'active'
+               AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', '')) NOT IN ('dealer', 'technician')
+               AND NOT EXISTS (SELECT 1 FROM dealers d WHERE d.user_id = u.id)
+               AND NOT EXISTS (SELECT 1 FROM technicians t WHERE t.user_id = u.id)
+             LIMIT 1"
         );
-    }
 
-    $closureUserStmt->bind_param(
-        'i',
-        $leadClosureByUserId
-    );
+        if (!$closureUserStmt) {
+            throw new Exception(
+                'Failed to prepare Lead Closure By user validation.'
+            );
+        }
 
-    if (!$closureUserStmt->execute()) {
+        $closureUserStmt->bind_param(
+            'i',
+            $leadClosureByUserId
+        );
+
+        if (!$closureUserStmt->execute()) {
+            $closureUserStmt->close();
+
+            throw new Exception(
+                'Failed to validate Lead Closure By user.'
+            );
+        }
+
+        $closureUserResult =
+            $closureUserStmt->get_result();
+
+        if (
+            $closureUserResult->num_rows === 0
+        ) {
+            $closureUserStmt->close();
+
+            throw new Exception(
+                'Selected Lead Closure By user is inactive or does not exist.'
+            );
+        }
+
         $closureUserStmt->close();
-
-        throw new Exception(
-            'Failed to validate Lead Closure By user.'
+    } else {
+        $closureTechnicianStmt = $conn->prepare(
+            'SELECT id FROM technicians WHERE id = ? LIMIT 1'
         );
-    }
-
-    $closureUserResult =
-        $closureUserStmt->get_result();
-
-    if (
-        $closureUserResult->num_rows === 0
-    ) {
-        $closureUserStmt->close();
-
-        throw new Exception(
-            'Selected Lead Closure By user is inactive or does not exist.'
+        if (!$closureTechnicianStmt) {
+            throw new Exception(
+                'Failed to prepare Lead Closure By technician validation.'
+            );
+        }
+        $closureTechnicianStmt->bind_param(
+            'i',
+            $leadClosureByTechnicianId
         );
+        if (!$closureTechnicianStmt->execute()) {
+            $closureTechnicianStmt->close();
+            throw new Exception(
+                'Failed to validate Lead Closure By technician.'
+            );
+        }
+        $closureTechnicianResult = $closureTechnicianStmt->get_result();
+        if ($closureTechnicianResult->num_rows === 0) {
+            $closureTechnicianStmt->close();
+            throw new Exception(
+                'Selected Lead Closure By technician does not exist.'
+            );
+        }
+        $closureTechnicianStmt->close();
     }
-
-    $closureUserStmt->close();
 
 
     /*
@@ -678,7 +737,9 @@ try {
         writeChangedFields($conn, $installationId, 'Customer Installation', $existingInstallation, [
             'installation_person_type' => $persistedInstallationPersonType,
             'installation_person_id' => $installationPersonId ?: null,
-            'lead_closure_by_user_id' => $leadClosureByUserId,
+            'lead_closure_by_type' => $leadClosureByType,
+            'lead_closure_by_user_id' => $leadClosureByType === 'ET Office' ? $leadClosureByUserId : null,
+            'lead_closure_by_technician_id' => $leadClosureByType === 'Technician' ? $leadClosureByTechnicianId : null,
             'installation_date' => $installationDate
         ], $currentUser);
 
@@ -686,7 +747,9 @@ try {
             'UPDATE customer_installations
              SET installation_person_type = ?,
                  installation_person_id = NULLIF(?, 0),
-                 lead_closure_by_user_id = ?,
+                 lead_closure_by_type = ?,
+                 lead_closure_by_user_id = NULLIF(?, 0),
+                 lead_closure_by_technician_id = NULLIF(?, 0),
                  installation_date = ?,
                  updated_at = CURRENT_TIMESTAMP
              WHERE id = ?'
@@ -699,10 +762,12 @@ try {
         }
 
         $updateStmt->bind_param(
-            'siisi',
+            'sisiisi',
             $persistedInstallationPersonType,
             $installationPersonId,
+            $leadClosureByType,
             $leadClosureByUserId,
+            $leadClosureByTechnicianId,
             $installationDate,
             $installationId
         );
@@ -936,9 +1001,11 @@ try {
             vehicle_id,
             installation_person_type,
             installation_person_id,
+            lead_closure_by_type,
             lead_closure_by_user_id,
+            lead_closure_by_technician_id,
             installation_date
-         ) VALUES (?, ?, ?, NULLIF(?, 0), ?, ?)'
+         ) VALUES (?, ?, ?, NULLIF(?, 0), ?, NULLIF(?, 0), NULLIF(?, 0), ?)'
     );
 
     if (!$insertStmt) {
@@ -948,12 +1015,14 @@ try {
     }
 
     $insertStmt->bind_param(
-        'iisiis',
+        'iisisiis',
         $customerId,
         $vehicleId,
         $persistedInstallationPersonType,
         $installationPersonId,
+        $leadClosureByType,
         $leadClosureByUserId,
+        $leadClosureByTechnicianId,
         $installationDate
     );
 
@@ -975,7 +1044,9 @@ try {
         'vehicle_id' => $vehicleId ?: null,
         'installation_person_type' => $persistedInstallationPersonType,
         'installation_person_id' => $installationPersonId ?: null,
-        'lead_closure_by_user_id' => $leadClosureByUserId,
+        'lead_closure_by_type' => $leadClosureByType,
+        'lead_closure_by_user_id' => $leadClosureByType === 'ET Office' ? $leadClosureByUserId : null,
+        'lead_closure_by_technician_id' => $leadClosureByType === 'Technician' ? $leadClosureByTechnicianId : null,
         'installation_date' => $installationDate
     ], $currentUser);
 

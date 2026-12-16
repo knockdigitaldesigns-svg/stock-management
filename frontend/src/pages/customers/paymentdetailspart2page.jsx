@@ -12,7 +12,7 @@ import { useAuth } from '../../context/AuthContext';
 import { showGlobalError } from '../../context/ErrorContext';
 import { useConfirmation } from '../../components/Modal/useConfirmation';
 import { normalizeCurrency } from '../../utils/paymentValidation';
-import { PAYMENT_MODES } from '../../constants/paymentModes';
+import { usePaymentModes } from '../../constants/paymentModes';
 import DateInput from '../../components/DateInput';
 import { formatDate, getTodayDate } from '../../utils/date';
 import {
@@ -20,7 +20,7 @@ import {
     ensureCustomerSubmissionData,
     saveCustomerDraft
 } from '../../utils/customerSubmission';
-import { isInstallationPersonRequired } from '../../utils/installationValidation';
+import { isInstallationDetailsComplete } from '../../utils/installationValidation';
 import { lookupSharedPaymentTransaction } from '../../utils/customerPaymentTransactionLookup';
 import './CustomerInstallments.css';
 
@@ -62,6 +62,7 @@ const createPaymentEntry = (step4 = {}, amount = '') => {
 };
 
 const PaymentDetailsPart2Page = () => {
+    const PAYMENT_MODES = usePaymentModes();
     const navigate = useNavigate();
     const { customerId } = useParams();
     const { hasPermission } = useAuth();
@@ -1005,14 +1006,7 @@ const PaymentDetailsPart2Page = () => {
              * In CREATE mode (sequential wizard), sessionStorage must have
              * the step3 fields before we can proceed.
              */
-            if (
-                !isEditMode && (
-                    !step3.installation_person_type ||
-                        (isInstallationPersonRequired(step3.installation_person_type) && !step3.installation_person_id) ||
-                    !step3.lead_closure_by_user_id ||
-                    !step3.installation_date
-                )
-            ) {
+            if (!isEditMode && !isInstallationDetailsComplete(step3)) {
                 throw new Error(
                     'Please complete the Installation Details step first.'
                 );

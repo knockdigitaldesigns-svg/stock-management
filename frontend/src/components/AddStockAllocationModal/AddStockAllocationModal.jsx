@@ -5,7 +5,7 @@ import SearchableDropdown from '../SearchableDropdown/SearchableDropdown';
 import Modal from '../Modal/Modal';
 import DateInput from '../DateInput';
 import { softwareDropdownOptions } from '../../constants/software';
-import { PAYMENT_MODES } from '../../constants/paymentModes';
+import { usePaymentModes } from '../../constants/paymentModes';
 import { showGlobalError } from '../../context/ErrorContext';
 
 const getDealerAssignedSoftware = (dealer) => {
@@ -20,6 +20,7 @@ const getDealerAssignedSoftware = (dealer) => {
 };
 
 const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) => {
+    const PAYMENT_MODES = usePaymentModes();
     const safeOwnersList = Array.isArray(ownersList) ? ownersList : [];
     const [activeOwners, setActiveOwners] = useState([]);
     const [ownerLoading, setOwnerLoading] = useState(ownerType === 'dealer');
