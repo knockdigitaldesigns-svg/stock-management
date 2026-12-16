@@ -160,6 +160,7 @@ const DeviceMaintenance = () => {
                             <tr>
                                 <th>Purchase Date</th>
                                 <th>Device Model</th>
+                                <th>Device Condition</th>
                                 <th>IMEI No</th>
                                 <th>Status</th>
                                 <th>Actions</th>
@@ -168,15 +169,15 @@ const DeviceMaintenance = () => {
                         <tbody>
                             {loading ? (
                                 <tr>
-                                    <td colSpan="5" className="text-center">Loading devices...</td>
+                                    <td colSpan="6" className="text-center">Loading devices...</td>
                                 </tr>
                             ) : loadError ? (
                                 <tr>
-                                    <td colSpan="5" className="text-center">{loadError}</td>
+                                    <td colSpan="6" className="text-center">{loadError}</td>
                                 </tr>
                             ) : devices.length === 0 ? (
                                 <tr>
-                                    <td colSpan="5" className="text-center empty-state">
+                                    <td colSpan="6" className="text-center empty-state">
                                         No records found for the selected filters.
                                     </td>
                                 </tr>
@@ -185,6 +186,7 @@ const DeviceMaintenance = () => {
                                     <tr key={device.id}>
                                         <td>{formatDate(device.purchase_date)}</td>
                                         <td className="truncate-cell" title={device.model_name}>{device.model_name}</td>
+                                        <td>{device.device_condition || 'New Device'}</td>
                                         <td className="truncate-cell" title={device.imei_no}>{device.imei_no}</td>
                                         <td>{device.deleted_at ? <span className="badge badge-secondary">Archived</span> : getStatusBadge(device.status)}</td>
                                         <td>
@@ -242,7 +244,7 @@ const DeviceMaintenance = () => {
                 />
             )}
 
-            {viewingDevice && <RecordViewModal isOpen onClose={() => setViewingDevice(null)} title="Device Details" record={viewingDevice} fetchRecord={async (row) => (await api.get('/devices/list.php')).data.data.devices.find((device) => String(device.id) === String(row.id)) || row} fields={[{ label: 'Device Model', key: 'model_name' }, { label: 'IMEI No', key: 'imei_no' }, { label: 'Purchase Date', key: 'purchase_date' }, { label: 'Status', key: 'status' }, { label: 'Owner', key: 'owner_name' }, { label: 'Allocation Date', key: 'allocation_date' }, { label: 'Software', key: 'software' }, { label: 'Payment Status', key: 'payment_status' }, { label: 'Notes', key: 'notes' }]} />}
+            {viewingDevice && <RecordViewModal isOpen onClose={() => setViewingDevice(null)} title="Device Details" record={viewingDevice} fetchRecord={async (row) => (await api.get('/devices/list.php')).data.data.devices.find((device) => String(device.id) === String(row.id)) || row} fields={[{ label: 'Device Model', key: 'model_name' }, { label: 'Device Condition', key: 'device_condition' }, { label: 'IMEI No', key: 'imei_no' }, { label: 'Purchase Date', key: 'purchase_date' }, { label: 'Status', key: 'status' }, { label: 'Owner', key: 'owner_name' }, { label: 'Allocation Date', key: 'allocation_date' }, { label: 'Software', key: 'software' }, { label: 'Payment Status', key: 'payment_status' }, { label: 'Notes', key: 'notes' }]} />}
 
             {deleteTarget && canDeleteDevices && (
                 <Modal

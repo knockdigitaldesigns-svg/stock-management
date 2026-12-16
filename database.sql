@@ -514,6 +514,7 @@ CREATE TABLE IF NOT EXISTS devices (
     id INT AUTO_INCREMENT PRIMARY KEY,
     purchase_date DATE NOT NULL,
     device_model_id INT NOT NULL,
+    device_condition ENUM('New Device', 'Old Device') NOT NULL DEFAULT 'New Device',
     imei_no VARCHAR(15) NOT NULL UNIQUE,
     notes TEXT NULL,
     status ENUM('available', 'allocated', 'used') DEFAULT 'available',
@@ -627,7 +628,7 @@ CREATE TABLE IF NOT EXISTS stock_allocations (
     software VARCHAR(50) DEFAULT NULL,
     payment_status ENUM('Paid', 'Partially Paid', 'Not Paid') DEFAULT 'Not Paid',
     payment_date DATE DEFAULT NULL,
-    payment_mode ENUM('ET Gpay', 'ET Phonepe', 'ET Paytm', 'ET Account', '8002 Gpay', '8002 Phonepe', '8002 Paytm', 'Wati Gpay', 'Wati Phonepe', 'Wati Paytm', 'PG Gateway', 'Cash', 'UPI', 'Bank Transfer', 'Card', 'Other') DEFAULT NULL,
+    payment_mode VARCHAR(100) DEFAULT NULL,
     transaction_id CHAR(6) DEFAULT NULL,
     notes TEXT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -849,6 +850,10 @@ VALUES
     ,('employee_working_reports.view', 'View Employee Working Reports', 'employee_working_reports', 'VIEW')
     ,('employee_working_reports.own.view', 'View Own Employee Working Reports', 'employee_working_reports', 'OWN_VIEW')
     ,('employee_working_reports.download', 'Download Employee Working Reports', 'employee_working_reports', 'DOWNLOAD')
+    ,('payment_modes.view', 'Payment Modes View', 'payment_modes', 'VIEW')
+    ,('payment_modes.add', 'Payment Modes Add', 'payment_modes', 'ADD')
+    ,('payment_modes.edit', 'Payment Modes Edit', 'payment_modes', 'EDIT')
+    ,('payment_modes.delete', 'Payment Modes Delete', 'payment_modes', 'DELETE')
 ON DUPLICATE KEY UPDATE
     permission_name = VALUES(permission_name),
     module = VALUES(module),
@@ -936,6 +941,29 @@ CREATE TABLE IF NOT EXISTS platforms (
 
     UNIQUE KEY uq_platform_name (platform_name)
 );
+
+CREATE TABLE IF NOT EXISTS payment_modes (
+    id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    mode_name VARCHAR(50) NOT NULL,
+    status ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_payment_modes_name (mode_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO payment_modes (mode_name) VALUES
+    ('ET Gpay'),
+    ('ET Phonepe'),
+    ('ET Paytm'),
+    ('ET Account'),
+    ('8002 Gpay'),
+    ('8002 Phonepe'),
+    ('8002 Paytm'),
+    ('Wati Gpay'),
+    ('Wati Phonepe'),
+    ('Wati Paytm'),
+    ('PG Gateway'),
+    ('Cash');
 
 INSERT INTO platforms (platform_name, status)
 VALUES
@@ -1156,6 +1184,9 @@ CREATE TABLE IF NOT EXISTS customer_installations (
     installation_person_id INT DEFAULT NULL,
 
     lead_closure_id INT UNSIGNED DEFAULT NULL,
+    lead_closure_by_user_id INT DEFAULT NULL,
+    lead_closure_by_type ENUM('ET Office', 'Technician') NOT NULL DEFAULT 'ET Office',
+    lead_closure_by_technician_id INT DEFAULT NULL,
 
     installation_date DATE NOT NULL,
 
@@ -1180,6 +1211,12 @@ CREATE TABLE IF NOT EXISTS customer_installations (
     INDEX idx_installation_lead_closure
         (lead_closure_id),
 
+    INDEX idx_customer_installation_closure_user
+        (lead_closure_by_user_id),
+
+    INDEX idx_customer_installation_closure_technician
+        (lead_closure_by_technician_id),
+
     CONSTRAINT fk_installation_customer
         FOREIGN KEY (customer_id)
         REFERENCES customers(id)
@@ -1190,7 +1227,13 @@ CREATE TABLE IF NOT EXISTS customer_installations (
         FOREIGN KEY (lead_closure_id)
         REFERENCES lead_closures(id)
         ON UPDATE CASCADE
-        ON DELETE RESTRICT
+        ON DELETE RESTRICT,
+
+    CONSTRAINT fk_customer_installation_closure_user
+        FOREIGN KEY (lead_closure_by_user_id)
+        REFERENCES users(id)
+        ON UPDATE CASCADE
+        ON DELETE SET NULL
 
 ) ENGINE=InnoDB
 DEFAULT CHARSET=utf8mb4

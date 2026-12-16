@@ -10,7 +10,7 @@ import Pagination from '../../components/Pagination/Pagination';
 import DateInput from '../../components/DateInput';
 import SimStatusSummaryCards from '../../components/SimStatusSummaryCards/SimStatusSummaryCards';
 import { showGlobalError } from '../../context/ErrorContext';
-import { PAYMENT_MODES } from '../../constants/paymentModes';
+import { usePaymentModes } from '../../constants/paymentModes';
 import { useAuth } from '../../context/AuthContext';
 import { formatDate, formatDateTime } from '../../utils/date';
 import WhatsAppButton from '../../components/WhatsAppButton/WhatsAppButton';
@@ -58,6 +58,7 @@ const ModalGrid = ({ children }) => (
 const InfoSection = ({ title, fields, record, inputStyle = false, onChange }) => <section style={{ marginBottom: 16, padding: 16, border: '1px solid #e2e8f0', borderRadius: 10, background: '#fff' }}><h4 style={{ margin: '0 0 14px', borderBottom: '1px solid #e2e8f0', paddingBottom: 9, color: '#17243b', fontSize: 14, fontWeight: 700 }}>{title}</h4><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>{fields.map(([label, key, isDate]) => { const rawValue = isDate ? formatDate(record?.[key]) : key === 'validity_months' && record?.[key] ? formatValidity(record[key]) : display(record?.[key]); const inputValue = isDate ? String(record?.[key] || '').slice(0, 10) : String(record?.[key] ?? ''); const handleChange = (value) => onChange ? onChange(key, value) : (record[key] = value); return <div key={key}><strong>{label}</strong>{inputStyle ? isDate ? <DateInput className="form-control" value={inputValue} onChange={handleChange} allowFuture /> : <input className="form-control" type="text" defaultValue={inputValue} readOnly={false} onChange={(event) => handleChange(event.target.value)} /> : <div>{rawValue}</div>}</div>; })}</div></section>;
 
 const RenewalsPage = () => {
+    const PAYMENT_MODES = usePaymentModes();
     const location = useLocation();
     const { currentUser } = useAuth();
     const roleName = typeof currentUser?.role === 'string'

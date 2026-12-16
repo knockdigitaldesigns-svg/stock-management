@@ -98,7 +98,7 @@ if ($switchAccountsOnly) {
     $eligibleAccountCondition = $normalAccountRoleCondition . "
         AND LOWER(COALESCE(u.status, 'active')) = 'active'
         AND LOWER(COALESCE(r.status, 'active')) = 'active'
-        AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', '')) <> 'superadmin'";
+        AND u.id <> {$actingUserId}";
     $page = max(1, (int) ($_GET['page'] ?? 1));
     $pageSize = min(100, max(1, (int) ($_GET['page_size'] ?? 100)));
     $offset = ($page - 1) * $pageSize;

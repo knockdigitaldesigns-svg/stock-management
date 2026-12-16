@@ -17,6 +17,9 @@ $targetUserId = (int) (is_array($requestData) ? ($requestData['target_user_id'] 
 if ($targetUserId <= 0) {
     sendResponse(false, 'Select a valid employee account.', [], [], 400);
 }
+if ($targetUserId === $actingUserId) {
+    sendResponse(false, 'Select a different account to switch to.', [], [], 400);
+}
 if (!empty($currentUser['impersonating']) || (int) ($currentUser['user_id'] ?? 0) !== $actingUserId
     || !isSuperAdminUser($actingUserId)) {
     sendResponse(false, 'Only a Super Admin can switch accounts.', [], [], 403);

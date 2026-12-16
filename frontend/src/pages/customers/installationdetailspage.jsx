@@ -22,7 +22,9 @@ import {
 const initialForm = {
     installation_person_type: '',
     installation_person_id: '',
+    lead_closure_by_type: 'ET Office',
     lead_closure_by_user_id: '',
+    lead_closure_by_technician_id: '',
     installation_date: ''
 };
 
@@ -333,7 +335,9 @@ const InstallationDetailsPage = () => {
                     installation_person_type: ownerType || stored.step3?.installation_person_type || '',
                     installation_person_id: currentOwner ? String(currentOwner.id) : stored.step3?.installation_person_id || '',
                     installation_date: '',
-                    lead_closure_by_user_id: ''
+                    lead_closure_by_type: stored.step3?.lead_closure_by_type || 'ET Office',
+                    lead_closure_by_user_id: '',
+                    lead_closure_by_technician_id: ''
                 });
                 return;
             }
@@ -475,6 +479,18 @@ const InstallationDetailsPage = () => {
         setSuccess('');
     };
 
+    const handleLeadClosureTypeChange = (event) => {
+        const { checked, value } = event.target;
+        setForm((previous) => ({
+            ...previous,
+            lead_closure_by_type: checked ? value : '',
+            lead_closure_by_user_id: '',
+            lead_closure_by_technician_id: ''
+        }));
+        setError('');
+        setSuccess('');
+    };
+
     /*
      * ---------------------------------------------------------
      * Person label & placeholder helpers
@@ -528,8 +544,22 @@ const InstallationDetailsPage = () => {
             return 'Installation Date is required.';
         }
 
-        if (!form.lead_closure_by_user_id) {
+        if (!form.lead_closure_by_type) {
+            return 'Select ET Office or Technician for Lead Closure By.';
+        }
+
+        if (
+            form.lead_closure_by_type === 'ET Office' &&
+            !form.lead_closure_by_user_id
+        ) {
             return 'Lead Closure By user is required.';
+        }
+
+        if (
+            form.lead_closure_by_type === 'Technician' &&
+            !form.lead_closure_by_technician_id
+        ) {
+            return 'Lead Closure By technician is required.';
         }
 
         const [year, month, day] = form.installation_date
@@ -570,10 +600,18 @@ const InstallationDetailsPage = () => {
             showValidation && !form.installation_date
                 ? 'Installation Date is required.'
                 : '',
-        lead_closure_by_user_id:
-            showValidation && !form.lead_closure_by_user_id
-                ? 'Lead Closure By user is required.'
-                : ''
+        lead_closure_by_selection:
+            showValidation && !form.lead_closure_by_type
+                ? 'Select ET Office or Technician for Lead Closure By.'
+                : showValidation &&
+                    form.lead_closure_by_type === 'ET Office' &&
+                    !form.lead_closure_by_user_id
+                    ? 'Lead Closure By user is required.'
+                    : showValidation &&
+                        form.lead_closure_by_type === 'Technician' &&
+                        !form.lead_closure_by_technician_id
+                        ? 'Lead Closure By technician is required.'
+                        : ''
     };
 
     /*
@@ -593,7 +631,9 @@ const InstallationDetailsPage = () => {
                 step3: {
                     installation_person_type: form.installation_person_type,
                     installation_person_id: form.installation_person_id ? Number(form.installation_person_id) : null,
-                    lead_closure_by_user_id: Number(form.lead_closure_by_user_id),
+                    lead_closure_by_type: form.lead_closure_by_type,
+                    lead_closure_by_user_id: form.lead_closure_by_user_id ? Number(form.lead_closure_by_user_id) : null,
+                    lead_closure_by_technician_id: form.lead_closure_by_technician_id ? Number(form.lead_closure_by_technician_id) : null,
                     installation_date: form.installation_date
                 }
             };
@@ -646,7 +686,9 @@ const InstallationDetailsPage = () => {
                 vehicle_id: Number(stored.vehicle_record_id || 0),
                 installation_person_type: form.installation_person_type,
                 installation_person_id: form.installation_person_id ? Number(form.installation_person_id) : null,
-                lead_closure_by_user_id: Number(form.lead_closure_by_user_id),
+                lead_closure_by_type: form.lead_closure_by_type,
+                lead_closure_by_user_id: form.lead_closure_by_type === 'ET Office' ? Number(form.lead_closure_by_user_id) : null,
+                lead_closure_by_technician_id: form.lead_closure_by_type === 'Technician' ? Number(form.lead_closure_by_technician_id) : null,
                 installation_date: form.installation_date
             };
 
@@ -1014,19 +1056,39 @@ const InstallationDetailsPage = () => {
                                 Lead Closure By
                                 <span className="required">*</span>
                             </label>
+                            <div style={{ display: 'flex', gap: '16px', marginBottom: '8px' }}>
+                                {['ET Office', 'Technician'].map((type) => (
+                                    <label key={type} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={form.lead_closure_by_type === type}
+                                            value={type}
+                                            onChange={handleLeadClosureTypeChange}
+                                            disabled={loading || saving}
+                                        />
+                                        {type}
+                                    </label>
+                                ))}
+                            </div>
                             <select
-                                name="lead_closure_by_user_id"
-                                value={form.lead_closure_by_user_id}
+                                name={form.lead_closure_by_type === 'Technician'
+                                    ? 'lead_closure_by_technician_id'
+                                    : 'lead_closure_by_user_id'}
+                                value={form.lead_closure_by_type === 'Technician'
+                                    ? form.lead_closure_by_technician_id
+                                    : form.lead_closure_by_user_id}
                                 onChange={handleChange}
                                 className="form-control"
-                                disabled={loading || saving}
+                                disabled={loading || saving || !form.lead_closure_by_type}
                             >
                                 <option value="">
-                                    {loading
-                                        ? 'Loading users...'
-                                        : 'Select user'}
+                                    {loading ? 'Loading options...' : form.lead_closure_by_type
+                                        ? `Select ${form.lead_closure_by_type === 'Technician' ? 'technician' : 'user'}`
+                                        : 'Select ET Office or Technician'}
                                 </option>
-                                {closureUsers.map((item) => (
+                                {(form.lead_closure_by_type === 'Technician'
+                                    ? technicians
+                                    : closureUsers).map((item) => (
                                     <option
                                         key={item.id}
                                         value={item.id}
@@ -1035,9 +1097,9 @@ const InstallationDetailsPage = () => {
                                     </option>
                                 ))}
                             </select>
-                            {installationErrors.lead_closure_by_user_id && (
+                            {installationErrors.lead_closure_by_selection && (
                                 <small style={{ color: '#dc2626', display: 'block', marginTop: '4px' }}>
-                                    ✕ {installationErrors.lead_closure_by_user_id}
+                                    ✕ {installationErrors.lead_closure_by_selection}
                                 </small>
                             )}
                         </div>

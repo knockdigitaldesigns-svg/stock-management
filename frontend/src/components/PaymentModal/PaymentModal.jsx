@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import api from '../../services/api';
 import Modal from '../Modal/Modal';
-import { PAYMENT_MODES } from '../../constants/paymentModes';
+import { usePaymentModes } from '../../constants/paymentModes';
 import DateInput from '../DateInput';
 import { formatDate } from '../../utils/date';
 
@@ -20,6 +20,7 @@ const getPaymentStatus = (total, paid) => {
 };
 
 const PaymentModal = ({ dealer, onClose, onSuccess }) => {
+    const PAYMENT_MODES = usePaymentModes();
     const [allocations, setAllocations] = useState([]);
     const [selectedIds, setSelectedIds] = useState([]);
     const [amounts, setAmounts] = useState({});

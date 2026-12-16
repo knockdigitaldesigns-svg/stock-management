@@ -67,7 +67,7 @@ if (($status = strtolower(trim((string)($_GET['status'] ?? '')))) !== '') { $whe
 $page = max(1, (int) ($_GET['page'] ?? 1));
 $pageSize = min(100, max(1, (int) ($_GET['page_size'] ?? 10)));
 $sql = "
-                SELECT d.id, d.purchase_date, d.device_model_id, d.imei_no, d.notes, d.deleted_at,
+                SELECT d.id, d.purchase_date, d.device_model_id, d.device_condition, d.imei_no, d.notes, d.deleted_at,
                         $effectiveStatusSql AS status,
                         dm.device_type AS model_name,
                         EXISTS (

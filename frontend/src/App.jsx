@@ -85,6 +85,7 @@ import SupportPage from './pages/Support/SupportPage';
 import AttendancePage from './pages/Attendance/AttendancePage';
 import AttendanceSettingsPage from './pages/Attendance/AttendanceSettingsPage';
 import TransactionIdLookupPage from './pages/Settings/TransactionIdLookupPage';
+import PaymentModesPage from './pages/Settings/PaymentModesPage';
 import EmployeeWorkingReportsPage from './pages/Reports/EmployeeWorkingReportsPage';
 import PipelineManagementPage from './pages/CRM/PipelineManagementPage';
 import CampaignManagementPage from './pages/CRM/CampaignManagementPage';
@@ -509,6 +510,15 @@ function App() {
                                 permission="platforms.view"
                             >
                                 <PlatformPage />
+                            </ProtectedRoute>
+                        }
+                    />
+
+                    <Route
+                        path="/payment-modes"
+                        element={
+                            <ProtectedRoute permission={['payment_modes.view', 'payment_modes.add', 'payment_modes.edit', 'payment_modes.delete']}>
+                                <PaymentModesPage />
                             </ProtectedRoute>
                         }
                     />

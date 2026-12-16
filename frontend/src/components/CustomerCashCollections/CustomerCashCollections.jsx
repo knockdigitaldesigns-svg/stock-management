@@ -4,12 +4,13 @@ import Modal from '../Modal/Modal';
 import DateInput from '../DateInput';
 import { formatDate, formatDateTime, getTodayDate } from '../../utils/date';
 import { showGlobalError } from '../../context/ErrorContext';
-import { PAYMENT_MODES } from '../../constants/paymentModes';
+import { usePaymentModes } from '../../constants/paymentModes';
 
 const money = (value) => `₹${Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const dateTime = (value) => formatDateTime(value);
 
 const CustomerCashCollections = ({ ownerId, recipientType, onSaved }) => {
+    const PAYMENT_MODES = usePaymentModes();
     const [collections, setCollections] = useState([]);
     const [summary, setSummary] = useState({ total_collected: 0, total_settled: 0, total_pending: 0 });
     const [settlementHistory, setSettlementHistory] = useState([]);

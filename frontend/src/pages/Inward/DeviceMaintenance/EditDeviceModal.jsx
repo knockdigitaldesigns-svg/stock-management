@@ -11,6 +11,7 @@ const EditDeviceModal = ({ device, onClose, onSuccess }) => {
     const [formData, setFormData] = useState({
         purchase_date: device?.purchase_date || '',
         device_model_id: device?.device_model_id || '',
+        device_condition: device?.device_condition || 'New Device',
         imei_no: device?.imei_no || '',
         status: String(device?.status || 'available').toLowerCase(),
         notes: device?.notes || ''
@@ -42,6 +43,7 @@ const EditDeviceModal = ({ device, onClose, onSuccess }) => {
                 id: device.id,
                 purchase_date: formData.purchase_date,
                 device_model_id: Number(formData.device_model_id),
+                device_condition: formData.device_condition,
                 imei_no: formData.imei_no,
                 status: formData.status,
                 notes: formData.notes
@@ -97,6 +99,18 @@ const EditDeviceModal = ({ device, onClose, onSuccess }) => {
                         onChange={(value) => setFormData((prev) => ({ ...prev, device_model_id: value }))}
                         placeholder={modelsLoading ? 'Loading models...' : 'Select device model'}
                     />
+                </div>
+
+                <div className="form-group">
+                    <label className="form-label">Device Condition *</label>
+                    <select
+                        className="form-control"
+                        value={formData.device_condition}
+                        onChange={(event) => setFormData((prev) => ({ ...prev, device_condition: event.target.value }))}
+                    >
+                        <option value="New Device">New Device</option>
+                        <option value="Old Device">Old Device</option>
+                    </select>
                 </div>
 
                 <div className="form-group">

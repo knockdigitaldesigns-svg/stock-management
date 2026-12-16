@@ -4,7 +4,7 @@ import SearchableDropdown from '../../components/SearchableDropdown/SearchableDr
 import Modal from '../../components/Modal/Modal';
 import DateInput from '../../components/DateInput';
 import { softwareDropdownOptions } from '../../constants/software';
-import { PAYMENT_MODES } from '../../constants/paymentModes';
+import { usePaymentModes } from '../../constants/paymentModes';
 import { showGlobalError } from '../../context/ErrorContext';
 import { getTodayDate } from '../../utils/date';
 import { UserPlus, Car, Wrench, CreditCard, DollarSign, MapPin, Plus, Trash2 } from 'lucide-react';
@@ -192,6 +192,7 @@ const createCourierTransactionEntry = () => ({
 const CourierPaymentTransactionEntries = ({
     entries,
     saving,
+    paymentModes,
     onChange,
     onAdd,
     onRemove,
@@ -232,7 +233,7 @@ const CourierPaymentTransactionEntries = ({
                     <label className="form-label small">Payment Mode</label>
                     <select className="form-control" value={entry.payment_mode} onChange={(event) => onChange(entryIndex, 'payment_mode', event.target.value)} disabled={saving}>
                         <option value="">Select Mode</option>
-                        {PAYMENT_MODES.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+                        {paymentModes.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
                     </select>
                 </div>
                 <div className="col-md-2 mb-2">
@@ -554,6 +555,7 @@ const CourierVehicleWorkflow = ({
 };
 
 const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
+    const PAYMENT_MODES = usePaymentModes();
     const isEdit = Boolean(editData);
 
     const personOptions = [
@@ -2707,6 +2709,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                     <CourierPaymentTransactionEntries
                                         entries={paymentTransactions}
                                         saving={saving}
+                                        paymentModes={PAYMENT_MODES}
                                         onChange={handlePaymentTransactionChange}
                                         onAdd={addPaymentTransaction}
                                         onRemove={removePaymentTransaction}

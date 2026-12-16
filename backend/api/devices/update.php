@@ -25,6 +25,10 @@ if (!$data || !isset($data->id)) {
 $id = (int) $data->id;
 $purchase_date = trim((string) ($data->purchase_date ?? ''));
 $device_model_id = (int) ($data->device_model_id ?? 0);
+$deviceConditionProvided = property_exists($data, 'device_condition');
+$requestedDeviceCondition = $deviceConditionProvided
+    ? trim((string) $data->device_condition)
+    : null;
 $imei_no = trim((string) ($data->imei_no ?? ''));
 $notes = trim((string) ($data->notes ?? ''));
 $statusProvided = property_exists($data, 'status');
@@ -39,6 +43,9 @@ if (isFutureDate($purchase_date)) sendResponse(false, 'Future dates are not allo
 
 if ($device_model_id <= 0) {
     sendResponse(false, 'Device model is required', [], [], 400);
+}
+if ($deviceConditionProvided && !in_array($requestedDeviceCondition, ['New Device', 'Old Device'], true)) {
+    sendResponse(false, 'Device condition must be New Device or Old Device.', [], [], 400);
 }
 
 if (!preg_match('/^[0-9]{15}$/', $imei_no)) {
@@ -74,7 +81,7 @@ $checkStmt->close();
 $conn->begin_transaction();
 $stmt = null;
 try {
-    $oldStmt = $conn->prepare('SELECT purchase_date, device_model_id, imei_no, notes, status FROM devices WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE');
+    $oldStmt = $conn->prepare('SELECT purchase_date, device_model_id, device_condition, imei_no, notes, status FROM devices WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE');
     if (!$oldStmt) {
         throw new RuntimeException('Failed to prepare device lookup.');
     }
@@ -118,17 +125,20 @@ try {
     $newDevice = [
         'purchase_date' => $purchase_date,
         'device_model_id' => $device_model_id,
+        'device_condition' => $deviceConditionProvided
+            ? $requestedDeviceCondition
+            : ($oldDevice['device_condition'] ?? 'New Device'),
         'imei_no' => $imei_no,
         'notes' => $notes,
         'status' => $statusChanged ? $requestedStatus : $statusContext['stored_status']
     ];
     writeChangedFields($conn, $id, 'Device', $oldDevice, $newDevice, $currentUser);
 
-    $stmt = $conn->prepare('UPDATE devices SET purchase_date = ?, device_model_id = ?, imei_no = ?, notes = ?, status = ? WHERE id = ?');
+    $stmt = $conn->prepare('UPDATE devices SET purchase_date = ?, device_model_id = ?, device_condition = ?, imei_no = ?, notes = ?, status = ? WHERE id = ?');
     if (!$stmt) {
         throw new RuntimeException('Failed to prepare device update.');
     }
-    $stmt->bind_param('sisssi', $purchase_date, $device_model_id, $imei_no, $notes, $newDevice['status'], $id);
+    $stmt->bind_param('sissssi', $purchase_date, $device_model_id, $newDevice['device_condition'], $imei_no, $notes, $newDevice['status'], $id);
 
     if (!$stmt->execute()) {
         throw new RuntimeException('Failed to update device: ' . $stmt->error);

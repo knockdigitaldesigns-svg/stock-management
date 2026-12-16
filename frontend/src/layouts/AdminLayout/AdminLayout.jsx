@@ -22,6 +22,7 @@ import {
     Car,
     UserCheck,
     IndianRupee,RefreshCw,
+    CreditCard,
     SlidersHorizontal,
     Clock,
     History as HistoryIcon,
@@ -238,6 +239,12 @@ const AdminLayout = () => {
     const canViewPlatform =
         hasPermission('platforms.view');
 
+    const canViewPaymentModes =
+        hasPermission('payment_modes.view') ||
+        hasPermission('payment_modes.add') ||
+        hasPermission('payment_modes.edit') ||
+        hasPermission('payment_modes.delete');
+
     const canViewDeviceTypes =
         hasPermission('device_types.view');
 
@@ -356,6 +363,7 @@ const showCRM =
     // Master Settings visibility
     const showMasterSettings =
         canViewPlatform ||
+        canViewPaymentModes ||
         canViewDeviceTypes ||
         canViewVehicleTypes ||
         canViewLeadClosures ||
@@ -1049,6 +1057,18 @@ const showCRM =
                                                             <span>
                                                                 Platform
                                                             </span>
+                                                        </NavLink>
+                                                    )}
+
+                                                    {canViewPaymentModes && (
+                                                        <NavLink
+                                                            to="/payment-modes"
+                                                            className={({ isActive }) =>
+                                                                `nav-sub-item ${isActive ? 'active' : ''}`
+                                                            }
+                                                        >
+                                                            <CreditCard size={17} />
+                                                            <span>Payment Modes</span>
                                                         </NavLink>
                                                     )}
 
