@@ -1,5 +1,6 @@
 -- Complete CRM Phase 1 schema bundle for MariaDB 10.4. Includes the Phase 1 foundation,
--- follow-up completion/scheduling, lead outcome/closure, and installation assignment updates.
+-- follow-up completion/scheduling, lead outcome/closure, and installation assignment
+-- priority/deadline updates.
 -- Safe to rerun: table/permission/column/index/FK additions are duplicate-guarded.
 -- Review/apply only after selecting the intended database; DDL commits implicitly.
 
@@ -228,6 +229,7 @@ CREATE TABLE IF NOT EXISTS crm_notifications (
     title VARCHAR(150) NOT NULL,
     message TEXT NOT NULL,
     notification_type VARCHAR(50) NOT NULL DEFAULT 'info',
+    priority ENUM('Normal', 'Low', 'Medium', 'High') NOT NULL DEFAULT 'Normal',
     related_entity_type VARCHAR(50) DEFAULT NULL,
     related_entity_id INT DEFAULT NULL,
     is_read TINYINT(1) NOT NULL DEFAULT 0,
@@ -236,6 +238,15 @@ CREATE TABLE IF NOT EXISTS crm_notifications (
     KEY idx_crm_notification_user (user_id, is_read, created_at),
     CONSTRAINT fk_crm_notification_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE crm_notifications
+    ADD COLUMN IF NOT EXISTS priority
+        ENUM('Normal', 'Low', 'Medium', 'High') NOT NULL DEFAULT 'Normal'
+        AFTER notification_type;
+
+ALTER TABLE crm_notifications
+    MODIFY COLUMN priority ENUM('Normal', 'Low', 'Medium', 'High')
+        NOT NULL DEFAULT 'Normal';
 
 INSERT INTO permissions (permission_key, permission_name, module, action)
 VALUES
@@ -415,6 +426,8 @@ ALTER TABLE crm_lead_closure_forms
     ADD COLUMN IF NOT EXISTS installation_person_user_id INT DEFAULT NULL,
     ADD COLUMN IF NOT EXISTS installation_assigned_by_user_id INT DEFAULT NULL,
     ADD COLUMN IF NOT EXISTS installation_assigned_at DATETIME DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS installation_priority ENUM('Low', 'Medium', 'High') NOT NULL DEFAULT 'Medium',
+    ADD COLUMN IF NOT EXISTS installation_due_at DATETIME DEFAULT NULL,
     ADD INDEX IF NOT EXISTS idx_crm_closure_installation_person
         (installation_person_type, installation_person_id),
     ADD INDEX IF NOT EXISTS idx_crm_closure_installation_user_status

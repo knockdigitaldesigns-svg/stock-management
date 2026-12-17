@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once '../../utils/sale_amount_device_types.php';
 
 handlePreflight();
 
@@ -20,6 +21,11 @@ if (!$data) {
 
 $saleAmount = $data->sale_amount ?? null;
 $status = trim((string) ($data->status ?? 'Active'));
+try {
+    $deviceTypeIds = normalizeSaleAmountDeviceTypeIds($data->device_type_ids ?? []);
+} catch (InvalidArgumentException $e) {
+    sendResponse(false, $e->getMessage(), [], [], 400);
+}
 
 if ($saleAmount === null || $saleAmount === '') {
     sendResponse(
@@ -74,6 +80,7 @@ if (!$conn) {
         500
     );
 }
+requireSaleAmountDeviceTypeMappingSchema($conn);
 
 /*
  * Duplicate amount check
@@ -103,44 +110,39 @@ if ($check->get_result()->num_rows > 0) {
 
 $check->close();
 
-/*
- * Insert
- */
-$stmt = $conn->prepare(
-    'INSERT INTO sale_amounts
-     (sale_amount, status)
-     VALUES (?, ?)'
-);
-
-$stmt->bind_param(
-    'ds',
-    $saleAmount,
-    $status
-);
-
-if (!$stmt->execute()) {
-    $stmt->close();
+if (!$conn->begin_transaction()) {
+    $error = $conn->error;
     $conn->close();
-
-    sendResponse(
-        false,
-        'Failed to add sale amount.',
-        [],
-        [],
-        500
-    );
+    sendResponse(false, 'Unable to begin sale amount save: ' . $error, [], [], 500);
 }
-
-$id = $conn->insert_id;
-
-$stmt->close();
-$conn->close();
-
-sendResponse(
-    true,
-    'Sale amount added successfully.',
-    [
-        'id' => $id
-    ]
-);
+try {
+    $stmt = $conn->prepare(
+        'INSERT INTO sale_amounts (sale_amount, status) VALUES (?, ?)'
+    );
+    if (!$stmt) {
+        throw new RuntimeException('Unable to prepare sale amount save: ' . $conn->error);
+    }
+    $stmt->bind_param('ds', $saleAmount, $status);
+    if (!$stmt->execute()) {
+        $error = $stmt->error;
+        $stmt->close();
+        throw new RuntimeException('Failed to add sale amount: ' . $error);
+    }
+    $id = (int) $conn->insert_id;
+    $stmt->close();
+    replaceSaleAmountDeviceTypeMappings($conn, $id, $deviceTypeIds);
+    if (!$conn->commit()) {
+        throw new RuntimeException('Unable to commit sale amount save: ' . $conn->error);
+    }
+    $conn->close();
+    sendResponse(true, 'Sale amount added successfully.', ['id' => $id]);
+} catch (InvalidArgumentException $e) {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, $e->getMessage(), [], [], 400);
+} catch (Throwable $e) {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, $e->getMessage(), [], [], 500);
+}
 ?>

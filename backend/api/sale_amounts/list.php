@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once '../../utils/sale_amount_device_types.php';
 
 handlePreflight();
 
@@ -23,6 +24,7 @@ if (!$conn) {
         500
     );
 }
+requireSaleAmountDeviceTypeMappingSchema($conn);
 
 $page = max(1, (int) ($_GET['page'] ?? 1));
 $pageSize = min(100, max(1, (int) ($_GET['page_size'] ?? 10)));
@@ -60,6 +62,26 @@ $saleAmounts = [];
 while ($row = $result->fetch_assoc()) {
     $saleAmounts[] = $row;
 }
+
+$mappingResult = $conn->query(
+    'SELECT sale_amount_id, device_type_id FROM sale_amount_device_types'
+);
+if (!$mappingResult) {
+    $error = $conn->error;
+    $conn->close();
+    $stmt->close();
+    sendResponse(false, 'Failed to fetch sale amount device type mappings: ' . $error, [], [], 500);
+}
+$deviceTypeIdsByAmount = [];
+while ($mapping = $mappingResult->fetch_assoc()) {
+    $amountId = (int) $mapping['sale_amount_id'];
+    $deviceTypeIdsByAmount[$amountId][] = (int) $mapping['device_type_id'];
+}
+foreach ($saleAmounts as &$saleAmountRow) {
+    $saleAmountRow['device_type_ids'] =
+        $deviceTypeIdsByAmount[(int) $saleAmountRow['id']] ?? [];
+}
+unset($saleAmountRow);
 
 $conn->close();
 $stmt->close();

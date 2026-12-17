@@ -24,8 +24,8 @@ $countResult = $conn->query(
     "SELECT COUNT(*) AS total
      FROM crm_lead_closure_forms cf
      INNER JOIN crm_leads l ON l.id = cf.lead_id
-     WHERE cf.submission_status = 'Approved'
-       AND cf.customer_id IS NULL
+     WHERE cf.submission_status IN ('Approved', 'Installation In Progress')
+       AND (cf.submission_status = 'Installation In Progress' OR cf.customer_id IS NULL)
        AND cf.installation_person_user_id IS NOT NULL"
 );
 if (!$countResult) {
@@ -41,12 +41,14 @@ $stmt = $conn->prepare(
             cf.pincode, cf.device_type, cf.device_count, cf.amount, cf.amount_status,
             cf.installation_person_type, cf.installation_person_id,
             cf.installation_person_user_id, cf.installation_assigned_at,
+            cf.installation_priority, cf.installation_due_at,
             l.lead_name, l.mobile_no AS lead_mobile,
             cf.username AS customer_name, l.mobile_no AS primary_mobile_no,
             cf.submission_status AS installation_status
      FROM crm_lead_closure_forms cf
      INNER JOIN crm_leads l ON l.id = cf.lead_id
-     WHERE cf.submission_status = 'Approved' AND cf.customer_id IS NULL
+     WHERE cf.submission_status IN ('Approved', 'Installation In Progress')
+       AND (cf.submission_status = 'Installation In Progress' OR cf.customer_id IS NULL)
        AND cf.installation_person_user_id IS NOT NULL
      ORDER BY cf.installation_assigned_at DESC, cf.id DESC
      LIMIT ? OFFSET ?"

@@ -20,9 +20,15 @@ const emptyForm = {
     pincode: '',
     device_type: '',
     device_count: '1',
+    sale_amount_id: '',
     amount: '',
     amount_status: ''
 };
+
+const formatSaleAmount = (amount) => `₹${Number(amount).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+})}`;
 
 const LeadConverterPage = () => {
     const location = useLocation();
@@ -32,6 +38,7 @@ const LeadConverterPage = () => {
     const [platforms, setPlatforms] = useState([]);
     const [vehicleTypes, setVehicleTypes] = useState([]);
     const [deviceTypes, setDeviceTypes] = useState([]);
+    const [deviceTypePrices, setDeviceTypePrices] = useState({});
     const [selectedLead, setSelectedLead] = useState(null);
     const [form, setForm] = useState(emptyForm);
     const [notifications, setNotifications] = useState([]);
@@ -69,6 +76,7 @@ const LeadConverterPage = () => {
             setPlatforms(optionResponse.data.data?.platforms || []);
             setVehicleTypes(optionResponse.data.data?.vehicle_types || []);
             setDeviceTypes(optionResponse.data.data?.device_types || []);
+            setDeviceTypePrices(optionResponse.data.data?.device_type_prices || {});
             setNotifications(notificationResponse.data.data?.notifications || []);
         } catch (err) {
             setError(err.response?.data?.message || err.message || 'Unable to load lead converter data.');
@@ -78,6 +86,13 @@ const LeadConverterPage = () => {
     }, [page, pageSize, setTotalItems]);
 
     const chooseLead = useCallback((lead) => {
+        const prices = deviceTypePrices[lead.device_type] || [];
+        const deviceCount = Math.max(1, Number(lead.device_count) || 1);
+        const existingUnitAmount = Math.round((Number(lead.amount) / deviceCount) * 100) / 100;
+        const matchingPrice = prices.find(
+            (price) => Number(price.amount) === existingUnitAmount
+        );
+        const selectedPrice = matchingPrice || (prices.length === 1 ? prices[0] : null);
         setSelectedLead(lead);
         setForm({
             ...emptyForm,
@@ -90,13 +105,14 @@ const LeadConverterPage = () => {
             location: lead.closure_location || lead.location || '',
             pincode: lead.closure_pincode || lead.pincode || '',
             device_type: lead.device_type || '',
-            device_count: lead.device_count ? String(lead.device_count) : '1',
-            amount: lead.amount || '',
+            device_count: String(deviceCount),
+            sale_amount_id: selectedPrice ? String(selectedPrice.id) : '',
+            amount: selectedPrice ? String(Number(selectedPrice.amount) * deviceCount) : '',
             amount_status: lead.amount_status || ''
         });
         setMessage('');
         setError('');
-    }, []);
+    }, [deviceTypePrices]);
 
     useEffect(() => {
         loadData();
@@ -167,7 +183,8 @@ const LeadConverterPage = () => {
                 ...form,
                 lead_id: Number(selectedLead.id),
                 platform_id: Number(form.platform_id),
-                device_count: Number(form.device_count)
+                device_count: Number(form.device_count),
+                sale_amount_id: Number(form.sale_amount_id)
             });
             if (!response.data?.success) {
                 setError(response.data?.message || 'Unable to submit closure form.');
@@ -276,18 +293,82 @@ const LeadConverterPage = () => {
                         </label>
                         <label className="form-group">
                             <span>Device Type <b>*</b></span>
-                            <select className="form-control" required value={form.device_type} onChange={(event) => setForm((old) => ({ ...old, device_type: event.target.value }))}>
+                            <select className="form-control" required value={form.device_type} onChange={(event) => {
+                                const deviceType = event.target.value;
+                                const prices = deviceTypePrices[deviceType] || [];
+                                const selectedPrice = prices.length === 1 ? prices[0] : null;
+                                const deviceCount = Math.max(1, Number(form.device_count) || 1);
+                                setForm((old) => ({
+                                    ...old,
+                                    device_type: deviceType,
+                                    sale_amount_id: selectedPrice ? String(selectedPrice.id) : '',
+                                    amount: selectedPrice
+                                        ? String(Number(selectedPrice.amount) * deviceCount)
+                                        : ''
+                                }));
+                            }}>
                                 <option value="">Select device type</option>
                                 {deviceTypes.map((type) => <option key={type} value={type}>{type}</option>)}
                             </select>
                         </label>
                         <label className="form-group">
                             <span>Device Count <b>*</b></span>
-                            <input className="form-control" type="number" min="1" step="1" required value={form.device_count} onChange={(event) => setForm((old) => ({ ...old, device_count: event.target.value }))} />
+                            <input
+                                className="form-control"
+                                type="number"
+                                min="1"
+                                max="65535"
+                                step="1"
+                                required
+                                value={form.device_count}
+                                onChange={(event) => {
+                                    const deviceCount = event.target.value;
+                                    const selectedPrice = (deviceTypePrices[form.device_type] || [])
+                                        .find((price) => String(price.id) === form.sale_amount_id);
+                                    setForm((old) => ({
+                                        ...old,
+                                        device_count: deviceCount,
+                                        amount: selectedPrice && Number(deviceCount) > 0
+                                            ? String(Number(selectedPrice.amount) * Number(deviceCount))
+                                            : ''
+                                    }));
+                                }}
+                            />
                         </label>
                         <label className="form-group">
-                            <span>Amount <b>*</b></span>
-                            <input className="form-control" type="number" min="0.01" step="0.01" required value={form.amount} onChange={(event) => setForm((old) => ({ ...old, amount: event.target.value }))} />
+                            <span>Total Sale Amount <b>*</b></span>
+                            <select
+                                className="form-control"
+                                required
+                                disabled={!form.device_type || (deviceTypePrices[form.device_type] || []).length === 0}
+                                value={form.sale_amount_id}
+                                onChange={(event) => {
+                                    const selectedPrice = (deviceTypePrices[form.device_type] || [])
+                                        .find((price) => String(price.id) === event.target.value);
+                                    setForm((old) => ({
+                                        ...old,
+                                        sale_amount_id: selectedPrice ? String(selectedPrice.id) : '',
+                                        amount: selectedPrice
+                                            ? String(Number(selectedPrice.amount) * Math.max(1, Number(old.device_count) || 1))
+                                            : ''
+                                    }));
+                                }}
+                            >
+                                <option value="">
+                                    {form.device_type ? 'Select preset amount' : 'Select device type first'}
+                                </option>
+                                {(deviceTypePrices[form.device_type] || []).map((price) => (
+                                    <option key={price.id} value={String(price.id)}>
+                                        {formatSaleAmount(price.amount)} per device
+                                        {Number(form.device_count) > 1
+                                            ? ` — total ${formatSaleAmount(Number(price.amount) * Number(form.device_count))}`
+                                            : ''}
+                                    </option>
+                                ))}
+                            </select>
+                            {form.device_type && (deviceTypePrices[form.device_type] || []).length === 0 && (
+                                <small>No active preset prices are mapped to this device type. Configure them in Sale Amounts.</small>
+                            )}
                         </label>
                         <label className="form-group">
                             <span>Amount Status <b>*</b></span>
@@ -295,7 +376,7 @@ const LeadConverterPage = () => {
                         </label>
                         <div className="form-actions">
                             <button type="button" className="btn btn-outline" onClick={() => setSelectedLead(null)}>Cancel</button>
-                            <button type="submit" className="btn btn-primary" disabled={saving || platforms.length === 0}>
+                            <button type="submit" className="btn btn-primary" disabled={saving || platforms.length === 0 || !form.sale_amount_id}>
                                 <Check size={16} /> {saving ? 'Submitting...' : 'Submit for Approval'}
                             </button>
                         </div>

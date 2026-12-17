@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/common.php';
+require_once __DIR__ . '/../../utils/sale_amount_device_types.php';
 
 handlePreflight();
 
@@ -14,6 +15,7 @@ if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
 }
 crmClosureRequireWorkflowSchema($conn);
+requireSaleAmountDeviceTypeMappingSchema($conn);
 
 $platformResult = $conn->query(
     "SELECT id, platform_name
@@ -71,10 +73,38 @@ while ($row = $deviceResult->fetch_assoc()) {
     $deviceTypes[] = $row['device_type'];
 }
 
+$deviceTypePrices = [];
+foreach ($deviceTypes as $deviceType) {
+    $deviceTypePrices[$deviceType] = [];
+}
+$devicePriceCondition = $deviceStatusColumn->num_rows > 0
+    ? " AND (dt.status = 'Active' OR dt.status IS NULL OR dt.status = '')"
+    : '';
+$priceResult = $conn->query(
+    "SELECT dt.device_type, sa.id AS sale_amount_id, sa.sale_amount
+     FROM device_types dt
+     INNER JOIN sale_amount_device_types mapping ON mapping.device_type_id = dt.id
+     INNER JOIN sale_amounts sa ON sa.id = mapping.sale_amount_id
+     WHERE sa.status = 'Active'{$devicePriceCondition}
+     ORDER BY dt.device_type ASC, sa.sale_amount ASC, sa.id ASC"
+);
+if (!$priceResult) {
+    $error = $conn->error;
+    $conn->close();
+    sendResponse(false, 'Unable to load prices for device types: ' . $error, [], [], 500);
+}
+while ($row = $priceResult->fetch_assoc()) {
+    $deviceTypePrices[$row['device_type']][] = [
+        'id' => (int) $row['sale_amount_id'],
+        'amount' => (float) $row['sale_amount']
+    ];
+}
+
 $conn->close();
 sendResponse(true, 'Lead converter options loaded successfully.', [
     'platforms' => $platforms,
     'vehicle_types' => $vehicleTypes,
-    'device_types' => $deviceTypes
+    'device_types' => $deviceTypes,
+    'device_type_prices' => $deviceTypePrices
 ]);
 ?>

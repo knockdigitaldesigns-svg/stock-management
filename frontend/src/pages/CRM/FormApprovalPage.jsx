@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, RefreshCw, X } from 'lucide-react';
 import api from '../../services/api';
-import { formatDate } from '../../utils/date';
+import { formatDate, formatDateTime } from '../../utils/date';
 import {
     formatInstallerOption,
     sortInstallersByLocation
@@ -12,6 +12,8 @@ import SearchableDropdown from '../../components/SearchableDropdown/SearchableDr
 import usePagination from '../../hooks/usePagination';
 import './ClosureWorkflowPages.css';
 import { useAuth } from '../../context/AuthContext';
+
+const toDateTimeLocal = (value) => String(value || '').replace(' ', 'T').slice(0, 16);
 
 const FormApprovalPage = () => {
     const { hasPermission } = useAuth();
@@ -152,6 +154,8 @@ const FormApprovalPage = () => {
             return;
         }
         const assignment = assignmentSelections[submission.id] || {};
+        const installationPriority = assignment.priority || 'Medium';
+        const installationDueAt = assignment.dueAt || '';
         const selectedInstaller = installers.find(
             (installer) => `${installer.person_type}:${installer.person_id}` === assignment.person
         );
@@ -165,7 +169,7 @@ const FormApprovalPage = () => {
         const confirmed = await confirm({
             title: decision === 'Approve' ? 'Approve & Assign Installation' : 'Reject Conversion Request',
             message: decision === 'Approve'
-                ? `Approve ${submission.lead_name}'s conversion request and assign installation to ${selectedInstaller.person_name} (${selectedInstaller.account_name})? This does not create the final Customer Management records.`
+                ? `Approve ${submission.lead_name}'s conversion request and assign installation to ${selectedInstaller.person_name} (${selectedInstaller.account_name})? Priority: ${installationPriority}. Complete by: ${installationDueAt ? installationDueAt.replace('T', ' ') : 'No deadline set'}.`
                 : `Reject ${submission.lead_name}'s conversion request?`,
             confirmLabel: decision === 'Approve' ? 'Approve & Assign' : 'Reject Request',
             confirmClassName: decision === 'Approve' ? 'btn-primary' : 'btn-danger'
@@ -182,7 +186,9 @@ const FormApprovalPage = () => {
                 ...(decision === 'Approve' ? {
                     installation_person_type: selectedInstaller.person_type,
                     installation_person_id: Number(selectedInstaller.person_id),
-                    installation_person_user_id: Number(selectedInstaller.user_id)
+                    installation_person_user_id: Number(selectedInstaller.user_id),
+                    installation_priority: installationPriority,
+                    installation_due_at: installationDueAt
                 } : {})
             });
             if (!response.data?.success) {
@@ -208,20 +214,27 @@ const FormApprovalPage = () => {
 
     const reassign = async (assignment) => {
         const selection = assignmentSelections[`reassign-${assignment.closure_id}`] || {};
+        const currentPerson = `${assignment.installation_person_type}:${assignment.installation_person_id}`;
+        const selectedPerson = selection.person || currentPerson;
         const installer = installers.find(
-            (item) => `${item.person_type}:${item.person_id}` === selection.person
+            (item) => `${item.person_type}:${item.person_id}` === selectedPerson
         );
-        if (!installer || !installer.account_eligible || !installer.user_id) {
+        const isSameAssignee = selectedPerson === currentPerson;
+        if (!isSameAssignee && (!installer || !installer.account_eligible || !installer.user_id)) {
             setError(installer?.account_issue
                 ? `${installer.person_name}: ${installer.account_issue}. Resolve the personnel-to-account link before reassignment.`
                 : 'Select an installation person with a linked, authorized login account.');
             return;
         }
+        const installationPriority = selection.priority || assignment.installation_priority || 'Medium';
+        const installationDueAt = selection.dueAt ?? toDateTimeLocal(assignment.installation_due_at);
         
         const confirmed = await confirm({
-            title: 'Reassign Installation',
-            message: `Reassign ${assignment.lead_name}'s installation to ${installer.person_name} (${installer.account_name})?`,
-            confirmLabel: 'Reassign',
+            title: isSameAssignee ? 'Update Installation Priority / Deadline' : 'Reassign Installation',
+            message: `${isSameAssignee
+                ? `Update ${assignment.lead_name}'s installation details?`
+                : `Reassign ${assignment.lead_name}'s installation to ${installer.person_name} (${installer.account_name})?`} Priority: ${installationPriority}. Complete by: ${installationDueAt ? installationDueAt.replace('T', ' ') : 'No deadline set'}.`,
+            confirmLabel: isSameAssignee ? 'Save Updates' : 'Reassign & Save',
             confirmClassName: 'btn-primary'
         });
         if (!confirmed) return;
@@ -231,18 +244,25 @@ const FormApprovalPage = () => {
         try {
             const response = await api.post('/crm_closures/assign.php', {
                 closure_id: Number(assignment.closure_id),
-                installation_person_type: installer.person_type,
-                installation_person_id: Number(installer.person_id),
-                installation_person_user_id: Number(installer.user_id)
+                installation_person_type: isSameAssignee ? assignment.installation_person_type : installer.person_type,
+                installation_person_id: Number(isSameAssignee ? assignment.installation_person_id : installer.person_id),
+                installation_person_user_id: Number(isSameAssignee ? assignment.installation_person_user_id : installer.user_id),
+                installation_priority: installationPriority,
+                installation_due_at: installationDueAt
             });
             if (!response.data?.success) {
                 setError(response.data?.message || 'Unable to reassign installation.');
                 return;
             }
-            setMessage(response.data.message || 'Installation reassigned successfully.');
+            setMessage(response.data.message || 'Installation assignment updated successfully.');
+            setAssignmentSelections((current) => {
+                const updated = { ...current };
+                delete updated[`reassign-${assignment.closure_id}`];
+                return updated;
+            });
             await loadAssignments();
         } catch (err) {
-            setError(err.response?.data?.message || 'Unable to reassign installation.');
+            setError(err.response?.data?.message || 'Unable to update installation assignment details.');
         } finally {
             setSavingId(null);
         }
@@ -375,7 +395,10 @@ const FormApprovalPage = () => {
                                                                 onChange={(person) => {
                                                                     setAssignmentSelections((current) => ({
                                                                         ...current,
-                                                                        [submission.id]: { person }
+                                                                        [submission.id]: {
+                                                                            ...(current[submission.id] || {}),
+                                                                            person
+                                                                        }
                                                                     }));
                                                                 }}
                                                             />
@@ -391,6 +414,40 @@ const FormApprovalPage = () => {
                                                                 No eligible active installation personnel are available.
                                                             </small>
                                                         )}
+                                                        <label>Installation Priority
+                                                            <select
+                                                                className="form-control"
+                                                                value={assignment.priority || 'Medium'}
+                                                                disabled={savingId !== null}
+                                                                onChange={(event) => setAssignmentSelections((current) => ({
+                                                                    ...current,
+                                                                    [submission.id]: {
+                                                                        ...(current[submission.id] || {}),
+                                                                        priority: event.target.value
+                                                                    }
+                                                                }))}
+                                                            >
+                                                                <option value="Low">Low</option>
+                                                                <option value="Medium">Medium</option>
+                                                                <option value="High">High</option>
+                                                            </select>
+                                                        </label>
+                                                        <label>Complete By (optional)
+                                                            <input
+                                                                className="form-control"
+                                                                type="datetime-local"
+                                                                value={assignment.dueAt || ''}
+                                                                disabled={savingId !== null}
+                                                                onChange={(event) => setAssignmentSelections((current) => ({
+                                                                    ...current,
+                                                                    [submission.id]: {
+                                                                        ...(current[submission.id] || {}),
+                                                                        dueAt: event.target.value
+                                                                    }
+                                                                }))}
+                                                            />
+                                                        </label>
+                                                        <small>Priority and deadline can also be updated after assignment.</small>
                                                         <button
                                                             type="button"
                                                             className="btn btn-primary"
@@ -432,11 +489,11 @@ const FormApprovalPage = () => {
             </section>
             {canAssignInstallations && (
                 <section className="card closure-workflow-card">
-                    <h3>Assigned Installations — Reassign</h3>
+                    <h3>Assigned Installations — Assignment, Priority &amp; Deadline</h3>
                     <div className="table-container">
                         <table className="table closure-workflow-table closure-reassignment-table">
                             <thead>
-                                <tr><th>Customer / Lead</th><th>Vehicle / Device</th><th>Location</th><th>Current Assignee</th><th>New Assignment</th><th>Action</th></tr>
+                                <tr><th>Customer / Lead</th><th>Vehicle / Device</th><th>Location</th><th>Current Assignee</th><th>Assignment / Priority / Deadline</th><th>Action</th></tr>
                             </thead>
                             <tbody>
                                 {assignments.length === 0 ? (
@@ -444,55 +501,108 @@ const FormApprovalPage = () => {
                                 ) : assignments.map((assignment) => {
                                     const selectionKey = `reassign-${assignment.closure_id}`;
                                     const selection = assignmentSelections[selectionKey] || {};
+                                    const currentPerson = `${assignment.installation_person_type}:${assignment.installation_person_id}`;
+                                    const selectedPerson = selection.person || currentPerson;
                                     const visibleInstallers = getVisibleInstallers(assignment.location);
-                                    const selectedInstaller = installers.find((item) => `${item.person_type}:${item.person_id}` === selection.person);
+                                    const selectedInstaller = installers.find((item) => `${item.person_type}:${item.person_id}` === selectedPerson);
                                     const currentInstaller = installers.find((item) =>
                                         item.person_type === assignment.installation_person_type &&
                                         Number(item.person_id) === Number(assignment.installation_person_id)
                                     );
+                                    const isSameAssignee = selectedPerson === currentPerson;
                                     return (
                                         <tr key={assignment.closure_id}>
                                             <td data-label="Customer / Lead">{assignment.customer_name}<small style={{ display: 'block' }}>{assignment.lead_name} · {assignment.primary_mobile_no}</small></td>
                                             <td data-label="Vehicle / Device">{assignment.vehicle_number}<small style={{ display: 'block' }}>{assignment.vehicle_type} · {assignment.device_type} × {assignment.device_count}</small></td>
                                             <td data-label="Location">{assignment.location}, {assignment.pincode}</td>
-                                            <td data-label="Current Assignee">{currentInstaller?.person_name || assignment.installation_person_type}<small style={{ display: 'block' }}>{assignment.installation_person_type} · {formatDate(assignment.installation_assigned_at)}</small></td>
-                                            <td data-label="New Assignment">
+                                            <td data-label="Current Assignee">
+                                                {currentInstaller?.person_name || assignment.installation_person_type}
+                                                <small style={{ display: 'block' }}>{assignment.installation_person_type} · {formatDate(assignment.installation_assigned_at)}</small>
+                                                <small style={{ display: 'block' }}>Priority: {assignment.installation_priority || 'Medium'}</small>
+                                                <small style={{ display: 'block' }}>Complete by: {assignment.installation_due_at ? formatDateTime(assignment.installation_due_at) : 'No deadline set'}</small>
+                                                <small style={{ display: 'block' }}>Status: {assignment.installation_status}</small>
+                                            </td>
+                                            <td data-label="Assignment / Priority / Deadline">
                                                 <div className="closure-reassignment-controls">
-                                                    <div className="closure-installer-picker">
-                                                        <SearchableDropdown
-                                                            menuClassName="closure-installer-dropdown-menu"
-                                                            options={visibleInstallers.map((item) => ({
-                                                                value: `${item.person_type}:${item.person_id}`,
-                                                                label: formatInstallerOption(item, assignment.location)
-                                                            }))}
-                                                            value={selection.person || ''}
-                                                            placeholder="Search or select installer"
-                                                            aria-label={`New installer for ${assignment.lead_name}`}
-                                                            onChange={(person) => {
-                                                                setAssignmentSelections((current) => ({
-                                                                    ...current,
-                                                                    [selectionKey]: { person }
-                                                                }));
-                                                            }}
-                                                        />
-                                                    </div>
-                                                    {selectedInstaller && (
+                                                    {assignment.installation_status === 'Approved' ? (
                                                         <>
-                                                            <small className="closure-selected-installer">{formatInstallerOption(selectedInstaller, assignment.location)}</small>
-                                                            <small>Linked authorized login: {selectedInstaller.account_name}</small>
+                                                            <div className="closure-installer-picker">
+                                                                <SearchableDropdown
+                                                                    menuClassName="closure-installer-dropdown-menu"
+                                                                    options={visibleInstallers.map((item) => ({
+                                                                        value: `${item.person_type}:${item.person_id}`,
+                                                                        label: formatInstallerOption(item, assignment.location)
+                                                                    }))}
+                                                                    value={selectedPerson}
+                                                                    placeholder="Search or select installer"
+                                                                    aria-label={`New installer for ${assignment.lead_name}`}
+                                                                    onChange={(person) => {
+                                                                        setAssignmentSelections((current) => ({
+                                                                            ...current,
+                                                                            [selectionKey]: {
+                                                                                ...(current[selectionKey] || {}),
+                                                                                person
+                                                                            }
+                                                                        }));
+                                                                    }}
+                                                                />
+                                                            </div>
+                                                            {selectedInstaller && (
+                                                                <>
+                                                                    <small className="closure-selected-installer">{formatInstallerOption(selectedInstaller, assignment.location)}</small>
+                                                                    <small>Linked authorized login: {selectedInstaller.account_name}</small>
+                                                                </>
+                                                            )}
+                                                            {visibleInstallers.length === 0 && <small className="closure-filter-warning">No eligible active installation personnel are available.</small>}
                                                         </>
+                                                    ) : (
+                                                        <small>Installation has started; the installer can no longer be changed.</small>
                                                     )}
-                                                    {visibleInstallers.length === 0 && <small className="closure-filter-warning">No eligible active installation personnel are available.</small>}
+                                                    <label>Installation Priority
+                                                        <select
+                                                            className="form-control"
+                                                            value={selection.priority || assignment.installation_priority || 'Medium'}
+                                                            onChange={(event) => setAssignmentSelections((current) => ({
+                                                                ...current,
+                                                                [selectionKey]: {
+                                                                    ...(current[selectionKey] || {}),
+                                                                    priority: event.target.value
+                                                                }
+                                                            }))}
+                                                        >
+                                                            <option value="Low">Low</option>
+                                                            <option value="Medium">Medium</option>
+                                                            <option value="High">High</option>
+                                                        </select>
+                                                    </label>
+                                                    <label>Complete By (optional)
+                                                        <input
+                                                            className="form-control"
+                                                            type="datetime-local"
+                                                            value={selection.dueAt ?? toDateTimeLocal(assignment.installation_due_at)}
+                                                            onChange={(event) => setAssignmentSelections((current) => ({
+                                                                ...current,
+                                                                [selectionKey]: {
+                                                                    ...(current[selectionKey] || {}),
+                                                                    dueAt: event.target.value
+                                                                }
+                                                            }))}
+                                                        />
+                                                    </label>
                                                 </div>
                                             </td>
                                             <td data-label="Action">
                                                 <button
                                                     type="button"
                                                     className="btn btn-outline"
-                                                    disabled={savingId !== null || !selectedInstaller}
+                                                    disabled={savingId !== null}
                                                     onClick={() => reassign(assignment)}
                                                 >
-                                                    {savingId === assignment.closure_id ? 'Saving...' : 'Reassign'}
+                                                    {savingId === assignment.closure_id
+                                                        ? 'Saving...'
+                                                        : isSameAssignee
+                                                            ? 'Save Priority / Deadline'
+                                                            : 'Reassign & Save'}
                                                 </button>
                                             </td>
                                         </tr>
