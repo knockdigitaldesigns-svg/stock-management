@@ -6,6 +6,7 @@ requirePermission('customer_renewals.history');
 $renewalId = (int)($_GET['renewal_id'] ?? 0);
 if ($renewalId <= 0) sendResponse(false, 'Renewal ID is required.', [], [], 400);
 $conn = (new Database())->getConnection();
+ensureRenewalTables($conn);
 $undoUserSelect = renewalUndoSchemaReady($conn)
     ? 'undo_user.username AS undone_by_name'
     : 'NULL AS undone_by_name';
@@ -45,9 +46,47 @@ if (!$stmt->execute()) {
 $result = $stmt->get_result();
 $history = [];
 while ($row = $result->fetch_assoc()) {
+    $row['payment_entries'] = [];
     $history[] = $row;
 }
 $stmt->close();
+
+if ($history) {
+    $historyIds = array_map(static function (array $row): int {
+        return (int) $row['id'];
+    }, $history);
+    $historyIdList = implode(',', $historyIds);
+    $entriesResult = $conn->query(
+        "SELECT entry.history_id, entry.amount, entry.payment_mode, entry.payment_date,
+                COALESCE(shared.transaction_id, entry.transaction_id) AS transaction_id
+         FROM renewal_payment_entries entry
+         LEFT JOIN renewal_shared_transactions shared ON shared.id = entry.shared_transaction_id
+         WHERE entry.history_id IN ($historyIdList)
+         ORDER BY entry.id"
+    );
+    if (!$entriesResult) {
+        $error = $conn->error;
+        $conn->close();
+        sendResponse(false, 'Unable to load renewal payment entries: ' . $error, [], [], 500);
+    }
+    $entriesByHistory = [];
+    while ($entry = $entriesResult->fetch_assoc()) {
+        $entriesByHistory[(int) $entry['history_id']][] = $entry;
+    }
+    foreach ($history as &$row) {
+        $entries = $entriesByHistory[(int) $row['id']] ?? [];
+        $row['payment_entries'] = $entries;
+        if ($entries) {
+            $transactionIds = array_values(array_unique(array_filter(array_column($entries, 'transaction_id'))));
+            $row['transaction_id'] = $transactionIds
+                ? implode(', ', $transactionIds)
+                : null;
+            $row['payment_mode'] = implode(', ', array_column($entries, 'payment_mode'));
+            $row['payment_date'] = implode(', ', array_column($entries, 'payment_date'));
+        }
+    }
+    unset($row);
+}
 $conn->close();
 sendResponse(true, 'Renewal history fetched successfully.', [
     'history' => $history,

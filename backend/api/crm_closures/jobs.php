@@ -22,6 +22,33 @@ if (!$conn) {
 crmClosureRequireInstallationAssignmentSchema($conn);
 crmClosureRequireMultiDeviceSchema($conn);
 
+$roleStmt = $conn->prepare(
+    "SELECT COALESCE(NULLIF(r.role_name, ''), u.role, '') AS role_name
+     FROM users u
+     LEFT JOIN roles r ON r.id = u.role_id
+     WHERE u.id = ?
+     LIMIT 1"
+);
+if (!$roleStmt) {
+    $error = $conn->error;
+    $conn->close();
+    sendResponse(false, 'Unable to verify installation viewer role: ' . $error, [], [], 500);
+}
+$roleStmt->bind_param('i', $userId);
+if (!$roleStmt->execute()) {
+    $error = $roleStmt->error;
+    $roleStmt->close();
+    $conn->close();
+    sendResponse(false, 'Unable to verify installation viewer role: ' . $error, [], [], 500);
+}
+$viewerRole = (string) ($roleStmt->get_result()->fetch_assoc()['role_name'] ?? '');
+$roleStmt->close();
+$isSuperAdmin = isSuperAdminUser(null, $viewerRole);
+$installerFilter = $isSuperAdmin ? '' : ' AND cf.installation_person_user_id = ?';
+$customerFilter = $isSuperAdmin
+    ? ''
+    : " AND (cf.customer_id IS NULL OR cf.submission_status IN ('Installation In Progress', 'Customer Handoff Completed'))";
+
 $page = max(1, (int) ($_GET['page'] ?? 1));
 $pageSize = min(100, max(1, (int) ($_GET['page_size'] ?? 10)));
 $countStmt = $conn->prepare(
@@ -29,15 +56,17 @@ $countStmt = $conn->prepare(
      FROM crm_lead_closure_forms cf
      INNER JOIN crm_leads l ON l.id = cf.lead_id
      WHERE cf.submission_status IN ('Approved', 'Installation In Progress', 'Installation Completed', 'Customer Handoff Completed')
-       AND (cf.customer_id IS NULL OR cf.submission_status IN ('Installation In Progress', 'Customer Handoff Completed'))
-       AND cf.installation_person_user_id = ?"
+       " . $customerFilter . "
+       AND cf.installation_person_user_id IS NOT NULL" . $installerFilter
 );
 if (!$countStmt) {
     $error = $conn->error;
     $conn->close();
     sendResponse(false, 'Unable to prepare assigned installation count: ' . $error, [], [], 500);
 }
-$countStmt->bind_param('i', $userId);
+if (!$isSuperAdmin) {
+    $countStmt->bind_param('i', $userId);
+}
 if (!$countStmt->execute()) {
     $error = $countStmt->error;
     $countStmt->close();
@@ -54,11 +83,21 @@ $stmt = $conn->prepare(
             cf.commitment_date, cf.location, cf.pincode, cf.device_type,
             cf.device_count, cf.amount, cf.amount_status,
             cf.installation_person_type, cf.installation_person_id,
-            cf.installation_assigned_at, cf.submission_status,
+            cf.installation_assigned_at, cf.installation_priority, cf.installation_due_at,
+            cf.submission_status,
             cf.installation_datetime, cf.installation_remarks,
             cf.completion_evidence, cf.customer_vehicle_id,
             cf.customer_installation_id, cf.device_id,
             l.lead_name, l.mobile_no AS lead_mobile,
+            COALESCE(NULLIF(TRIM(assigned_technician.technician_name), ''),
+                     NULLIF(TRIM(assigned_dealer.dealer_name), ''),
+                     cf.installation_person_type) AS installation_person_name,
+            COALESCE(NULLIF(TRIM(closure_submitter.employee_name), ''),
+                     NULLIF(TRIM(closure_submitter.username), ''),
+            '-') AS lead_closure_person_name,
+            COALESCE(NULLIF(TRIM(lead_owner.employee_name), ''),
+                     NULLIF(TRIM(lead_owner.username), ''),
+            '-') AS lead_owner_name,
             COALESCE(c.username, cf.username) AS customer_name,
             COALESCE(c.primary_mobile_no, l.mobile_no) AS primary_mobile_no,
             c.secondary_mobile_no, c.location AS customer_location,
@@ -66,9 +105,17 @@ $stmt = $conn->prepare(
      FROM crm_lead_closure_forms cf
      INNER JOIN crm_leads l ON l.id = cf.lead_id
      LEFT JOIN customers c ON c.id = cf.customer_id
+     LEFT JOIN technicians assigned_technician
+       ON cf.installation_person_type = 'Technician'
+      AND assigned_technician.id = cf.installation_person_id
+     LEFT JOIN dealers assigned_dealer
+       ON cf.installation_person_type IN ('Onsite Dealer', 'Offsite Dealer')
+      AND assigned_dealer.id = cf.installation_person_id
+     LEFT JOIN users closure_submitter ON closure_submitter.id = cf.submitted_by_user_id
+     LEFT JOIN users lead_owner ON lead_owner.id = l.assigned_user_id
      WHERE cf.submission_status IN ('Approved', 'Installation In Progress', 'Installation Completed', 'Customer Handoff Completed')
-       AND (cf.customer_id IS NULL OR cf.submission_status IN ('Installation In Progress', 'Customer Handoff Completed'))
-       AND cf.installation_person_user_id = ?
+       " . $customerFilter . "
+       AND cf.installation_person_user_id IS NOT NULL" . $installerFilter . "
      ORDER BY cf.installation_assigned_at DESC, cf.id DESC
      LIMIT ? OFFSET ?"
 );
@@ -77,7 +124,11 @@ if (!$stmt) {
     $conn->close();
     sendResponse(false, 'Unable to prepare assigned installation list: ' . $error, [], [], 500);
 }
-$stmt->bind_param('iii', $userId, $pageSize, $offset);
+if ($isSuperAdmin) {
+    $stmt->bind_param('ii', $pageSize, $offset);
+} else {
+    $stmt->bind_param('iii', $userId, $pageSize, $offset);
+}
 if (!$stmt->execute()) {
     $error = $stmt->error;
     $stmt->close();
@@ -239,12 +290,33 @@ if (!$deviceTypeResult) {
 while ($row = $deviceTypeResult->fetch_assoc()) {
     $deviceTypes[] = $row;
 }
+
+$validities = [];
+$validityResult = $conn->query(
+    "SELECT id, months
+     FROM sim_validities
+     WHERE LOWER(COALESCE(status, 'active')) = 'active'
+     ORDER BY months ASC"
+);
+if (!$validityResult) {
+    $error = $conn->error;
+    $conn->close();
+    sendResponse(false, 'Unable to load active SIM validity options: ' . $error, [], [], 500);
+}
+while ($row = $validityResult->fetch_assoc()) {
+    $row['id'] = (int) $row['id'];
+    $row['months'] = (int) $row['months'];
+    $validities[] = $row;
+}
+
 $conn->close();
 
 sendResponse(true, 'Assigned installation jobs loaded successfully.', [
     'jobs' => $jobs,
     'vehicle_types' => $vehicleTypes,
     'device_types' => $deviceTypes,
+    'validities' => $validities,
+    'is_superadmin' => $isSuperAdmin,
     'payment_modes' => getPaymentModes(null, true),
     'total' => $total,
     'pagination' => [

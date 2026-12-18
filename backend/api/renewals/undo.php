@@ -1,29 +1,103 @@
 <?php
 require_once __DIR__ . '/common.php';
+require_once __DIR__ . '/../../utils/customer_payment_verification.php';
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') sendResponse(false, 'Method not allowed.', [], [], 405);
 
-$user = authenticate();
+$payload = json_decode(file_get_contents('php://input'), true) ?: [];
+$approvalRequestId = (int)($payload['approval_request_id'] ?? 0);
+$user = $approvalRequestId > 0
+    ? requireSuperAdminCustomerPaymentVerificationReviewer()
+    : authenticate();
 $userId = (int)($user['user_id'] ?? 0);
 if (!isSuperAdminUser($userId)) {
     sendResponse(false, 'Only Super Admin can undo a renewal.', [], [], 403);
 }
 
-$payload = json_decode(file_get_contents('php://input'), true) ?: [];
 $renewalId = (int)($payload['renewal_id'] ?? 0);
 $historyId = (int)($payload['history_id'] ?? 0);
 $reason = trim((string)($payload['reason'] ?? ''));
-if ($renewalId <= 0 || $historyId <= 0) {
+if ($approvalRequestId === 0 && ($renewalId <= 0 || $historyId <= 0)) {
     sendResponse(false, 'A valid renewal transaction is required.', [], [], 400);
 }
-if ($reason === '' || strlen($reason) > 500) {
+if ($approvalRequestId === 0 && ($reason === '' || strlen($reason) > 500)) {
     sendResponse(false, 'An undo reason of up to 500 characters is required.', [], [], 400);
 }
 
 $conn = (new Database())->getConnection();
+if (!$conn) sendResponse(false, 'Database connection failed.', [], [], 500);
 try {
+    ensureRenewalTables($conn);
     requireRenewalUndoSchema($conn);
-    $conn->begin_transaction();
+    if ($approvalRequestId > 0) {
+        $conn->begin_transaction();
+        $renewalLookup = $conn->prepare(
+            "SELECT renewal_id FROM renewal_action_verification_requests
+             WHERE id = ? AND request_type = 'undo' AND status = 'Pending Verification'"
+        );
+        if (!$renewalLookup) throw new RuntimeException('Unable to prepare renewal undo lock lookup.');
+        $renewalLookup->bind_param('i', $approvalRequestId);
+        if (!$renewalLookup->execute()) {
+            $error = $renewalLookup->error;
+            $renewalLookup->close();
+            throw new RuntimeException('Unable to load renewal undo request: ' . $error);
+        }
+        $pendingRequest = $renewalLookup->get_result()->fetch_assoc();
+        $renewalLookup->close();
+        if (!$pendingRequest) throw new RuntimeException('Pending renewal undo request was not found.');
+        $pendingRenewalId = (int)$pendingRequest['renewal_id'];
+        $renewalLock = $conn->prepare('SELECT id FROM customer_renewals WHERE id = ? FOR UPDATE');
+        if (!$renewalLock) throw new RuntimeException('Unable to prepare renewal undo approval lock.');
+        $renewalLock->bind_param('i', $pendingRenewalId);
+        if (!$renewalLock->execute()) {
+            $error = $renewalLock->error;
+            $renewalLock->close();
+            throw new RuntimeException('Unable to lock renewal for undo approval: ' . $error);
+        }
+        $renewalExists = $renewalLock->get_result()->num_rows === 1;
+        $renewalLock->close();
+        if (!$renewalExists) throw new RuntimeException('Renewal not found.');
+        $requestStmt = $conn->prepare(
+            "SELECT renewal_id, payload
+             FROM renewal_action_verification_requests
+             WHERE id = ? AND request_type = 'undo' AND status = 'Pending Verification'
+             FOR UPDATE"
+        );
+        if (!$requestStmt) throw new RuntimeException('Unable to prepare renewal undo approval lookup.');
+        $requestStmt->bind_param('i', $approvalRequestId);
+        if (!$requestStmt->execute()) {
+            $error = $requestStmt->error;
+            $requestStmt->close();
+            throw new RuntimeException('Unable to load renewal undo request: ' . $error);
+        }
+        $request = $requestStmt->get_result()->fetch_assoc();
+        $requestStmt->close();
+        $storedPayload = $request ? json_decode((string)$request['payload'], true) : null;
+        if (!$request || !is_array($storedPayload)) {
+            throw new RuntimeException('Pending renewal undo request was not found or is invalid.');
+        }
+        $payload = $storedPayload;
+        $renewalId = (int)$request['renewal_id'];
+        $historyId = (int)($payload['history_id'] ?? 0);
+        $reason = trim((string)($payload['reason'] ?? ''));
+        if ($renewalId <= 0 || $historyId <= 0 || $reason === '' || strlen($reason) > 500) {
+            throw new RuntimeException('Stored renewal undo request is invalid.');
+        }
+    } else {
+        $requestId = submitRenewalVerificationRequest(
+            $conn,
+            $renewalId,
+            $userId,
+            'undo',
+            'Undo Renewal',
+            $payload
+        );
+        $conn->close();
+        sendResponse(true, 'Renewal undo submitted for Super Admin verification.', [
+            'request_id' => $requestId,
+            'status' => 'Pending Verification'
+        ], [], 202);
+    }
 
     $state = loadCustomerRenewalUndoState($conn, $renewalId, true);
     $historyStmt = $conn->prepare(
@@ -194,6 +268,7 @@ try {
     }
     $undoHistoryStmt->close();
 
+    approveRenewalVerificationRequest($conn, $approvalRequestId, $userId);
     $conn->commit();
     $conn->close();
     sendResponse(true, 'Renewal transaction undone successfully.', [

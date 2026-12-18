@@ -186,6 +186,23 @@
     min-height: 58px;
 }
 
+.closure-inventory-check {
+    font-size: 0.75rem;
+    font-weight: 500;
+}
+
+.closure-inventory-check.checking {
+    color: var(--text-muted, #6b7280);
+}
+
+.closure-inventory-check.valid {
+    color: var(--success-color, #16803c);
+}
+
+.closure-inventory-check.invalid {
+    color: var(--danger-color, #b42318);
+}
+
 .closure-completion-verified {
     display: flex !important;
     align-items: center;
@@ -247,6 +264,31 @@
 .installer-device-details > span {
     min-width: 0;
     overflow-wrap: anywhere;
+}
+
+.installer-priority-badge {
+    display: inline-block;
+    border-radius: 999px;
+    padding: 0.1rem 0.5rem;
+    background: #e2e8f0;
+    color: #475569;
+    font-size: 0.75rem;
+    font-weight: 700;
+}
+
+.installer-priority-badge.high {
+    background: #fee2e2;
+    color: #b91c1c;
+}
+
+.installer-priority-badge.medium {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.installer-priority-badge.low {
+    background: #dcfce7;
+    color: #166534;
 }
 
 .installer-start-button {
@@ -406,7 +448,7 @@
 
     .closure-approval-table tbody td[data-label="Customer / Platform"],
     .closure-approval-table tbody td[data-label="Decision"],
-    .closure-reassignment-table tbody td[data-label="New Assignment"],
+    .closure-reassignment-table tbody td[data-label="Assignment / Priority / Deadline"],
     .closure-reassignment-table tbody td[data-label="Action"] {
         grid-column: 1 / -1;
     }
@@ -448,7 +490,7 @@
     .closure-workflow-table tbody td,
     .closure-approval-table tbody td[data-label="Customer / Platform"],
     .closure-approval-table tbody td[data-label="Decision"],
-    .closure-reassignment-table tbody td[data-label="New Assignment"],
+    .closure-reassignment-table tbody td[data-label="Assignment / Priority / Deadline"],
     .closure-reassignment-table tbody td[data-label="Action"] {
         grid-column: 1;
     }

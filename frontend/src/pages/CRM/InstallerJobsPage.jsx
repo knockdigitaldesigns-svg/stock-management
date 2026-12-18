@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import api from '../../services/api';
 import Pagination from '../../components/Pagination/Pagination';
 import usePagination from '../../hooks/usePagination';
-import { formatDate } from '../../utils/date';
+import { formatDate, formatDateTime } from '../../utils/date';
 import './ClosureWorkflowPages.css';
 
 const isPrimarySimOptional = (deviceType) =>
@@ -18,12 +18,23 @@ const getPaymentStatus = (amountPaid, totalAmount) => {
     return 'Partially Paid';
 };
 
+const getInstallationStatusLabel = (status) => {
+    if (status === 'Approved') return 'Assigned / Not Started';
+    if (status === 'Installation In Progress') return 'Started';
+    if (status === 'Installation Completed' || status === 'Customer Handoff Completed') return 'Completed';
+    return status || 'Unknown';
+};
+
 const InstallerJobsPage = () => {
     const [jobs, setJobs] = useState([]);
+    const [isSuperAdmin, setIsSuperAdmin] = useState(false);
     const [vehicleTypes, setVehicleTypes] = useState([]);
     const [deviceTypes, setDeviceTypes] = useState([]);
+    const [validities, setValidities] = useState([]);
     const [paymentModes, setPaymentModes] = useState([]);
     const [completionForms, setCompletionForms] = useState({});
+    const [inventoryChecks, setInventoryChecks] = useState({});
+    const inventoryCheckRequests = useRef({});
     const [sameUsernameByClosure, setSameUsernameByClosure] = useState({});
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -50,8 +61,10 @@ const InstallerJobsPage = () => {
             }
             const data = response.data.data || {};
             setJobs(data.jobs || []);
+            setIsSuperAdmin(Boolean(data.is_superadmin));
             setVehicleTypes(data.vehicle_types || []);
             setDeviceTypes(data.device_types || []);
+            setValidities(data.validities || []);
             setPaymentModes(data.payment_modes || []);
             setTotalItems(Number(data.pagination?.total || 0));
             setError('');
@@ -89,6 +102,11 @@ const InstallerJobsPage = () => {
     };
 
     const updateCompletionField = (formKey, field, value) => {
+        if (['imei_no', 'sim_no_1', 'sim_no_2'].includes(field)) {
+            const checkKey = `${formKey}:${field}`;
+            inventoryCheckRequests.current[checkKey] = (inventoryCheckRequests.current[checkKey] || 0) + 1;
+            setInventoryChecks((current) => ({ ...current, [checkKey]: null }));
+        }
         setCompletionForms((current) => ({
             ...current,
             [formKey]: {
@@ -96,6 +114,102 @@ const InstallerJobsPage = () => {
                 [field]: value
             }
         }));
+    };
+
+    const checkInventoryAsset = async (job, device, formKey, field, assetType, assetNumber, deviceType) => {
+        const checkKey = `${formKey}:${field}`;
+        const value = String(assetNumber || '').trim();
+        const isValidNumber = assetType === 'device'
+            ? /^\d{15}$/.test(value)
+            : /^\d{10}$|^\d{13}$/.test(value);
+        const requestId = (inventoryCheckRequests.current[checkKey] || 0) + 1;
+        inventoryCheckRequests.current[checkKey] = requestId;
+
+        if (!value) {
+            setInventoryChecks((current) => ({ ...current, [checkKey]: null }));
+            return;
+        }
+        if (!isValidNumber) {
+            setInventoryChecks((current) => ({
+                ...current,
+                [checkKey]: {
+                    value,
+                    valid: false,
+                    message: assetType === 'device'
+                        ? 'Enter a valid 15-digit IMEI to check allocation.'
+                        : 'Enter a valid 10- or 13-digit SIM number to check allocation.'
+                }
+            }));
+            return;
+        }
+
+        setInventoryChecks((current) => ({
+            ...current,
+            [checkKey]: { value, checking: true, message: 'Checking stock allocation...' }
+        }));
+        try {
+            const response = await api.post('/crm_closures/check_installation_asset.php', {
+                closure_id: Number(job.closure_id),
+                device_sequence: Number(device.device_sequence || 1),
+                asset_type: assetType,
+                asset_number: value,
+                device_type: deviceType
+            });
+            if (inventoryCheckRequests.current[checkKey] !== requestId) return;
+            if (!response.data?.success) {
+                setInventoryChecks((current) => ({
+                    ...current,
+                    [checkKey]: {
+                        value,
+                        valid: false,
+                        message: response.data?.message || 'This stock is not allocated to you.'
+                    }
+                }));
+                return;
+            }
+            setInventoryChecks((current) => ({
+                ...current,
+                [checkKey]: {
+                    value,
+                    valid: true,
+                    message: response.data.message || 'Available and allocated to you.'
+                }
+            }));
+        } catch (err) {
+            if (inventoryCheckRequests.current[checkKey] !== requestId) return;
+            setInventoryChecks((current) => ({
+                ...current,
+                [checkKey]: {
+                    value,
+                    valid: false,
+                    message: err.response?.data?.message || 'Unable to verify this stock allocation.'
+                }
+            }));
+        }
+    };
+
+    const handleInventoryNumberChange = (job, device, formKey, field, assetType, event, deviceType) => {
+        const value = event.target.value.replace(/\D/g, '').slice(0, assetType === 'device' ? 15 : 13);
+        updateCompletionField(formKey, field, value);
+        const completeNumber = assetType === 'device'
+            ? value.length === 15
+            : [10, 13].includes(value.length);
+        if (completeNumber) {
+            checkInventoryAsset(job, device, formKey, field, assetType, value, deviceType);
+        }
+    };
+
+    const renderInventoryCheck = (formKey, field, value) => {
+        const result = inventoryChecks[`${formKey}:${field}`];
+        if (!result || result.value !== String(value || '').trim()) return null;
+        return (
+            <small
+                className={`closure-inventory-check ${result.checking ? 'checking' : result.valid ? 'valid' : 'invalid'}`}
+                role="status"
+            >
+                {result.message}
+            </small>
+        );
     };
 
     const defaultSameUsername = (job) => {
@@ -245,16 +359,47 @@ const InstallerJobsPage = () => {
                     <input className="form-control" required maxLength="30" value={form.vehicle_number ?? device.vehicle_number ?? job.vehicle_number ?? ''} onChange={(event) => updateCompletionField(formKey, 'vehicle_number', event.target.value.toUpperCase())} />
                 </label>
                 <label>Device IMEI
-                    <input className="form-control" required inputMode="numeric" maxLength="15" value={form.imei_no || ''} onChange={(event) => updateCompletionField(formKey, 'imei_no', event.target.value.replace(/\D/g, '').slice(0, 15))} />
+                    <input
+                        className="form-control"
+                        required
+                        inputMode="numeric"
+                        maxLength="15"
+                        pattern="[0-9]{15}"
+                        value={form.imei_no || ''}
+                        onChange={(event) => handleInventoryNumberChange(job, device, formKey, 'imei_no', 'device', event, device.device_type ?? job.device_type)}
+                    />
+                    {renderInventoryCheck(formKey, 'imei_no', form.imei_no)}
                 </label>
                 <label>{primarySimOptional ? 'Primary SIM (optional)' : 'Primary SIM'}
-                    <input className="form-control" required={!primarySimOptional} inputMode="numeric" maxLength="13" value={form.sim_no_1 || ''} onChange={(event) => updateCompletionField(formKey, 'sim_no_1', event.target.value.replace(/\D/g, '').slice(0, 13))} />
+                    <input
+                        className="form-control"
+                        required={!primarySimOptional}
+                        inputMode="numeric"
+                        maxLength="13"
+                        pattern="[0-9]{10}|[0-9]{13}"
+                        value={form.sim_no_1 || ''}
+                        onChange={(event) => handleInventoryNumberChange(job, device, formKey, 'sim_no_1', 'sim', event)}
+                    />
+                    {renderInventoryCheck(formKey, 'sim_no_1', form.sim_no_1)}
                 </label>
                 <label>Secondary SIM (optional)
-                    <input className="form-control" inputMode="numeric" maxLength="13" value={form.sim_no_2 || ''} onChange={(event) => updateCompletionField(formKey, 'sim_no_2', event.target.value.replace(/\D/g, '').slice(0, 13))} />
+                    <input
+                        className="form-control"
+                        inputMode="numeric"
+                        maxLength="13"
+                        pattern="[0-9]{10}|[0-9]{13}"
+                        value={form.sim_no_2 || ''}
+                        onChange={(event) => handleInventoryNumberChange(job, device, formKey, 'sim_no_2', 'sim', event)}
+                    />
+                    {renderInventoryCheck(formKey, 'sim_no_2', form.sim_no_2)}
                 </label>
                 <label>Validity (months)
-                    <input className="form-control" type="number" min="1" step="1" required value={form.validity_months || ''} onChange={(event) => updateCompletionField(formKey, 'validity_months', Number(event.target.value))} />
+                    <select className="form-control" required value={form.validity_months == null ? '' : String(form.validity_months)} onChange={(event) => updateCompletionField(formKey, 'validity_months', event.target.value ? Number(event.target.value) : '')}>
+                        <option value="">Select validity</option>
+                        {validities.map((validity) => (
+                            <option key={validity.id} value={validity.months}>{validity.months} months</option>
+                        ))}
+                    </select>
                 </label>
                 <label>Installation Date &amp; Time
                     <input className="form-control" type="datetime-local" required value={form.installation_datetime || ''} onChange={(event) => updateCompletionField(formKey, 'installation_datetime', event.target.value)} />
@@ -317,16 +462,47 @@ const InstallerJobsPage = () => {
                     }} />
                 </label>
                 <label>Device IMEI
-                    <input className="form-control" required inputMode="numeric" maxLength="15" value={form.imei_no || ''} onChange={(event) => updateCompletionField(formKey, 'imei_no', event.target.value.replace(/\D/g, '').slice(0, 15))} />
+                    <input
+                        className="form-control"
+                        required
+                        inputMode="numeric"
+                        maxLength="15"
+                        pattern="[0-9]{15}"
+                        value={form.imei_no || ''}
+                        onChange={(event) => handleInventoryNumberChange(job, device, formKey, 'imei_no', 'device', event, form.device_type ?? device.device_type ?? job.device_type)}
+                    />
+                    {renderInventoryCheck(formKey, 'imei_no', form.imei_no)}
                 </label>
                 <label>{primarySimOptional ? 'Primary SIM (optional)' : 'Primary SIM'}
-                    <input className="form-control" required={!primarySimOptional} inputMode="numeric" maxLength="13" value={form.sim_no_1 || ''} onChange={(event) => updateCompletionField(formKey, 'sim_no_1', event.target.value.replace(/\D/g, '').slice(0, 13))} />
+                    <input
+                        className="form-control"
+                        required={!primarySimOptional}
+                        inputMode="numeric"
+                        maxLength="13"
+                        pattern="[0-9]{10}|[0-9]{13}"
+                        value={form.sim_no_1 || ''}
+                        onChange={(event) => handleInventoryNumberChange(job, device, formKey, 'sim_no_1', 'sim', event)}
+                    />
+                    {renderInventoryCheck(formKey, 'sim_no_1', form.sim_no_1)}
                 </label>
                 <label>Secondary SIM (optional)
-                    <input className="form-control" inputMode="numeric" maxLength="13" value={form.sim_no_2 || ''} onChange={(event) => updateCompletionField(formKey, 'sim_no_2', event.target.value.replace(/\D/g, '').slice(0, 13))} />
+                    <input
+                        className="form-control"
+                        inputMode="numeric"
+                        maxLength="13"
+                        pattern="[0-9]{10}|[0-9]{13}"
+                        value={form.sim_no_2 || ''}
+                        onChange={(event) => handleInventoryNumberChange(job, device, formKey, 'sim_no_2', 'sim', event)}
+                    />
+                    {renderInventoryCheck(formKey, 'sim_no_2', form.sim_no_2)}
                 </label>
                 <label>Validity (months)
-                    <input className="form-control" type="number" min="1" step="1" required value={form.validity_months || ''} onChange={(event) => updateCompletionField(formKey, 'validity_months', Number(event.target.value))} />
+                    <select className="form-control" required value={form.validity_months == null ? '' : String(form.validity_months)} onChange={(event) => updateCompletionField(formKey, 'validity_months', event.target.value ? Number(event.target.value) : '')}>
+                        <option value="">Select validity</option>
+                        {validities.map((validity) => (
+                            <option key={validity.id} value={validity.months}>{validity.months} months</option>
+                        ))}
+                    </select>
                 </label>
                 <label>Installation Date &amp; Time
                     <input className="form-control" type="datetime-local" required value={form.installation_datetime || ''} onChange={(event) => updateCompletionField(formKey, 'installation_datetime', event.target.value)} />
@@ -369,7 +545,7 @@ const InstallerJobsPage = () => {
                 {loading ? (
                     <p>Loading assigned installations...</p>
                 ) : paginatedItems.length === 0 ? (
-                    <p>No installation jobs are assigned to this account.</p>
+                    <p>{isSuperAdmin ? 'No assigned installations were found.' : 'No installation jobs are assigned to this account.'}</p>
                 ) : (
                     <div className="installer-job-list">
                         {paginatedItems.map((job) => {
@@ -397,26 +573,38 @@ const InstallerJobsPage = () => {
                                             <h3>{job.customer_name || job.username || job.lead_name}</h3>
                                             <p>Lead: {job.lead_name} · {job.primary_mobile_no || job.lead_mobile}</p>
                                         </div>
-                                        <span className="installer-job-status">{job.submission_status}</span>
+                                        <span className="installer-job-status">{getInstallationStatusLabel(job.submission_status)}</span>
                                     </header>
                                     <div className="installer-job-summary">
+                                        <span><strong>Username:</strong> {job.customer_name || job.username || '—'}</span>
                                         <span><strong>Location:</strong> {job.customer_location || job.location || '—'}</span>
                                         <span><strong>Customer Number:</strong> {job.customer_number || '—'}</span>
                                         <span><strong>Commitment:</strong> {formatDate(job.commitment_date)}</span>
                                         <span><strong>Assigned:</strong> {formatDate(job.installation_assigned_at)}</span>
-                                        <span><strong>Total devices:</strong> {job.total_devices ?? job.device_count}</span>
+                                        <span><strong>Assigned installation person:</strong> {job.installation_person_name || '—'}</span>
+                                        <span><strong>Lead closure person:</strong> {job.lead_closure_person_name || '—'}</span>
+                                        <span><strong>Lead owner:</strong> {job.lead_owner_name || '—'}</span>
+                                        <span><strong>Installation status:</strong> {getInstallationStatusLabel(job.submission_status)}</span>
+                                        <span>
+                                            <strong>Installation priority:</strong>{' '}
+                                            <span className={`installer-priority-badge ${String(job.installation_priority || 'Medium').toLowerCase()}`}>
+                                                {job.installation_priority || 'Medium'}
+                                            </span>
+                                        </span>
+                                        <span><strong>Complete by:</strong> {job.installation_due_at ? formatDateTime(job.installation_due_at) : 'No deadline set'}</span>
+                                        <span><strong>Device count:</strong> {job.total_devices ?? devices.length}</span>
                                         <span><strong>Installed:</strong> {job.installed_devices ?? 0}</span>
                                         <span><strong>Pending:</strong> {job.pending_devices ?? job.device_count}</span>
                                         <span><strong>Awaiting verification:</strong> {job.pending_verification_devices ?? 0}</span>
                                         <span><strong>Returned:</strong> {job.rejected_verification_devices ?? 0}</span>
                                         <span><strong>Overall vehicle total:</strong> {new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(orderTotal)}</span>
                                     </div>
-                                    {job.submission_status === 'Approved' && (
+                                    {!isSuperAdmin && job.submission_status === 'Approved' && (
                                         <button type="button" className="btn btn-primary installer-start-button" disabled={savingClosureId !== null} onClick={() => startInstallation(job)}>
                                             {savingClosureId === job.closure_id ? 'Starting...' : 'Start Installation'}
                                         </button>
                                     )}
-                                    {multiDeviceOrder && job.submission_status === 'Installation In Progress' && (
+                                    {!isSuperAdmin && multiDeviceOrder && job.submission_status === 'Installation In Progress' && (
                                         <div className="installer-shared-username">
                                             <label className="closure-completion-verified">
                                                 <input
@@ -487,9 +675,13 @@ const InstallerJobsPage = () => {
                                                             )}
                                                         </div>
                                                     ) : job.submission_status === 'Installation In Progress' ? (
-                                                        multiDeviceOrder
-                                                            ? renderMultiDeviceForm(job, device)
-                                                            : renderSingleDeviceForm(job, device)
+                                                        isSuperAdmin
+                                                            ? <p className="installer-device-pending">Assigned installation person {job.installation_person_name || ''} is completing this device.</p>
+                                                            : multiDeviceOrder
+                                                                ? renderMultiDeviceForm(job, device)
+                                                                : renderSingleDeviceForm(job, device)
+                                                    ) : job.submission_status === 'Approved' && isSuperAdmin ? (
+                                                        <p className="installer-device-pending">Waiting for {job.installation_person_name || 'the assigned installer'} to start this installation.</p>
                                                     ) : (
                                                         <p className="installer-device-pending">Device details can be entered after the installation is started.</p>
                                                     )}

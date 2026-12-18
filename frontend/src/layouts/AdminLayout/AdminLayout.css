@@ -287,6 +287,16 @@
     color: #b91c1c;
 }
 
+.priority-badge.medium {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.priority-badge.low {
+    background: #dcfce7;
+    color: #166534;
+}
+
 .notification-empty {
     padding: 2rem 1rem;
     text-align: center;

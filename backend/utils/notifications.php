@@ -77,7 +77,9 @@ function crmCreateNotification(
     if ($recipientUserId <= 0) {
         return false;
     }
-    $priority = $priority === 'High' ? 'High' : 'Normal';
+    $priority = in_array($priority, ['Normal', 'Low', 'Medium', 'High'], true)
+        ? $priority
+        : 'Normal';
     $stmt = $conn->prepare(
         'INSERT IGNORE INTO crm_notifications
             (user_id, title, message, notification_type, priority, related_entity_type,

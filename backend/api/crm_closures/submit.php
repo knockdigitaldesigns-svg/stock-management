@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/common.php';
+require_once __DIR__ . '/../../utils/sale_amount_device_types.php';
 
 handlePreflight();
 
@@ -27,7 +28,7 @@ $location = trim((string) ($data->location ?? ''));
 $pincode = trim((string) ($data->pincode ?? ''));
 $deviceType = trim((string) ($data->device_type ?? ''));
 $deviceCount = filter_var($data->device_count ?? null, FILTER_VALIDATE_INT);
-$amountValue = trim((string) ($data->amount ?? ''));
+$saleAmountId = filter_var($data->sale_amount_id ?? null, FILTER_VALIDATE_INT);
 $amountStatus = trim((string) ($data->amount_status ?? ''));
 $appNameProvided = property_exists($data, 'app_name');
 $appName = $appNameProvided ? trim((string) $data->app_name) : null;
@@ -53,13 +54,13 @@ if ($commitmentDate === '' ||
 if ($location === '' || mb_strlen($location) > 150 || !preg_match('/^\d{6}$/', $pincode)) {
     sendResponse(false, 'Location and a valid 6-digit pincode are required.', [], [], 400);
 }
-if ($deviceType === '' || mb_strlen($deviceType) > 100 || $deviceCount === false || $deviceCount <= 0) {
+if ($deviceType === '' || mb_strlen($deviceType) > 100 ||
+    $deviceCount === false || $deviceCount <= 0 || $deviceCount > 65535) {
     sendResponse(false, 'A device type and positive device count are required.', [], [], 400);
 }
-if ($amountValue === '' || !is_numeric($amountValue) || (float) $amountValue <= 0 || (float) $amountValue > 9999999999.99) {
-    sendResponse(false, 'Enter a valid positive amount.', [], [], 400);
+if ($saleAmountId === false || $saleAmountId <= 0) {
+    sendResponse(false, 'Select a preset price for the selected device type.', [], [], 400);
 }
-$amount = number_format((float) $amountValue, 2, '.', '');
 if ($amountStatus === '' || mb_strlen($amountStatus) > 50 ||
     ($appNameProvided && mb_strlen($appName) > 100)) {
     sendResponse(false, 'A valid amount status is required.', [], [], 400);
@@ -71,6 +72,7 @@ if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
 }
 crmClosureRequireWorkflowSchema($conn);
+requireSaleAmountDeviceTypeMappingSchema($conn);
 if (!$conn->begin_transaction()) {
     $error = $conn->error;
     $conn->close();
@@ -110,6 +112,33 @@ try {
     if (!crmClosureIsActiveMasterValue($conn, 'device_types', 'device_type', $deviceType)) {
         throw new DomainException('Select an available device type.');
     }
+    $priceStmt = $conn->prepare(
+        "SELECT sa.sale_amount
+         FROM sale_amounts sa
+         INNER JOIN sale_amount_device_types mapping ON mapping.sale_amount_id = sa.id
+         INNER JOIN device_types dt ON dt.id = mapping.device_type_id
+         WHERE sa.id = ? AND dt.device_type = ? AND sa.status = 'Active'
+         LIMIT 1"
+    );
+    if (!$priceStmt) {
+        throw new RuntimeException('Unable to prepare device type price validation: ' . $conn->error);
+    }
+    $priceStmt->bind_param('is', $saleAmountId, $deviceType);
+    if (!$priceStmt->execute()) {
+        $error = $priceStmt->error;
+        $priceStmt->close();
+        throw new RuntimeException('Unable to validate device type price: ' . $error);
+    }
+    $price = $priceStmt->get_result()->fetch_assoc();
+    $priceStmt->close();
+    if (!$price || (float) $price['sale_amount'] <= 0) {
+        throw new DomainException('Select an active preset price mapped to the selected device type.');
+    }
+    $totalAmount = (float) $price['sale_amount'] * $deviceCount;
+    if ($totalAmount > 9999999999.99) {
+        throw new DomainException('The total sale amount exceeds the allowed limit.');
+    }
+    $amount = number_format($totalAmount, 2, '.', '');
 
     $existingStmt = $conn->prepare('SELECT * FROM crm_lead_closure_forms WHERE lead_id = ? LIMIT 1 FOR UPDATE');
     if (!$existingStmt) {

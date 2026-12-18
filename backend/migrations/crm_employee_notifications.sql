@@ -2,7 +2,7 @@
 USE stock_management;
 
 ALTER TABLE crm_notifications
-    ADD COLUMN IF NOT EXISTS priority ENUM('Normal','High') NOT NULL DEFAULT 'Normal' AFTER notification_type,
+    ADD COLUMN IF NOT EXISTS priority ENUM('Normal','Low','Medium','High') NOT NULL DEFAULT 'Normal' AFTER notification_type,
     ADD COLUMN IF NOT EXISTS read_at DATETIME DEFAULT NULL AFTER is_read,
     ADD COLUMN IF NOT EXISTS event_key VARCHAR(150) DEFAULT NULL AFTER read_at,
     ADD COLUMN IF NOT EXISTS related_lead_id INT UNSIGNED DEFAULT NULL AFTER related_entity_id,

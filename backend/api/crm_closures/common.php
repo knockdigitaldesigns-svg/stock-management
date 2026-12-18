@@ -237,6 +237,8 @@ function crmClosureSnapshot(array $data): array {
         'installation_person_user_id' => isset($data['installation_person_user_id']) ? (int) $data['installation_person_user_id'] : null,
         'installation_assigned_by_user_id' => isset($data['installation_assigned_by_user_id']) ? (int) $data['installation_assigned_by_user_id'] : null,
         'installation_assigned_at' => $data['installation_assigned_at'] ?? null,
+        'installation_priority' => $data['installation_priority'] ?? 'Medium',
+        'installation_due_at' => $data['installation_due_at'] ?? null,
         'customer_vehicle_id' => isset($data['customer_vehicle_id']) ? (int) $data['customer_vehicle_id'] : null,
         'customer_installation_id' => isset($data['customer_installation_id']) ? (int) $data['customer_installation_id'] : null,
         'device_id' => isset($data['device_id']) ? (int) $data['device_id'] : null,
@@ -244,6 +246,37 @@ function crmClosureSnapshot(array $data): array {
         'installation_remarks' => $data['installation_remarks'] ?? null,
         'completion_evidence' => $data['completion_evidence'] ?? null,
         'installation_verified' => isset($data['installation_verified']) ? (int) $data['installation_verified'] : null
+    ];
+}
+
+function crmClosureNormalizeInstallationSchedule(object $data, ?array $current = null): array {
+    $priority = property_exists($data, 'installation_priority')
+        ? trim((string) ($data->installation_priority ?? ''))
+        : trim((string) ($current['installation_priority'] ?? 'Medium'));
+    if (!in_array($priority, ['Low', 'Medium', 'High'], true)) {
+        throw new DomainException('Select Low, Medium, or High installation priority.');
+    }
+
+    if (!property_exists($data, 'installation_due_at')) {
+        return [
+            'priority' => $priority,
+            'due_at' => $current['installation_due_at'] ?? null
+        ];
+    }
+
+    $dueAtInput = trim((string) ($data->installation_due_at ?? ''));
+    if ($dueAtInput === '') {
+        return ['priority' => $priority, 'due_at' => null];
+    }
+
+    $dueAt = crmClosureParseInstallationDateTime($dueAtInput);
+    if (!$dueAt) {
+        throw new DomainException('Enter a valid installation deadline date and time.');
+    }
+
+    return [
+        'priority' => $priority,
+        'due_at' => $dueAt->format('Y-m-d H:i:s')
     ];
 }
 
@@ -258,6 +291,8 @@ function crmClosureRequireInstallationAssignmentSchema($conn): void {
             'installation_person_user_id',
             'installation_assigned_by_user_id',
             'installation_assigned_at',
+            'installation_priority',
+            'installation_due_at',
             'customer_vehicle_id',
             'customer_installation_id',
             'device_id',
@@ -304,7 +339,9 @@ function crmClosureRequireInstallationAssignmentSchema($conn): void {
                         'crm_closure_id'
                     ], true)
                         ? 'backend/migrations/crm_installation_location_handoff.sql'
-                        : 'backend/migrations/crm_installation_assignment_workflow.sql');
+                        : (in_array($column, ['installation_priority', 'installation_due_at'], true)
+                            ? 'backend/migrations/crm_installation_priority_deadline.sql'
+                            : 'backend/migrations/crm_installation_assignment_workflow.sql'));
                 sendResponse(
                     false,
                     "Installation workflow requires {$table}.{$column}. Review and apply {$migration}.",
@@ -331,6 +368,27 @@ function crmClosureRequireInstallationAssignmentSchema($conn): void {
                 503
             );
         }
+    }
+
+    $notificationPriorityResult = $conn->query("SHOW COLUMNS FROM crm_notifications LIKE 'priority'");
+    if (!$notificationPriorityResult) {
+        $error = $conn->error;
+        $conn->close();
+        sendResponse(false, 'Unable to verify installation notification schema: ' . $error, [], [], 500);
+    }
+    $notificationPriorityColumn = $notificationPriorityResult->fetch_assoc();
+    $notificationPriorityType = (string) ($notificationPriorityColumn['Type'] ?? '');
+    if (strpos($notificationPriorityType, "'Low'") === false ||
+        strpos($notificationPriorityType, "'Medium'") === false ||
+        strpos($notificationPriorityType, "'High'") === false) {
+        $conn->close();
+        sendResponse(
+            false,
+            'Installation notifications require Low, Medium, and High priority values. Review and apply backend/migrations/crm_installation_priority_deadline.sql.',
+            [],
+            [],
+            503
+        );
     }
 }
 

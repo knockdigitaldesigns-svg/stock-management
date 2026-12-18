@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once '../../utils/sale_amount_device_types.php';
 
 handlePreflight();
 
@@ -25,6 +26,11 @@ $saleAmount = $data->sale_amount ?? null;
 $status = trim(
     (string) ($data->status ?? 'Active')
 );
+try {
+    $deviceTypeIds = normalizeSaleAmountDeviceTypeIds($data->device_type_ids ?? []);
+} catch (InvalidArgumentException $e) {
+    sendResponse(false, $e->getMessage(), [], [], 400);
+}
 
 if ($id <= 0) {
     sendResponse(
@@ -89,6 +95,7 @@ if (!$conn) {
         500
     );
 }
+requireSaleAmountDeviceTypeMappingSchema($conn);
 
 /*
  * Duplicate amount check
@@ -153,41 +160,38 @@ if ($exists->get_result()->num_rows === 0) {
 
 $exists->close();
 
-/*
- * Update
- */
-$stmt = $conn->prepare(
-    'UPDATE sale_amounts
-     SET sale_amount = ?,
-         status = ?
-     WHERE id = ?'
-);
-
-$stmt->bind_param(
-    'dsi',
-    $saleAmount,
-    $status,
-    $id
-);
-
-if (!$stmt->execute()) {
-    $stmt->close();
+if (!$conn->begin_transaction()) {
+    $error = $conn->error;
     $conn->close();
-
-    sendResponse(
-        false,
-        'Failed to update sale amount.',
-        [],
-        [],
-        500
-    );
+    sendResponse(false, 'Unable to begin sale amount update: ' . $error, [], [], 500);
 }
-
-$stmt->close();
-$conn->close();
-
-sendResponse(
-    true,
-    'Sale amount updated successfully.'
-);
+try {
+    $stmt = $conn->prepare(
+        'UPDATE sale_amounts SET sale_amount = ?, status = ? WHERE id = ?'
+    );
+    if (!$stmt) {
+        throw new RuntimeException('Unable to prepare sale amount update: ' . $conn->error);
+    }
+    $stmt->bind_param('dsi', $saleAmount, $status, $id);
+    if (!$stmt->execute()) {
+        $error = $stmt->error;
+        $stmt->close();
+        throw new RuntimeException('Failed to update sale amount: ' . $error);
+    }
+    $stmt->close();
+    replaceSaleAmountDeviceTypeMappings($conn, $id, $deviceTypeIds);
+    if (!$conn->commit()) {
+        throw new RuntimeException('Unable to commit sale amount update: ' . $conn->error);
+    }
+    $conn->close();
+    sendResponse(true, 'Sale amount updated successfully.');
+} catch (InvalidArgumentException $e) {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, $e->getMessage(), [], [], 400);
+} catch (Throwable $e) {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, $e->getMessage(), [], [], 500);
+}
 ?>

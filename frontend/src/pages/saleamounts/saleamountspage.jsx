@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Plus, Eye, Edit, Trash2, Search, RotateCcw } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Plus, Eye, Edit, Trash2, Search, RotateCcw, ChevronDown } from 'lucide-react';
 
 import api from '../../services/api';
 import Modal from '../../components/Modal/Modal';
@@ -10,6 +11,94 @@ import { useAuth } from '../../context/AuthContext';
 import { showGlobalError } from '../../context/ErrorContext';
 import { formatDate } from '../../utils/date';
 import { fetchAllPaginatedRecords } from '../../utils/fetchAllPaginatedRecords';
+import useDropdownMenuPosition from '../../hooks/useDropdownMenuPosition';
+import './saleamountspage.css';
+
+const DeviceTypeMultiSelect = ({ deviceTypes, value, onChange }) => {
+    const [isOpen, setIsOpen] = useState(false);
+    const [searchTerm, setSearchTerm] = useState('');
+    const dropdownRef = useRef(null);
+    const { menuRef, menuStyle } = useDropdownMenuPosition(isOpen, dropdownRef, () => setIsOpen(false));
+    const selectedIds = new Set(value.map(String));
+    const selectedNames = deviceTypes
+        .filter((type) => selectedIds.has(String(type.id)))
+        .map((type) => type.device_type);
+    const filteredTypes = deviceTypes.filter((type) =>
+        type.device_type.toLowerCase().includes(searchTerm.trim().toLowerCase())
+    );
+
+    useEffect(() => {
+        const closeOnOutsideClick = (event) => {
+            const clickedMenu = event.target instanceof Element &&
+                event.target.closest('.sale-device-type-dropdown-menu');
+            if (!dropdownRef.current?.contains(event.target) && !clickedMenu) {
+                setIsOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', closeOnOutsideClick);
+        return () => document.removeEventListener('mousedown', closeOnOutsideClick);
+    }, []);
+
+    const toggleDeviceType = (deviceTypeId) => {
+        const id = String(deviceTypeId);
+        onChange(selectedIds.has(id)
+            ? value.filter((selectedId) => String(selectedId) !== id)
+            : [...value, id]);
+    };
+
+    return (
+        <div className="sale-device-type-dropdown" ref={dropdownRef}>
+            <button
+                type="button"
+                className="form-control sale-device-type-dropdown-trigger"
+                onClick={() => setIsOpen((open) => !open)}
+                aria-label="Device types for Lead Converter"
+                aria-haspopup="listbox"
+                aria-expanded={isOpen}
+                disabled={deviceTypes.length === 0}
+            >
+                <span title={selectedNames.join(', ')}>
+                    {selectedNames.length ? selectedNames.join(', ') : 'Select device types'}
+                </span>
+                <ChevronDown size={16} aria-hidden="true" />
+            </button>
+            {isOpen && createPortal(
+                <div
+                    className="sale-device-type-dropdown-menu"
+                    ref={menuRef}
+                    style={menuStyle}
+                    role="listbox"
+                    aria-label="Available device types"
+                    aria-multiselectable="true"
+                >
+                    <input
+                        type="search"
+                        className="sale-device-type-dropdown-search"
+                        placeholder="Search device types..."
+                        value={searchTerm}
+                        onChange={(event) => setSearchTerm(event.target.value)}
+                        aria-label="Search device types"
+                    />
+                    <div className="sale-device-type-dropdown-options">
+                        {filteredTypes.length ? filteredTypes.map((type) => (
+                            <label className="sale-device-type-dropdown-option" key={type.id}>
+                                <input
+                                    type="checkbox"
+                                    checked={selectedIds.has(String(type.id))}
+                                    onChange={() => toggleDeviceType(type.id)}
+                                />
+                                <span>{type.device_type}</span>
+                            </label>
+                        )) : (
+                            <div className="sale-device-type-dropdown-empty">No device types found.</div>
+                        )}
+                    </div>
+                </div>,
+                document.body
+            )}
+        </div>
+    );
+};
 
 const SaleAmountsPage = () => {
     const { hasPermission } = useAuth();
@@ -19,6 +108,7 @@ const SaleAmountsPage = () => {
     // =========================================================
 
     const [saleAmounts, setSaleAmounts] = useState([]);
+    const [deviceTypes, setDeviceTypes] = useState([]);
     const [loading, setLoading] = useState(false);
 
     // Filters
@@ -32,6 +122,7 @@ const SaleAmountsPage = () => {
 
     // Form
     const [saleAmount, setSaleAmount] = useState('');
+    const [deviceTypeIds, setDeviceTypeIds] = useState([]);
     const [status, setStatus] = useState('Active');
 
     // View / Delete
@@ -60,7 +151,15 @@ const SaleAmountsPage = () => {
         setError('');
 
         try {
-            setSaleAmounts(await fetchAllPaginatedRecords('/sale_amounts/list.php', 'sale_amounts'));
+            const [amounts, deviceTypeResponse] = await Promise.all([
+                fetchAllPaginatedRecords('/sale_amounts/list.php', 'sale_amounts'),
+                api.get('/sale_amounts/device_types.php')
+            ]);
+            if (!deviceTypeResponse.data?.success) {
+                throw new Error(deviceTypeResponse.data?.message || 'Unable to load device types for sale pricing.');
+            }
+            setSaleAmounts(amounts);
+            setDeviceTypes(deviceTypeResponse.data.data?.device_types || []);
         } catch (err) {
             triggerError(
                 err.response?.data?.message ||
@@ -130,6 +229,7 @@ const SaleAmountsPage = () => {
 
     const resetForm = () => {
         setSaleAmount('');
+        setDeviceTypeIds([]);
         setStatus('Active');
         setEditingSaleAmount(null);
     };
@@ -160,6 +260,7 @@ const SaleAmountsPage = () => {
                 ? String(item.sale_amount)
                 : ''
         );
+        setDeviceTypeIds((item.device_type_ids || []).map((id) => String(id)));
 
         setStatus(
             item.status || 'Active'
@@ -240,6 +341,7 @@ const SaleAmountsPage = () => {
             const payload = {
                 sale_amount:
                     numericAmount,
+                device_type_ids: deviceTypeIds.map(Number),
                 status,
             };
 
@@ -383,8 +485,7 @@ const SaleAmountsPage = () => {
                     <h2>Sale Amount</h2>
 
                     <p className="page-subtitle">
-                        Manage sale amount options
-                        for customer payments.
+                        Manage sale amount options for customer payments and map preset prices to device types for Lead Converter.
                     </p>
                 </div>
 
@@ -508,6 +609,10 @@ const SaleAmountsPage = () => {
                                 </th>
 
                                 <th>
+                                    Device Types
+                                </th>
+
+                                <th>
                                     Status
                                 </th>
 
@@ -530,7 +635,7 @@ const SaleAmountsPage = () => {
                                 <tr>
 
                                     <td
-                                        colSpan="4"
+                                        colSpan="5"
                                         className="text-center"
                                     >
                                         Loading sale amounts...
@@ -543,7 +648,7 @@ const SaleAmountsPage = () => {
                                 <tr>
 
                                     <td
-                                        colSpan="4"
+                                        colSpan="5"
                                         className="text-center empty-state"
                                     >
                                         No sale amount
@@ -574,6 +679,13 @@ const SaleAmountsPage = () => {
                                                         item.sale_amount
                                                     )
                                                 }
+                                            </td>
+
+                                            <td>
+                                                {(item.device_type_ids || [])
+                                                    .map((id) => deviceTypes.find((type) => Number(type.id) === Number(id))?.device_type)
+                                                    .filter(Boolean)
+                                                    .join(', ') || 'Not mapped'}
                                             </td>
 
                                             <td>
@@ -792,6 +904,18 @@ const SaleAmountsPage = () => {
                                 autoFocus
                             />
 
+                        </div>
+
+                        <div className="form-group">
+                            <label className="form-label">
+                                Device Types for Lead Converter
+                            </label>
+                            <DeviceTypeMultiSelect
+                                deviceTypes={deviceTypes}
+                                value={deviceTypeIds}
+                                onChange={setDeviceTypeIds}
+                            />
+                            <small>Select every device type that can use this preset price.</small>
                         </div>
 
                         {/* STATUS */}

@@ -387,6 +387,8 @@ CREATE TABLE IF NOT EXISTS crm_lead_closure_forms (
     approved_at TIMESTAMP NULL DEFAULT NULL,
     reviewed_at DATETIME DEFAULT NULL,
     rejection_reason TEXT DEFAULT NULL,
+    installation_priority ENUM('Low', 'Medium', 'High') NOT NULL DEFAULT 'Medium',
+    installation_due_at DATETIME DEFAULT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
@@ -405,7 +407,7 @@ CREATE TABLE IF NOT EXISTS crm_notifications (
     title VARCHAR(150) NOT NULL,
     message TEXT NOT NULL,
     notification_type VARCHAR(50) NOT NULL DEFAULT 'info',
-    priority ENUM('Normal','High') NOT NULL DEFAULT 'Normal',
+    priority ENUM('Normal','Low','Medium','High') NOT NULL DEFAULT 'Normal',
     related_entity_type VARCHAR(50) DEFAULT NULL,
     related_entity_id INT DEFAULT NULL,
     is_read TINYINT(1) NOT NULL DEFAULT 0,
@@ -1038,6 +1040,22 @@ CREATE TABLE IF NOT EXISTS sale_amounts (
 
     PRIMARY KEY (id),
     UNIQUE KEY uq_sale_amount (sale_amount)
+) ENGINE=InnoDB
+DEFAULT CHARSET=utf8mb4
+COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS sale_amount_device_types (
+    device_type_id INT NOT NULL,
+    sale_amount_id INT UNSIGNED NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (device_type_id, sale_amount_id),
+    KEY idx_sale_amount_device_type_amount (sale_amount_id),
+    CONSTRAINT fk_sale_amount_device_type_device
+        FOREIGN KEY (device_type_id) REFERENCES device_types(id)
+        ON UPDATE CASCADE ON DELETE CASCADE,
+    CONSTRAINT fk_sale_amount_device_type_amount
+        FOREIGN KEY (sale_amount_id) REFERENCES sale_amounts(id)
+        ON UPDATE CASCADE ON DELETE CASCADE
 ) ENGINE=InnoDB
 DEFAULT CHARSET=utf8mb4
 COLLATE=utf8mb4_unicode_ci;

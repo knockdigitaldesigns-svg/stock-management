@@ -184,17 +184,20 @@ function crmClosureWriteHistory($conn, $leadId, $action, $oldValue, $newValue, $
     $stmt->close();
 }
 
-function crmClosureNotify($conn, $userId, $title, $message, $entityType, $entityId) {
+function crmClosureNotify($conn, $userId, $title, $message, $entityType, $entityId, $priority = 'Normal') {
+    $priority = in_array($priority, ['Normal', 'Low', 'Medium', 'High'], true)
+        ? $priority
+        : 'Normal';
     $stmt = $conn->prepare(
         'INSERT INTO crm_notifications
-            (user_id, title, message, notification_type, related_entity_type, related_entity_id)
-         VALUES (?, ?, ?, ?, ?, ?)'
+            (user_id, title, message, notification_type, priority, related_entity_type, related_entity_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)'
     );
     if (!$stmt) {
         throw new RuntimeException('Unable to prepare CRM notification: ' . $conn->error);
     }
     $type = 'crm_closure';
-    $stmt->bind_param('issssi', $userId, $title, $message, $type, $entityType, $entityId);
+    $stmt->bind_param('isssssi', $userId, $title, $message, $type, $priority, $entityType, $entityId);
     if (!$stmt->execute()) {
         $error = $stmt->error;
         $stmt->close();

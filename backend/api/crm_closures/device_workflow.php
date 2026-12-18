@@ -56,8 +56,8 @@ function crmClosureEnsureDeviceRows($conn, array $closure): void {
 
     $insert = $conn->prepare(
         "INSERT IGNORE INTO crm_closure_installation_devices
-            (closure_id, device_sequence, vehicle_number, vehicle_type_id, device_model_id)
-         VALUES (?, ?, NULLIF(?, ''), NULLIF(?, 0), NULLIF(?, 0))"
+            (closure_id, device_sequence, vehicle_number, vehicle_type_id, device_model_id, sale_amount)
+         VALUES (?, ?, NULLIF(?, ''), NULLIF(?, 0), NULLIF(?, 0), NULLIF(?, 0))"
     );
     if (!$insert) {
         throw new RuntimeException('Unable to prepare per-device installation rows: ' . $conn->error);
@@ -65,18 +65,20 @@ function crmClosureEnsureDeviceRows($conn, array $closure): void {
     $vehicleNumber = '';
     $vehicleTypeValue = $vehicleTypeId ?? 0;
     $deviceTypeValue = $deviceTypeId ?? 0;
+    $saleAmount = (float) ($closure['amount'] ?? 0) / $deviceCount;
     for ($sequence = 1; $sequence <= $deviceCount; $sequence++) {
         $vehicleNumber = $sequence === 1 ? trim((string) ($closure['vehicle_number'] ?? '')) : '';
         if (mb_strlen($vehicleNumber) > 30) {
             $vehicleNumber = '';
         }
         $insert->bind_param(
-            'iisii',
+            'iisiid',
             $closureId,
             $sequence,
             $vehicleNumber,
             $vehicleTypeValue,
-            $deviceTypeValue
+            $deviceTypeValue,
+            $saleAmount
         );
         if (!$insert->execute()) {
             $error = $insert->error;
@@ -294,8 +296,8 @@ function crmClosureCompleteMultiDevice(
 
         $assetId = (int) $asset['id'];
         $assetStatus = strtolower((string) $asset['status']);
-        if (!in_array($assetStatus, ['available', 'allocated'], true)) {
-            throw new DomainException("The entered {$assetType} is not available for installation.");
+        if ($assetStatus !== 'allocated') {
+            throw new DomainException("The entered {$assetType} must be allocated to the assigned installation person.");
         }
         if ($assetType === 'device' && (int) $asset['device_model_id'] !== $deviceTypeId) {
             throw new DomainException('The installed IMEI device model does not match the selected device type.');
@@ -391,14 +393,9 @@ function crmClosureCompleteMultiDevice(
             ? 'technician'
             : 'dealer';
         $assignedPersonId = (int) $closure['installation_person_id'];
-        if ($assetStatus === 'allocated' &&
-            (!$allocation || strtolower((string) $allocation['owner_type']) !== $expectedOwnerType ||
-                (int) $allocation['owner_id'] !== $assignedPersonId)) {
-            throw new DomainException("The allocated {$assetType} must belong to the assigned installation person.");
-        }
-        if ($allocation && (strtolower((string) $allocation['owner_type']) !== $expectedOwnerType ||
-                (int) $allocation['owner_id'] !== $assignedPersonId)) {
-            throw new DomainException('The device and SIM stock must belong to the assigned installation person.');
+        if (!$allocation || strtolower((string) $allocation['owner_type']) !== $expectedOwnerType ||
+            (int) $allocation['owner_id'] !== $assignedPersonId) {
+            throw new DomainException("The entered {$assetType} is not allocated to the assigned installation person.");
         }
 
         $transactionStmt = $conn->prepare(
@@ -1059,6 +1056,52 @@ function crmClosureCompleteMultiDevice(
                 'crm_installation',
                 (int) $closureId,
                 'installation_completed:' . (int) $closureId,
+                (int) $closure['lead_id'],
+                $customerId,
+                (int) $closureId
+            );
+        }
+
+        $superAdminStmt = $conn->prepare(
+            "SELECT u.id, COALESCE(NULLIF(r.role_name, ''), u.role, '') AS role_name
+             FROM users u
+             LEFT JOIN roles r ON r.id = u.role_id
+             WHERE LOWER(COALESCE(u.status, 'active')) = 'active'
+             ORDER BY u.id"
+        );
+        if (!$superAdminStmt) {
+            throw new RuntimeException('Unable to prepare Super Admin installation completion notifications: ' . $conn->error);
+        }
+        if (!$superAdminStmt->execute()) {
+            $error = $superAdminStmt->error;
+            $superAdminStmt->close();
+            throw new RuntimeException('Unable to load Super Admin installation completion recipients: ' . $error);
+        }
+        $superAdminResult = $superAdminStmt->get_result();
+        $superAdminRecipients = [];
+        while ($recipient = $superAdminResult->fetch_assoc()) {
+            $recipientUserId = (int) $recipient['id'];
+            if (isSuperAdminUser(null, (string) $recipient['role_name'])) {
+                $superAdminRecipients[] = $recipientUserId;
+            }
+        }
+        $superAdminResult->free();
+        $superAdminStmt->close();
+
+        foreach ($superAdminRecipients as $recipientUserId) {
+            if ($recipientUserId === $responsibleUserId) {
+                continue;
+            }
+            crmCreateNotification(
+                $conn,
+                $recipientUserId,
+                'installation_completed',
+                'Installation Completed',
+                'Installation for lead ' . $closure['lead_name'] . ' was completed.',
+                'Normal',
+                'crm_installation',
+                (int) $closureId,
+                'installation_completed:' . (int) $closureId . ':' . $recipientUserId,
                 (int) $closure['lead_id'],
                 $customerId,
                 (int) $closureId

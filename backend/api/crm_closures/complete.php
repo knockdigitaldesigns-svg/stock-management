@@ -157,6 +157,52 @@ try {
             ['closure_id' => (int) $closureId] + $newSnapshot,
             $currentUser
         );
+        $notificationRecipients = [];
+        $leadOwnerUserId = (int) ($closure['assigned_user_id'] ?? 0);
+        if ($leadOwnerUserId > 0) {
+            $notificationRecipients[$leadOwnerUserId] = $leadOwnerUserId;
+        }
+
+        $superAdminStmt = $conn->prepare(
+            "SELECT u.id, COALESCE(NULLIF(r.role_name, ''), u.role, '') AS role_name
+             FROM users u
+             LEFT JOIN roles r ON r.id = u.role_id
+             WHERE LOWER(COALESCE(u.status, 'active')) = 'active'
+             ORDER BY u.id"
+        );
+        if (!$superAdminStmt) {
+            throw new RuntimeException('Unable to prepare Super Admin installation notifications: ' . $conn->error);
+        }
+        if (!$superAdminStmt->execute()) {
+            $error = $superAdminStmt->error;
+            $superAdminStmt->close();
+            throw new RuntimeException('Unable to load Super Admin installation notification recipients: ' . $error);
+        }
+        $superAdminResult = $superAdminStmt->get_result();
+        while ($recipient = $superAdminResult->fetch_assoc()) {
+            if (isSuperAdminUser(null, (string) $recipient['role_name'])) {
+                $recipientUserId = (int) $recipient['id'];
+                $notificationRecipients[$recipientUserId] = $recipientUserId;
+            }
+        }
+        $superAdminStmt->close();
+
+        $priority = (string) ($closure['installation_priority'] ?? 'Medium');
+        $deadlineText = !empty($closure['installation_due_at'])
+            ? (new DateTimeImmutable($closure['installation_due_at'], new DateTimeZone('Asia/Kolkata')))->format('d M Y, h:i A')
+            : 'No completion deadline set';
+        foreach ($notificationRecipients as $recipientUserId) {
+            crmClosureNotify(
+                $conn,
+                $recipientUserId,
+                'Installation started',
+                'Installation for ' . $closure['lead_name'] . ' has started. Priority: ' .
+                    $priority . '. Complete by: ' . $deadlineText . '.',
+                'crm_installation',
+                $closureId,
+                $priority
+            );
+        }
         if (!$conn->commit()) {
             throw new RuntimeException('Unable to save installation start: ' . $conn->error);
         }

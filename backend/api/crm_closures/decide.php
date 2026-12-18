@@ -24,6 +24,7 @@ $rejectionReason = trim((string) ($data->rejection_reason ?? ''));
 $installerType = trim((string) ($data->installation_person_type ?? ''));
 $installerId = filter_var($data->installation_person_id ?? null, FILTER_VALIDATE_INT);
 $installerUserId = filter_var($data->installation_person_user_id ?? null, FILTER_VALIDATE_INT);
+$installationSchedule = ['priority' => 'Medium', 'due_at' => null];
 if ($closureId === false || $closureId <= 0 || !in_array($decision, ['Approve', 'Reject'], true)) {
     sendResponse(false, 'A valid closure submission and decision are required.', [], [], 400);
 }
@@ -35,6 +36,11 @@ if ($decision === 'Approve' && $rejectionReason !== '') {
 }
 if ($decision === 'Approve') {
     requireAnyPermission(['crm_installations.assign', 'crm_installations.manage']);
+    try {
+        $installationSchedule = crmClosureNormalizeInstallationSchedule($data);
+    } catch (DomainException $e) {
+        sendResponse(false, $e->getMessage(), [], [], 400);
+    }
 }
 
 $conn = (new Database())->getConnection();
@@ -108,6 +114,7 @@ try {
                  installation_person_type = ?, installation_person_id = ?,
                  installation_person_user_id = ?, installation_assigned_by_user_id = ?,
                  installation_assigned_at = CURRENT_TIMESTAMP,
+                 installation_priority = ?, installation_due_at = ?,
                  approved_at = CURRENT_TIMESTAMP, reviewed_at = CURRENT_TIMESTAMP,
                  rejection_reason = NULL
              WHERE id = ? AND submission_status = 'Pending Approval' AND customer_id IS NULL"
@@ -118,14 +125,18 @@ try {
         $assignedPersonType = $installerType;
         $assignedPersonId = (int) $installerId;
         $assignedPersonUserId = (int) $installerUserId;
+        $assignedPriority = $installationSchedule['priority'];
+        $assignedDueAt = $installationSchedule['due_at'];
         $update->bind_param(
-            'iisiiii',
+            'iisiiissi',
             $userId,
             $userId,
             $assignedPersonType,
             $assignedPersonId,
             $assignedPersonUserId,
             $userId,
+            $assignedPriority,
+            $assignedDueAt,
             $closureId
         );
     } else {
@@ -173,6 +184,8 @@ try {
         $newSnapshot['installation_person_id'] = (int) $installerId;
         $newSnapshot['installation_person_user_id'] = (int) $installerUserId;
         $newSnapshot['installation_assigned_by_user_id'] = $userId;
+        $newSnapshot['installation_priority'] = $installationSchedule['priority'];
+        $newSnapshot['installation_due_at'] = $installationSchedule['due_at'];
     }
     crmClosureWriteHistory(
         $conn,
@@ -205,13 +218,18 @@ try {
         );
     }
     if ($decision === 'Approve') {
+        $deadlineText = $installationSchedule['due_at']
+            ? (new DateTimeImmutable($installationSchedule['due_at'], new DateTimeZone('Asia/Kolkata')))->format('d M Y, h:i A')
+            : 'No completion deadline set';
         crmClosureNotify(
             $conn,
             (int) $installerUserId,
             'Installation assigned',
-            'Installation work for ' . $closure['lead_name'] . ' has been assigned to you.',
+            'Installation work for ' . $closure['lead_name'] . ' has been assigned to you. Priority: ' .
+                $installationSchedule['priority'] . '. Complete by: ' . $deadlineText . '.',
             'crm_installation',
-            $closureId
+            $closureId,
+            $installationSchedule['priority']
         );
         $responsibleUserId = (int) ($closure['assigned_user_id'] ?? 0);
         if ($responsibleUserId > 0) {

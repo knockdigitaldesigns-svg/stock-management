@@ -1,0 +1,144 @@
+<?php
+require_once __DIR__ . '/common.php';
+require_once __DIR__ . '/../../utils/customer_payment_verification.php';
+handlePreflight();
+if ($_SERVER['REQUEST_METHOD'] !== 'GET') sendResponse(false, 'Method not allowed.', [], [], 405);
+$reviewer = requireCustomerPaymentVerificationReviewer();
+$canDecide = isSuperAdminUser((int)($reviewer['user_id'] ?? 0));
+$status = trim((string)($_GET['status'] ?? 'Pending Verification'));
+$search = trim((string)($_GET['search'] ?? ''));
+$allowedStatuses = ['Pending Verification', 'Approved', 'Rejected'];
+if (!in_array($status, $allowedStatuses, true)) sendResponse(false, 'Invalid verification status.', [], [], 400);
+$page = max(1, (int)($_GET['page'] ?? 1));
+$pageSize = min(100, max(1, (int)($_GET['page_size'] ?? 10)));
+$offset = ($page - 1) * $pageSize;
+$conn = (new Database())->getConnection();
+if (!$conn) sendResponse(false, 'Database connection failed.', [], [], 500);
+try {
+    ensureRenewalTables($conn);
+    $pattern = '%' . $search . '%';
+    $baseFrom = " FROM renewal_action_verification_requests r
+        INNER JOIN users submitter ON submitter.id = r.submitter_user_id
+        LEFT JOIN users reviewer ON reviewer.id = r.reviewer_user_id
+        LEFT JOIN customer_renewals cr ON cr.id = r.renewal_id
+        LEFT JOIN customers c ON c.id = cr.customer_id
+        LEFT JOIN customer_vehicle_details cv ON cv.id = cr.vehicle_id
+        WHERE r.status = ?
+          AND (? = '' OR r.action_type LIKE ? OR r.payload LIKE ?
+               OR submitter.employee_name LIKE ? OR submitter.username LIKE ?
+               OR c.username LIKE ? OR cv.vehicle_no LIKE ?)";
+    $countStmt = $conn->prepare('SELECT COUNT(*) AS total' . $baseFrom);
+    if (!$countStmt) throw new RuntimeException('Unable to prepare renewal verification count query.');
+    $countStmt->bind_param('ssssssss', $status, $search, $pattern, $pattern, $pattern, $pattern, $pattern, $pattern);
+    if (!$countStmt->execute()) {
+        $countStmt->close();
+        throw new RuntimeException('Unable to count renewal verification requests.');
+    }
+    $total = (int)($countStmt->get_result()->fetch_assoc()['total'] ?? 0);
+    $countStmt->close();
+
+    $stmt = $conn->prepare(
+        'SELECT r.id, r.renewal_id, r.request_type, r.action_type, r.payload, r.status,
+                r.submitter_user_id, r.reviewer_user_id, r.submitted_at, r.decided_at,
+                r.rejection_reason, submitter.employee_name AS submitted_by,
+                reviewer.employee_name AS reviewed_by, c.username AS customer_name,
+                c.primary_mobile_no, cv.vehicle_no, cr.sim_status AS current_sim_status,
+                cr.validity_months AS current_validity_months,
+                cr.next_renewal_date AS current_next_renewal_date,
+                cr.installation_date AS current_installation_date
+         ' . $baseFrom . '
+         ORDER BY r.submitted_at DESC, r.id DESC
+         LIMIT ? OFFSET ?'
+    );
+    if (!$stmt) throw new RuntimeException('Unable to prepare renewal verification queue query.');
+    $stmt->bind_param(
+        'ssssssssii',
+        $status,
+        $search,
+        $pattern,
+        $pattern,
+        $pattern,
+        $pattern,
+        $pattern,
+        $pattern,
+        $pageSize,
+        $offset
+    );
+    if (!$stmt->execute()) {
+        $stmt->close();
+        throw new RuntimeException('Unable to load renewal verification requests.');
+    }
+    $result = $stmt->get_result();
+    $requests = [];
+    while ($row = $result->fetch_assoc()) {
+        $requestPayload = json_decode((string)$row['payload'], true);
+        if (!is_array($requestPayload)) throw new RuntimeException('A saved renewal verification request could not be read.');
+        $paymentEntries = is_array($requestPayload['payment_entries'] ?? null)
+            ? $requestPayload['payment_entries']
+            : [];
+        $reviewPaymentEntries = [];
+        foreach ($paymentEntries as $entry) {
+            if (!is_array($entry)) continue;
+            $transactionType = (string)($entry['transaction_type'] ?? '');
+            $transactionId = trim((string)($entry['transaction_id'] ?? ''));
+            $allocatedAmount = is_numeric($entry['amount'] ?? null)
+                ? max(0, (float)$entry['amount'])
+                : 0;
+            $originalAmount = is_numeric($entry['original_transaction_amount'] ?? null)
+                ? (float)$entry['original_transaction_amount']
+                : 0;
+            $reviewEntry = [
+                'transaction_type' => $transactionType,
+                'transaction_id' => $transactionId,
+                'original_transaction_amount' => $originalAmount > 0 ? $originalAmount : null,
+                'allocated_amount' => $allocatedAmount,
+                'payment_mode' => (string)($entry['payment_mode'] ?? ''),
+                'payment_date' => (string)($entry['payment_date'] ?? '')
+            ];
+            if ($transactionType === 'shared_new' && $originalAmount > 0) {
+                $reviewEntry['already_allocated'] = 0;
+                $reviewEntry['available_balance_now'] = $originalAmount;
+                $reviewEntry['remaining_balance_after'] = max(0, $originalAmount - $allocatedAmount);
+            } elseif ($transactionType === 'shared_existing' && preg_match('/^[0-9]{6}$/', $transactionId)) {
+                $sharedTransaction = renewalSharedTransactionDetails($conn, $transactionId);
+                if ($sharedTransaction) {
+                    $originalCents = renewalPaymentAmountToCents(
+                        $sharedTransaction['original_amount'],
+                        'Original transaction amount'
+                    );
+                    $allocatedCents = renewalSharedTransactionBalance($conn, $sharedTransaction['id']);
+                    $availableAmount = max(0, $originalCents - $allocatedCents) / 100;
+                    $reviewEntry['original_transaction_amount'] = $sharedTransaction['original_amount'];
+                    $reviewEntry['already_allocated'] = $allocatedCents / 100;
+                    $reviewEntry['available_balance_now'] = $availableAmount;
+                    $reviewEntry['remaining_balance_after'] = max(0, $availableAmount - $allocatedAmount);
+                }
+            }
+            $reviewPaymentEntries[] = $reviewEntry;
+        }
+        $requestPayload['review_payment_entries'] = $reviewPaymentEntries;
+        unset($row['payload']);
+        $row['payload'] = $requestPayload;
+        $row['can_decide'] = $canDecide && $row['status'] === 'Pending Verification';
+        $requests[] = $row;
+    }
+    $stmt->close();
+    $conn->close();
+    sendResponse(true, 'Renewal verification requests loaded successfully.', [
+        'requests' => $requests,
+        'counts' => [
+            'Pending Verification' => $status === 'Pending Verification' ? $total : null
+        ],
+        'pagination' => [
+            'total' => $total,
+            'page' => $page,
+            'page_size' => $pageSize,
+            'total_pages' => max(1, (int)ceil($total / $pageSize))
+        ],
+        'can_decide' => $canDecide
+    ]);
+} catch (Throwable $error) {
+    $conn->close();
+    sendResponse(false, $error->getMessage(), [], [], 500);
+}
+?>
