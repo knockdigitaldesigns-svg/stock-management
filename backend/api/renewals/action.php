@@ -1,27 +1,118 @@
 <?php
 require_once __DIR__ . '/common.php';
 require_once __DIR__ . '/../../utils/payment_modes.php';
+require_once __DIR__ . '/../../utils/customer_payment_verification.php';
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') sendResponse(false, 'Method not allowed', [], [], 405);
 $payload = json_decode(file_get_contents('php://input'), true) ?: [];
-$action = trim((string)($payload['action_type'] ?? ''));
-$paymentMode = trim((string)($payload['payment_mode'] ?? ''));
-if ($paymentMode !== '' && !in_array($paymentMode, getPaymentModes(), true)) throw new Exception('Invalid payment mode.');
-$permission = in_array($action, ['Renew SIM', 'Reactivate SIM'], true) ? 'customer_renewals.renew' : 'customer_renewals.edit';
-requirePermission($permission);
-$token = authenticate();
+$approvalRequestId = (int)($payload['approval_request_id'] ?? 0);
+if ($approvalRequestId > 0) {
+    $token = requireSuperAdminCustomerPaymentVerificationReviewer();
+} else {
+    $token = authenticate();
+}
 $userId = (int)($token['user_id'] ?? 0);
+$action = trim((string)($payload['action_type'] ?? ''));
 $renewalId = (int)($payload['renewal_id'] ?? 0);
-$allowedActions = ['', 'Renew SIM', 'Deactivate SIM', 'Safe Custody', 'Reactivate SIM', 'Renewal Payment'];
-if ($renewalId <= 0) sendResponse(false, 'Renewal ID is required.', [], [], 400);
-if (!in_array($action, $allowedActions, true)) sendResponse(false, 'Invalid renewal action.', [], [], 400);
+$allowedActions = ['', 'Renew SIM', 'Deactivate SIM', 'Safe Custody', 'Reactivate SIM', 'Renewal Payment', 'Delete Renewal'];
+if ($approvalRequestId === 0) {
+    $permission = in_array($action, ['Renew SIM', 'Reactivate SIM'], true) ? 'customer_renewals.renew' : 'customer_renewals.edit';
+    requirePermission($permission);
+    if ($renewalId <= 0) sendResponse(false, 'Renewal ID is required.', [], [], 400);
+    if (!in_array($action, $allowedActions, true)) sendResponse(false, 'Invalid renewal action.', [], [], 400);
+    $paymentMode = trim((string)($payload['payment_mode'] ?? ''));
+    if ($paymentMode !== '' && !in_array($paymentMode, getPaymentModes(), true)) throw new Exception('Invalid payment mode.');
+}
 $conn = (new Database())->getConnection();
+if (!$conn) sendResponse(false, 'Database connection failed.', [], [], 500);
 try {
     ensureRenewalTables($conn);
-    $conn->begin_transaction();
+    if ($approvalRequestId > 0) {
+        $conn->begin_transaction();
+        $renewalLookup = $conn->prepare(
+            "SELECT renewal_id FROM renewal_action_verification_requests
+             WHERE id = ? AND status = 'Pending Verification'"
+        );
+        if (!$renewalLookup) throw new RuntimeException('Unable to prepare renewal verification lock lookup.');
+        $renewalLookup->bind_param('i', $approvalRequestId);
+        if (!$renewalLookup->execute()) {
+            $error = $renewalLookup->error;
+            $renewalLookup->close();
+            throw new RuntimeException('Unable to load renewal verification request: ' . $error);
+        }
+        $pendingRequest = $renewalLookup->get_result()->fetch_assoc();
+        $renewalLookup->close();
+        if (!$pendingRequest) throw new RuntimeException('Pending renewal action request was not found.');
+        $pendingRenewalId = (int)$pendingRequest['renewal_id'];
+        $renewalLock = $conn->prepare('SELECT id FROM customer_renewals WHERE id = ? FOR UPDATE');
+        if (!$renewalLock) throw new RuntimeException('Unable to prepare renewal approval lock.');
+        $renewalLock->bind_param('i', $pendingRenewalId);
+        if (!$renewalLock->execute()) {
+            $error = $renewalLock->error;
+            $renewalLock->close();
+            throw new RuntimeException('Unable to lock renewal for approval: ' . $error);
+        }
+        $renewalExists = $renewalLock->get_result()->num_rows === 1;
+        $renewalLock->close();
+        if (!$renewalExists) throw new RuntimeException('Renewal not found.');
+        $requestStmt = $conn->prepare(
+            "SELECT renewal_id, request_type, action_type, payload
+             FROM renewal_action_verification_requests
+             WHERE id = ? AND status = 'Pending Verification'
+             FOR UPDATE"
+        );
+        if (!$requestStmt) throw new RuntimeException('Unable to prepare renewal verification approval lookup.');
+        $requestStmt->bind_param('i', $approvalRequestId);
+        if (!$requestStmt->execute()) {
+            $error = $requestStmt->error;
+            $requestStmt->close();
+            throw new RuntimeException('Unable to load renewal verification request: ' . $error);
+        }
+        $request = $requestStmt->get_result()->fetch_assoc();
+        $requestStmt->close();
+        if (!$request || !in_array($request['request_type'], ['action', 'delete'], true)) {
+            throw new RuntimeException('Pending renewal action request was not found.');
+        }
+        $storedPayload = json_decode((string)$request['payload'], true);
+        if (!is_array($storedPayload)) throw new RuntimeException('Stored renewal action request is invalid.');
+        $payload = $storedPayload;
+        $action = (string)$request['action_type'];
+        $renewalId = (int)$request['renewal_id'];
+        if (!in_array($action, $allowedActions, true)) throw new RuntimeException('Stored renewal action is invalid.');
+    } else {
+        $requestType = $action === 'Delete Renewal' ? 'delete' : 'action';
+        $requestId = submitRenewalVerificationRequest(
+            $conn,
+            $renewalId,
+            $userId,
+            $requestType,
+            $action,
+            $payload
+        );
+        $conn->close();
+        sendResponse(true, 'Renewal action submitted for Super Admin verification.', [
+            'request_id' => $requestId,
+            'status' => 'Pending Verification'
+        ], [], 202);
+    }
+
     $stmt = $conn->prepare('SELECT * FROM customer_renewals WHERE id = ? FOR UPDATE');
     $stmt->bind_param('i', $renewalId); $stmt->execute(); $current = $stmt->get_result()->fetch_assoc(); $stmt->close();
     if (!$current) throw new Exception('Renewal not found.');
+    if ($action === 'Delete Renewal') {
+        $deleteStmt = $conn->prepare('DELETE FROM customer_renewals WHERE id = ?');
+        if (!$deleteStmt) throw new RuntimeException('Unable to prepare approved renewal deletion.');
+        $deleteStmt->bind_param('i', $renewalId);
+        if (!$deleteStmt->execute() || $deleteStmt->affected_rows !== 1) {
+            $deleteStmt->close();
+            throw new RuntimeException('Unable to delete renewal.');
+        }
+        $deleteStmt->close();
+        approveRenewalVerificationRequest($conn, $approvalRequestId, $userId);
+        $conn->commit();
+        $conn->close();
+        sendResponse(true, 'Renewal deletion approved and applied.', ['renewal_id' => $renewalId]);
+    }
     $undoPreviousState = null;
     if (in_array($action, ['Renew SIM', 'Reactivate SIM'], true)) {
         if (renewalUndoSchemaReady($conn)) {
@@ -111,9 +202,7 @@ try {
         $total = (float)($payload['payment_amount'] ?? 0);
         $paid = (float)($payload['amount_paid'] ?? 0);
         $paymentStatus = trim((string)($payload['payment_status'] ?? ''));
-        $paymentMode = trim((string)($payload['payment_mode'] ?? ''));
-        $paymentDate = trim((string)($payload['payment_date'] ?? ''));
-        $transactionId = normalizeTransactionId($payload['transaction_id'] ?? '');
+        $entriesInput = $payload['payment_entries'] ?? null;
         if ($total <= 0) throw new Exception(
             $action === 'Renew SIM'
                 ? 'Renewal Total Amount is required.'
@@ -124,23 +213,95 @@ try {
         $pending = max(0, $total - $paid);
         $expectedStatus = $total <= 0 ? 'Not Paid' : ($pending <= 0 ? 'Paid' : ($paid > 0 ? 'Partially Paid' : 'Not Paid'));
         if ($paymentStatus !== '' && $paymentStatus !== $expectedStatus) throw new Exception('Payment Status does not match the amounts.');
-        if ($paid > 0 && $paymentMode === '') throw new Exception('Payment Mode is required when an amount has been paid.');
-        if ($paid > 0) {
-            $paymentDateValue = DateTimeImmutable::createFromFormat('!Y-m-d', $paymentDate);
-            $paymentDateErrors = DateTimeImmutable::getLastErrors();
-            if (!$paymentDateValue
-                || ($paymentDateErrors !== false && ($paymentDateErrors['warning_count'] > 0 || $paymentDateErrors['error_count'] > 0))
-                || $paymentDateValue->format('Y-m-d') !== $paymentDate) {
-                throw new Exception('A valid Payment Date is required when an amount has been paid.');
+        if ($entriesInput === null) {
+            $legacyMode = trim((string)($payload['payment_mode'] ?? ''));
+            $legacyId = normalizeTransactionId($payload['transaction_id'] ?? '');
+            $entriesInput = $paid > 0 ? [[
+                'transaction_type' => 'new',
+                'transaction_id' => $legacyId,
+                'amount' => $paid,
+                'payment_mode' => $legacyMode,
+                'payment_date' => trim((string)($payload['payment_date'] ?? ''))
+            ]] : [];
+        }
+        if (!is_array($entriesInput)) {
+            throw new InvalidArgumentException('Payment entries must be provided as a list.');
+        }
+
+        $paymentEntries = [];
+        $entriesPaidCents = 0;
+        $paidCents = renewalPaymentAmountToCents($paid, 'Amount Paid', true);
+        foreach ($entriesInput as $index => $entry) {
+            if (!is_array($entry)) {
+                throw new InvalidArgumentException('Each payment entry must be an object.');
             }
+            $entryNumber = (int) $index + 1;
+            $entryAmountCents = renewalPaymentAmountToCents(
+                $entry['amount'] ?? null,
+                'Payment entry ' . $entryNumber . ' amount'
+            );
+            $entryMode = trim((string)($entry['payment_mode'] ?? ''));
+            if (!in_array($entryMode, getPaymentModes(), true)) {
+                throw new InvalidArgumentException('Select a valid Payment Mode for payment entry ' . $entryNumber . '.');
+            }
+            $entryDate = trim((string)($entry['payment_date'] ?? ''));
+            $entryDateValue = DateTimeImmutable::createFromFormat('!Y-m-d', $entryDate);
+            $entryDateErrors = DateTimeImmutable::getLastErrors();
+            if (!$entryDateValue
+                || ($entryDateErrors !== false && ($entryDateErrors['warning_count'] > 0 || $entryDateErrors['error_count'] > 0))
+                || $entryDateValue->format('Y-m-d') !== $entryDate) {
+                throw new InvalidArgumentException('A valid Payment Date is required for payment entry ' . $entryNumber . '.');
+            }
+            $entryTransactionId = normalizeTransactionId($entry['transaction_id'] ?? '');
+            $entryType = trim((string)($entry['transaction_type'] ?? 'new'));
+            if (!in_array($entryType, ['new', 'shared_new', 'shared_existing', 'none'], true)) {
+                throw new InvalidArgumentException('Select a valid transaction type for payment entry ' . $entryNumber . '.');
+            }
+            if ($entryMode !== 'Cash' && $entryTransactionId === '') {
+                throw new InvalidArgumentException('Transaction ID is required for payment entry ' . $entryNumber . '.');
+            }
+            if (in_array($entryType, ['shared_new', 'shared_existing'], true)
+                && ($entryMode === 'Cash' || $entryTransactionId === '')) {
+                throw new InvalidArgumentException('Shared transaction entries require a non-cash payment mode and a transaction ID.');
+            }
+            if ($entryType === 'none' && ($entryMode !== 'Cash' || $entryTransactionId !== '')) {
+                throw new InvalidArgumentException('No Transaction ID can only be used for cash payments.');
+            }
+            if ($entryType === 'shared_new') {
+                $originalCents = renewalPaymentAmountToCents(
+                    $entry['original_transaction_amount'] ?? null,
+                    'Original transaction amount'
+                );
+                if ($entryAmountCents > $originalCents) {
+                    throw new InvalidArgumentException('The allocated amount cannot exceed the original transaction amount.');
+                }
+            }
+            $entriesPaidCents += $entryAmountCents;
+            $paymentEntries[] = [
+                'transaction_type' => $entryType,
+                'transaction_id' => $entryTransactionId,
+                'amount' => $entryAmountCents / 100,
+                'original_transaction_amount' => $entry['original_transaction_amount'] ?? null,
+                'payment_mode' => $entryMode,
+                'payment_date' => $entryDate
+            ];
         }
-        if ($paid > 0 && $paymentMode !== 'Cash' && $transactionId === '') throw new Exception('Transaction ID is required for the selected Payment Mode.');
-        if ($paid <= 0) {
-            $paymentMode = '';
-            $paymentDate = '';
-            $transactionId = '';
+        if ($entriesPaidCents !== $paidCents) {
+            throw new InvalidArgumentException('Amount Paid must equal the total of the payment entries.');
         }
-        $payment = ['payment_amount' => $total, 'amount_paid' => $paid, 'amount_pending' => $pending, 'payment_mode' => $paymentMode ?: null, 'payment_date' => $paymentDate ?: null, 'transaction_id' => $transactionId ?: null];
+        if ($paidCents > 0 && count($paymentEntries) === 0) {
+            throw new InvalidArgumentException('Add at least one payment entry when Amount Paid is greater than zero.');
+        }
+        $singleEntry = count($paymentEntries) === 1 ? $paymentEntries[0] : null;
+        $payment = [
+            'payment_amount' => $total,
+            'amount_paid' => $paid,
+            'amount_pending' => $pending,
+            'payment_mode' => $singleEntry['payment_mode'] ?? null,
+            'payment_date' => $singleEntry['payment_date'] ?? null,
+            'transaction_id' => null,
+            'entries' => $paymentEntries
+        ];
     }
 
     $previousPayment = $payload['previous_pending_payment'] ?? [];
@@ -322,6 +483,7 @@ try {
     }
 
     if ($action === 'Renewal Payment') {
+        approveRenewalVerificationRequest($conn, $approvalRequestId, $userId);
         $conn->commit();
         $conn->close();
         sendResponse(true, 'Old renewal payment recorded successfully.', [
@@ -349,7 +511,14 @@ try {
     $undoResultState = $undoPreviousState !== null
         ? loadCustomerRenewalUndoState($conn, $renewalId, true)
         : null;
-    if ($action !== '' && !renewalHistoryInsert($conn, $current, $action, $userId, $newStatus, $newValidity, $newDate, $payment, $notes, $historyActionDate, $undoPreviousState, $undoResultState)) throw new Exception('Failed to save renewal history.');
+    if ($action !== '') {
+        $historyId = renewalHistoryInsert($conn, $current, $action, $userId, $newStatus, $newValidity, $newDate, $payment, $notes, $historyActionDate, $undoPreviousState, $undoResultState);
+        if (!$historyId) throw new Exception('Failed to save renewal history.');
+        if (!empty($payment['entries'])) {
+            saveRenewalPaymentEntries($conn, (int) $historyId, $payment['entries'], $userId, (int) $current['customer_id']);
+        }
+    }
+    approveRenewalVerificationRequest($conn, $approvalRequestId, $userId);
     $conn->commit(); $conn->close();
     sendResponse(true, 'Renewal action completed successfully.', ['status' => $newStatus, 'next_renewal_date' => $newDate, 'last_renewed_date' => $lastRenewedDate, 'installation_date' => $newInstallationDate]);
 } catch (Throwable $error) {

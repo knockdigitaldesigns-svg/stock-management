@@ -32,6 +32,17 @@ const localDateToday = () => {
     const date = new Date();
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 };
+const createPaymentEntry = () => ({
+    request_key: `${Date.now()}-${Math.random()}`,
+    transaction_type: 'shared_new',
+    transaction_id: '',
+    original_transaction_amount: '',
+    amount: '',
+    payment_mode: '',
+    payment_date: localDateToday(),
+    lookup: null,
+    lookup_error: ''
+});
 const addCalendarMonths = (value, months) => {
     if (!value || !months) return '-';
     const [year, month, day] = String(value).slice(0, 10).split('-').map(Number);
@@ -43,7 +54,7 @@ const addCalendarMonths = (value, months) => {
     const normalizedDay = Math.min(day, lastDay);
     return `${targetYear}-${String(normalizedMonth).padStart(2, '0')}-${String(normalizedDay).padStart(2, '0')}`;
 };
-const Field = ({ label, children }) => <label className="form-group"><span className="form-label">{label}</span>{children}</label>;
+const Field = ({ label, children, className = '' }) => <label className={`form-group ${className}`.trim()}><span className="form-label">{label}</span>{children}</label>;
 const ModalSection = ({ title, children }) => (
     <section style={{ marginBottom: 16, padding: 16, border: '1px solid #e2e8f0', borderRadius: 10, background: '#fff' }}>
         <h4 style={{ margin: '0 0 14px', paddingBottom: 9, borderBottom: '1px solid #e2e8f0', color: '#17243b', fontSize: 14, fontWeight: 700 }}>{title}</h4>
@@ -85,11 +96,13 @@ const RenewalsPage = () => {
     const [historyPagination, setHistoryPagination] = useState({ page: 1, page_size: 10, total: 0 });
     const [historyLoading, setHistoryLoading] = useState(false);
     const [form, setForm] = useState(EMPTY_FORM);
+    const [paymentEntries, setPaymentEntries] = useState([]);
     const [saving, setSaving] = useState(false);
     const [sendingWhatsappId, setSendingWhatsappId] = useState(null);
     const [exporting, setExporting] = useState(false);
     const [exportMenuOpen, setExportMenuOpen] = useState(false);
     const [exportNotice, setExportNotice] = useState('');
+    const [notice, setNotice] = useState('');
     const [deleteTarget, setDeleteTarget] = useState(null);
     const [undoTarget, setUndoTarget] = useState(null);
     const [undoReason, setUndoReason] = useState('');
@@ -189,8 +202,12 @@ const RenewalsPage = () => {
     }, [exportMenuOpen]);
 
     const localYears = useMemo(() => [...new Set([...years, ...rows.flatMap((row) => [row.installation_date, row.next_renewal_date]).filter(Boolean).map((date) => Number(String(date).slice(0, 4)))])].sort((a, b) => b - a), [years, rows]);
-    const pending = Math.max(0, Number(form.payment_amount || 0) - Number(form.amount_paid || 0));
-    const paymentStatus = Number(form.amount_paid || 0) <= 0 ? 'Not Paid' : Number(form.amount_paid || 0) < Number(form.payment_amount || 0) ? 'Partially Paid' : 'Paid';
+    const amountPaid = paymentEntries.reduce(
+        (sum, entry) => sum + Math.round((Number(entry.amount) || 0) * 100),
+        0
+    ) / 100;
+    const pending = Math.max(0, Number(form.payment_amount || 0) - amountPaid);
+    const paymentStatus = amountPaid <= 0 ? 'Not Paid' : amountPaid < Number(form.payment_amount || 0) ? 'Partially Paid' : 'Paid';
     const oldRenewalPending = Math.max(0, Number(selected?.total_amount_pending || 0));
     const oldRenewalRemaining = Math.max(0, oldRenewalPending - Number(oldRenewalPayment.amount_paid || 0));
     const calculatedDate = useMemo(() => {
@@ -321,6 +338,7 @@ const RenewalsPage = () => {
             const renewal = response.data?.data?.renewal || row;
             setSelected(renewal);
             setForm({ ...EMPTY_FORM, action_date: localDateToday(), payment_date: localDateToday(), validity_months: renewal.validity_months || '', action: '', expired_to_safe_days: renewal.expired_to_safe_days ?? '', safe_to_deactive_days: renewal.safe_to_deactive_days ?? '', installation_date: String(renewal.installation_date || '').slice(0, 10) });
+            setPaymentEntries([createPaymentEntry()]);
             setCloseOldRenewalPayment(false);
             setOldRenewalPayment({ amount_paid: '', payment_mode: '', payment_date: localDateToday(), transaction_id: '' });
             setModal('edit');
@@ -365,11 +383,12 @@ const RenewalsPage = () => {
         if (!undoTarget || !undoReason.trim() || undoing) return;
         try {
             setUndoing(true);
-            await api.post('/renewals/undo.php', {
+            const response = await api.post('/renewals/undo.php', {
                 renewal_id: Number(undoTarget.id),
                 history_id: Number(undoTarget.undo_history_id),
                 reason: undoReason.trim()
             });
+            setNotice(response.data?.message || 'Renewal undo submitted for Super Admin verification.');
             setUndoTarget(null);
             setUndoReason('');
             await load(pagination.page, filters);
@@ -399,8 +418,54 @@ const RenewalsPage = () => {
     const closeActionModal = () => {
         setModal(null);
         setForm(EMPTY_FORM);
+        setPaymentEntries([]);
         setCloseOldRenewalPayment(false);
         setOldRenewalPayment({ amount_paid: '', payment_mode: '', payment_date: '', transaction_id: '' });
+    };
+    const updatePaymentEntry = (index, key, value) => {
+        setPaymentEntries((current) => current.map((entry, entryIndex) => {
+            if (entryIndex !== index) return entry;
+            const updated = { ...entry, [key]: value };
+            if (key === 'transaction_id' || key === 'transaction_type') {
+                updated.lookup = null;
+                updated.lookup_error = '';
+            }
+            if (key === 'transaction_type' && value === 'none') {
+                updated.transaction_id = '';
+                updated.payment_mode = 'Cash';
+            }
+            if (key === 'transaction_type' && ['shared_new', 'shared_existing'].includes(value) && updated.payment_mode === 'Cash') {
+                updated.payment_mode = '';
+            }
+            return updated;
+        }));
+    };
+    const addPaymentEntry = () => setPaymentEntries((current) => [...current, createPaymentEntry()]);
+    const removePaymentEntry = (index) => setPaymentEntries((current) => current.filter((_, entryIndex) => entryIndex !== index));
+    const lookupSharedRenewalTransaction = async (index) => {
+        const entry = paymentEntries[index];
+        const transactionId = String(entry?.transaction_id || '');
+        if (entry?.transaction_type !== 'shared_existing' || !/^[0-9]{6}$/.test(transactionId)) return;
+        try {
+            const response = await api.get('/renewals/lookup_transaction.php', {
+                params: {
+                    transaction_id: transactionId,
+                    customer_id: selected?.customer_id
+                }
+            });
+            const lookup = response.data?.data || {};
+            setPaymentEntries((current) => current.map((item, entryIndex) => (
+                entryIndex === index
+                    ? { ...item, lookup, lookup_error: '', payment_mode: lookup.payment_mode || item.payment_mode }
+                    : item
+            )));
+        } catch (error) {
+            setPaymentEntries((current) => current.map((item, entryIndex) => (
+                entryIndex === index
+                    ? { ...item, lookup: null, lookup_error: error.response?.data?.message || error.message || 'Unable to look up this transaction.' }
+                    : item
+            )));
+        }
     };
     const updateDetail = (key, value) => setSelected((current) => ({ ...current, [key]: value }));
     const saveAction = async () => {
@@ -425,50 +490,136 @@ const RenewalsPage = () => {
                 showGlobalError(`Please enter a ${form.action === 'Renew SIM' ? 'Renewal' : 'Reactivation'} Total Amount greater than zero.`);
                 return;
             }
-            if (form.amount_paid === '' || form.amount_paid === null || form.amount_paid === undefined) {
-                showGlobalError('Please enter Amount Paid.');
+            const invalidAmountEntry = paymentEntries.find((entry) => (
+                entry.amount !== '' && (
+                    !Number.isFinite(Number(entry.amount)) ||
+                    Number(entry.amount) < 0 ||
+                    Math.abs(Number(entry.amount) * 100 - Math.round(Number(entry.amount) * 100)) > 0.00001
+                )
+            ));
+            if (invalidAmountEntry) {
+                showGlobalError('Payment entry amounts must be valid non-negative amounts with at most two decimal places.');
                 return;
             }
-            if (!Number.isFinite(Number(form.amount_paid)) || Number(form.amount_paid) < 0) {
-                showGlobalError('Amount Paid cannot be negative.');
-                return;
-            }
-            if (Number(form.amount_paid) > Number(form.payment_amount || 0)) {
+            if (amountPaid > Number(form.payment_amount || 0)) {
                 showGlobalError('Amount Paid cannot exceed Total Amount.');
                 return;
             }
-            if (Number(form.amount_paid) > 0 && !form.payment_mode) {
-                showGlobalError('Please select a Payment Mode.');
-                return;
-            }
-            if (Number(form.amount_paid) > 0 && !form.payment_date) {
-                showGlobalError('Please select the Payment Date.');
-                return;
-            }
-            if (Number(form.amount_paid) > 0 && form.payment_mode !== 'Cash' && !form.transaction_id) {
-                showGlobalError('Please enter Transaction ID.');
-                return;
-            }
-            if (form.transaction_id && !/^[0-9]{6}$/.test(form.transaction_id)) {
-                showGlobalError('Transaction ID must contain exactly 6 digits.');
-                return;
+            for (const [index, entry] of paymentEntries.entries()) {
+                const entryAmount = Number(entry.amount || 0);
+                const transactionId = String(entry.transaction_id || '').trim();
+                if (entryAmount <= 0) {
+                    if (transactionId) {
+                        showGlobalError(`Enter an amount for payment entry ${index + 1}.`);
+                        return;
+                    }
+                    continue;
+                }
+                if (!entry.payment_mode) {
+                    showGlobalError(`Select a Payment Mode for payment entry ${index + 1}.`);
+                    return;
+                }
+                if (!entry.payment_date) {
+                    showGlobalError(`Select a Payment Date for payment entry ${index + 1}.`);
+                    return;
+                }
+                if (entry.payment_mode !== 'Cash' && !/^[0-9]{6}$/.test(transactionId)) {
+                    showGlobalError(`Payment entry ${index + 1} needs a 6-digit transaction ID.`);
+                    return;
+                }
+                if (transactionId && !/^[0-9]{6}$/.test(transactionId)) {
+                    showGlobalError(`Payment entry ${index + 1} needs a 6-digit transaction ID.`);
+                    return;
+                }
+                if (entry.transaction_type === 'shared_new') {
+                    const originalAmount = Number(entry.original_transaction_amount);
+                    if (!Number.isFinite(originalAmount) || originalAmount <= 0) {
+                        showGlobalError(`Enter the original transaction amount for payment entry ${index + 1}.`);
+                        return;
+                    }
+                    if (entryAmount > originalAmount) {
+                        showGlobalError(`Payment entry ${index + 1} cannot exceed the original transaction amount.`);
+                        return;
+                    }
+                }
+                if (entry.transaction_type === 'shared_existing') {
+                    if (entry.lookup_error) {
+                        showGlobalError(entry.lookup_error);
+                        return;
+                    }
+                    if (!entry.lookup) {
+                        showGlobalError(`Look up the shared transaction for payment entry ${index + 1}.`);
+                        return;
+                    }
+                    if (entry.payment_mode !== entry.lookup.payment_mode) {
+                        showGlobalError(`Payment entry ${index + 1} must use the shared transaction's payment mode.`);
+                        return;
+                    }
+                    if (entryAmount > Number(entry.lookup.available_balance || 0)) {
+                        showGlobalError(`Payment entry ${index + 1} exceeds the available transaction balance.`);
+                        return;
+                    }
+                }
+                if (entry.transaction_type === 'none' && (entry.payment_mode !== 'Cash' || transactionId)) {
+                    showGlobalError('No Transaction ID can only be used for cash payments.');
+                    return;
+                }
             }
         }
         try {
             setSaving(true);
-            await api.post('/renewals/action.php', {
+            const savedPaymentEntries = paymentEntries
+                .filter((entry) => Number(entry.amount || 0) > 0)
+                .map((entry) => ({
+                    transaction_type: entry.transaction_type,
+                    transaction_id: entry.transaction_id,
+                    original_transaction_amount: entry.original_transaction_amount,
+                    amount: Number(entry.amount),
+                    payment_mode: entry.payment_mode,
+                    payment_date: entry.payment_date
+                }));
+            const reviewPaymentEntries = paymentEntries
+                .filter((entry) => Number(entry.amount || 0) > 0)
+                .map((entry) => {
+                    const allocatedAmount = Number(entry.amount);
+                    const originalAmount = Number(
+                        entry.lookup?.original_amount || entry.original_transaction_amount || 0
+                    );
+                    const isSharedTransaction = ['shared_new', 'shared_existing'].includes(entry.transaction_type);
+                    const availableBefore = entry.transaction_type === 'shared_existing'
+                        ? Number(entry.lookup?.available_balance || 0)
+                        : originalAmount;
+                    return {
+                        transaction_type: entry.transaction_type,
+                        transaction_id: entry.transaction_id,
+                        original_transaction_amount: originalAmount || null,
+                        allocated_amount: allocatedAmount,
+                        payment_mode: entry.payment_mode,
+                        payment_date: entry.payment_date,
+                        ...(isSharedTransaction ? {
+                            already_allocated: Number(entry.lookup?.already_allocated || 0),
+                            available_balance_now: availableBefore,
+                            remaining_balance_after: Math.max(0, availableBefore - allocatedAmount)
+                        } : {})
+                    };
+                });
+            const response = await api.post('/renewals/action.php', {
                 ...form,
                 action_type: form.action,
                 renewal_id: selected.id,
                 payment_amount: Number(form.payment_amount || 0),
-                amount_paid: Number(form.amount_paid || 0),
+                amount_paid: amountPaid,
                 payment_status: paymentStatus,
+                payment_entries: savedPaymentEntries,
+                review_payment_entries: reviewPaymentEntries,
                 expired_to_safe_days: Number(form.expired_to_safe_days),
                 safe_to_deactive_days: Number(form.safe_to_deactive_days),
                 installation_date: form.installation_date
             });
+            setNotice(response.data?.message || 'Renewal action submitted for Super Admin verification.');
             setModal(null);
             setForm(EMPTY_FORM);
+            setPaymentEntries([]);
             await load(pagination.page, filters);
         } catch (error) { showGlobalError(error.response?.data?.message || error.message || 'Renewal action failed.'); }
         finally { setSaving(false); }
@@ -499,11 +650,12 @@ const RenewalsPage = () => {
         }
         try {
             setSaving(true);
-            await api.post('/renewals/action.php', {
+            const response = await api.post('/renewals/action.php', {
                 renewal_id: selected.id,
                 action_type: 'Renewal Payment',
                 previous_pending_payment: oldRenewalPayment
             });
+            setNotice(response.data?.message || 'Old renewal payment submitted for Super Admin verification.');
             setCloseOldRenewalPayment(false);
             setOldRenewalPayment({ amount_paid: '', payment_mode: '', payment_date: localDateToday(), transaction_id: '' });
             try {
@@ -524,7 +676,8 @@ const RenewalsPage = () => {
     const deleteRenewal = async () => {
         try {
             setSaving(true);
-            await api.delete(`/renewals/delete.php?id=${deleteTarget.id}`);
+            const response = await api.delete(`/renewals/delete.php?id=${deleteTarget.id}`);
+            setNotice(response.data?.message || 'Renewal deletion submitted for Super Admin verification.');
             setDeleteTarget(null);
             setModal(null);
             await load(Math.min(pagination.page, Math.max(1, Math.ceil((pagination.total - 1) / pagination.page_size))), filters);
@@ -568,6 +721,7 @@ const RenewalsPage = () => {
             </div>
             <button className="btn" type="button" onClick={() => load(pagination.page, filters)}><RotateCcw size={16} /> Refresh</button>
         </div></div>
+        {notice && <div className="alert alert-success" role="status">{notice}</div>}
         <SimStatusSummaryCards
             counts={summaryCounts}
             loading={summaryLoading}
@@ -669,8 +823,9 @@ const RenewalsPage = () => {
 
     <Modal isOpen={modal === 'history'} onClose={() => setModal('view')} title="Renewal History" maxWidth="1450px"><div className="table-container"><table><thead><tr>{['Date', 'Action', 'Old Status', 'New Status', 'Old Validity', 'New Validity', 'Old Renewal Date', 'New Renewal Date', 'Amount', 'Paid', 'Pending', 'Payment Mode', 'Payment Date', 'Transaction ID', 'Changed By', 'Undone At', 'Undone By', 'Undo Reason'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>{historyLoading ? <tr><td colSpan="18">Loading renewal history...</td></tr> : history.length ? history.map((item) => <tr key={item.id}><td>{formatDateTime(item.created_at || item.action_date)}</td><td>{item.action_type}</td><td>{display(item.old_status)}</td><td>{display(item.new_status)}</td><td>{display(item.old_validity_months)}</td><td>{display(item.new_validity_months)}</td><td>{formatDate(item.old_renewal_date)}</td><td>{formatDate(item.new_renewal_date)}</td><td>{display(item.payment_amount)}</td><td>{display(item.amount_paid)}</td><td>{display(item.amount_pending)}</td><td>{display(item.payment_mode)}</td><td>{formatDate(item.payment_date)}</td><td>{display(item.transaction_id)}</td><td>{display(item.changed_by_name)}</td><td>{formatDateTime(item.undone_at)}</td><td>{display(item.undone_by_name)}</td><td>{display(item.undo_reason)}</td></tr>) : <tr><td colSpan="18">No history found.</td></tr>}</tbody></table></div><Pagination currentPage={historyPagination.page} totalItems={historyPagination.total} pageSize={historyPagination.page_size} onPageChange={(page) => setHistoryPagination((current) => ({ ...current, page }))} onPageSizeChange={(page_size) => setHistoryPagination((current) => ({ ...current, page: 1, page_size }))} itemName="history records" /></Modal>
 
-    <Modal isOpen={modal === 'edit'} onClose={closeActionModal} title={`Renewal Action - ${selected?.username || ''}`} maxWidth="1100px" className="renewal-edit-modal" footer={<><button className="btn" type="button" onClick={closeActionModal}>Cancel</button><button className="btn btn-primary" type="button" disabled={saving} onClick={executeAction}>{saving ? 'Saving...' : 'Save Action'}</button></>}>
+    <Modal isOpen={modal === 'edit'} onClose={closeActionModal} title={`Renewal Action - ${selected?.username || ''}`} maxWidth="1100px" className="renewal-edit-modal" footer={<><button className="btn" type="button" onClick={closeActionModal}>Cancel</button><button className="btn btn-primary" type="button" disabled={saving} onClick={executeAction}>{saving ? 'Submitting...' : 'Submit for Verification'}</button></>}>
         {selected && <>
+            <div className="alert alert-info" role="note">Changes remain pending and will apply only after Super Admin verification.</div>
             <InfoSection title="Customer Details" record={selected} fields={[['Username', 'username'], ['Mobile No', 'primary_mobile_no'], ['Secondary Mobile No', 'secondary_mobile_no'], ['Email', 'email'], ['Location', 'location'], ['Pincode', 'pincode'], ['Platform', 'platform_name']]} />
             <InfoSection title="Vehicle / SIM Details" record={selected} fields={[['Vehicle No', 'vehicle_no'], ['Vehicle Type', 'vehicle_type'], ['IMEI No', 'imei_no'], ['SIM No', 'sim_no_1'], ['SIM No 2', 'sim_no_2'], ['Device Model', 'device_model'], ['Validity', 'validity_months']]} />
             <ModalSection title="Installation Details">
@@ -701,7 +856,7 @@ const RenewalsPage = () => {
                 ))}
             </div>
         </ModalSection>
-        {form.action === 'Reactivate SIM' ? <>
+        {form.action === 'Reactivate SIM' ? (
             <ModalSection title="Reactivation Details">
                 <ModalGrid>
                     <Field label="Reactivation Date *"><DateInput className="form-control" required value={form.reactivation_date} onChange={(value) => setForm({ ...form, reactivation_date: value })} allowFuture /></Field>
@@ -711,18 +866,7 @@ const RenewalsPage = () => {
                     <Field label="Remarks"><input className="form-control" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} /></Field>
                 </ModalGrid>
             </ModalSection>
-            <ModalSection title="New Reactivation Payment">
-                <ModalGrid>
-                    <Field label="Reactivation Total Amount *"><input className="form-control" type="number" min="0.01" step="0.01" value={form.payment_amount} onChange={(event) => setForm({ ...form, payment_amount: event.target.value })} /></Field>
-                    <Field label="Amount Paid *"><input className="form-control" type="number" min="0" step="0.01" value={form.amount_paid} onChange={(event) => setForm({ ...form, amount_paid: event.target.value })} /></Field>
-                    <Field label="Pending Amount"><input className="form-control" readOnly value={pending.toFixed(2)} /></Field>
-                    <Field label="Payment Status"><input className="form-control" readOnly value={paymentStatus} /></Field>
-                    <Field label="Payment Mode"><select className="form-control" value={form.payment_mode} onChange={(event) => setForm({ ...form, payment_mode: event.target.value })}><option value="">Select mode</option>{PAYMENT_MODES.map((mode) => <option key={mode} value={mode}>{mode}</option>)}</select></Field>
-                    <Field label="Payment Date"><DateInput className="form-control" value={form.payment_date} onChange={(value) => setForm({ ...form, payment_date: value })} allowFuture /></Field>
-                    <Field label={`Transaction ID${Number(form.amount_paid) > 0 && form.payment_mode !== 'Cash' ? ' *' : ''}`}><input className="form-control" type="text" inputMode="numeric" maxLength={6} pattern="[0-9]{6}" value={form.transaction_id} onChange={(event) => setForm({ ...form, transaction_id: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></Field>
-                </ModalGrid>
-            </ModalSection>
-        </> : form.action === 'Renew SIM' ? <>
+        ) : form.action === 'Renew SIM' ? (
             <ModalSection title="Renewal Details">
                 <ModalGrid>
                     <Field label="Renewal Due Date"><input className="form-control" readOnly value={formatDate(selected?.next_renewal_date)} /></Field>
@@ -730,18 +874,7 @@ const RenewalsPage = () => {
                     <Field label="Next Renewal Date"><input className="form-control" readOnly value={formatDate(calculatedDate)} /></Field>
                 </ModalGrid>
             </ModalSection>
-            <ModalSection title="New Renewal Payment">
-                <ModalGrid>
-                    <Field label="Total Amount *"><input className="form-control" type="number" min="0.01" step="0.01" value={form.payment_amount} onChange={(event) => setForm({ ...form, payment_amount: event.target.value })} /></Field>
-                    <Field label="Amount Paid *"><input className="form-control" type="number" min="0" step="0.01" value={form.amount_paid} onChange={(event) => setForm({ ...form, amount_paid: event.target.value })} /></Field>
-                    <Field label="Pending Amount"><input className="form-control" readOnly value={pending.toFixed(2)} /></Field>
-                    <Field label="Payment Status"><input className="form-control" readOnly value={paymentStatus} /></Field>
-                    <Field label="Payment Mode"><select className="form-control" value={form.payment_mode} onChange={(event) => setForm({ ...form, payment_mode: event.target.value })}><option value="">Select mode</option>{PAYMENT_MODES.map((mode) => <option key={mode} value={mode}>{mode}</option>)}</select></Field>
-                    <Field label="Payment Date"><DateInput className="form-control" value={form.payment_date} onChange={(value) => setForm({ ...form, payment_date: value })} allowFuture /></Field>
-                    <Field label={`Transaction ID${Number(form.amount_paid) > 0 && form.payment_mode !== 'Cash' ? ' *' : ''}`}><input className="form-control" type="text" inputMode="numeric" maxLength={6} pattern="[0-9]{6}" value={form.transaction_id} onChange={(event) => setForm({ ...form, transaction_id: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></Field>
-                </ModalGrid>
-            </ModalSection>
-        </> : form.action === 'Safe Custody' ? (
+        ) : form.action === 'Safe Custody' ? (
             <ModalSection title="Safe Custody Details">
                 <ModalGrid>
                     <Field label="Previous Expiry Date"><input className="form-control" readOnly value={formatDate(selected?.next_renewal_date)} /></Field>
@@ -754,6 +887,84 @@ const RenewalsPage = () => {
                 <p style={{ margin: 0 }}>Confirm the Deactivate SIM action to continue.</p>
             </ModalSection>
         ) : <p>Select an action to continue.</p>}
+        {['Renew SIM', 'Reactivate SIM'].includes(form.action) && (
+            <ModalSection title="Payment">
+                <ModalGrid>
+                    <Field label={`${form.action === 'Renew SIM' ? 'Renewal' : 'Reactivation'} Total Amount *`}><input className="form-control" type="number" min="0.01" step="0.01" value={form.payment_amount} onChange={(event) => setForm({ ...form, payment_amount: event.target.value })} /></Field>
+                    <Field label="Amount Paid"><input className="form-control" readOnly value={amountPaid.toFixed(2)} /></Field>
+                    <Field label="Pending Amount"><input className="form-control" readOnly value={pending.toFixed(2)} /></Field>
+                    <Field label="Payment Status"><input className="form-control" readOnly value={paymentStatus} /></Field>
+                </ModalGrid>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, margin: '18px 0 12px' }}>
+                    <div>
+                        <strong>Transaction Entries</strong>
+                        <small style={{ display: 'block', color: '#64748b' }}>Amount Paid is the total allocated to this vehicle. For another vehicle, choose Existing Transaction to use the remaining balance.</small>
+                    </div>
+                    <button className="btn btn-secondary" type="button" onClick={addPaymentEntry} disabled={saving}>Add transaction</button>
+                </div>
+                {paymentEntries.map((entry, index) => (
+                    <div className="renewal-payment-entry-grid" key={entry.request_key}>
+                        <Field label="Transaction Type *" className="renewal-payment-entry-type">
+                            <select className="form-control" value={entry.transaction_type} onChange={(event) => updatePaymentEntry(index, 'transaction_type', event.target.value)} disabled={saving}>
+                                <option value="shared_new">New Transaction</option>
+                                <option value="shared_existing">Existing Transaction</option>
+                                <option value="none">Cash - No Transaction ID</option>
+                            </select>
+                        </Field>
+                        <Field label={`Transaction ID${entry.payment_mode !== 'Cash' ? ' *' : ''}`} className="renewal-payment-entry-id">
+                            <input className="form-control" type="text" inputMode="numeric" maxLength={6} pattern="[0-9]{6}" value={entry.transaction_id} onChange={(event) => updatePaymentEntry(index, 'transaction_id', event.target.value.replace(/\D/g, '').slice(0, 6))} onBlur={() => lookupSharedRenewalTransaction(index)} placeholder={entry.payment_mode === 'Cash' ? 'Optional for cash' : '6-digit ID'} disabled={saving} />
+                        </Field>
+                        <Field label="Payment Mode *" className="renewal-payment-entry-mode">
+                            <select className="form-control" value={entry.payment_mode} onChange={(event) => updatePaymentEntry(index, 'payment_mode', event.target.value)} disabled={saving || entry.transaction_type === 'none' || (entry.transaction_type === 'shared_existing' && Boolean(entry.lookup))}>
+                                <option value="">Select mode</option>
+                                {PAYMENT_MODES.filter((mode) => !['shared_new', 'shared_existing'].includes(entry.transaction_type) || mode !== 'Cash')
+                                    .map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+                            </select>
+                        </Field>
+                        {entry.transaction_type === 'shared_new' && (
+                            <Field label="Original Transaction Amount *" className="renewal-payment-entry-original">
+                                <input className="form-control" type="number" min="0.01" step="0.01" value={entry.original_transaction_amount} onChange={(event) => updatePaymentEntry(index, 'original_transaction_amount', event.target.value)} disabled={saving} />
+                            </Field>
+                        )}
+                        {entry.transaction_type === 'shared_existing' && (
+                            <Field label="Original Transaction Amount" className="renewal-payment-entry-original">
+                                <input className="form-control" type="number" value={entry.lookup ? Number(entry.lookup.original_amount).toFixed(2) : ''} readOnly />
+                            </Field>
+                        )}
+                        <Field label={['shared_new', 'shared_existing'].includes(entry.transaction_type) ? 'Amount Allocated to This Vehicle *' : 'Amount *'} className={`renewal-payment-entry-allocated${entry.transaction_type === 'none' ? ' renewal-payment-entry-allocated-full' : ''}`}>
+                            <input className="form-control" type="number" min="0" step="0.01" value={entry.amount} onChange={(event) => updatePaymentEntry(index, 'amount', event.target.value)} disabled={saving} />
+                            {entry.transaction_type === 'shared_new'
+                                && Number(entry.original_transaction_amount) > 0
+                                && Number(entry.amount) > 0 && (
+                                    <small style={{ color: '#64748b' }}>
+                                        Remaining after this allocation: ₹{Math.max(0, Number(entry.original_transaction_amount) - Number(entry.amount)).toFixed(2)}
+                                    </small>
+                                )}
+                            {entry.transaction_type === 'shared_existing' && entry.lookup && Number(entry.amount) > 0 && (
+                                <small style={{ color: '#64748b' }}>
+                                    Available before this allocation: ₹{Number(entry.lookup.available_balance).toFixed(2)} · Remaining after this allocation: ₹{Math.max(0, Number(entry.lookup.available_balance) - Number(entry.amount)).toFixed(2)}
+                                </small>
+                            )}
+                            {entry.transaction_type === 'shared_existing' && entry.lookup && Number(entry.amount) <= 0 && (
+                                <small style={{ color: '#64748b' }}>
+                                    Remaining transaction balance: ₹{Number(entry.lookup.available_balance).toFixed(2)}
+                                </small>
+                            )}
+                        </Field>
+                        <Field label="Payment Date *" className="renewal-payment-entry-date">
+                            <DateInput className="form-control" value={entry.payment_date} onChange={(value) => updatePaymentEntry(index, 'payment_date', value)} allowFuture />
+                        </Field>
+                        {entry.transaction_type === 'shared_existing' && entry.lookup && (
+                            <div className="renewal-payment-entry-full renewal-payment-entry-meta" style={{ display: 'flex', flexWrap: 'wrap', gap: 12, color: '#475569', fontSize: 13 }}>
+                                <span>Already allocated: ₹{Number(entry.lookup.already_allocated).toFixed(2)}</span>
+                            </div>
+                        )}
+                        {entry.lookup_error && <small className="renewal-payment-entry-full renewal-payment-entry-meta" style={{ color: '#dc2626' }}>{entry.lookup_error}</small>}
+                        {paymentEntries.length > 1 && <div className="renewal-payment-entry-full renewal-payment-entry-remove" style={{ display: 'flex', justifyContent: 'flex-end' }}><button className="btn btn-danger" type="button" onClick={() => removePaymentEntry(index)} disabled={saving}>Remove transaction</button></div>}
+                    </div>
+                ))}
+            </ModalSection>
+        )}
         {oldRenewalPending > 0 && (
             <ModalSection title="Close Old Renewal Pending Payment">
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: closeOldRenewalPayment ? 14 : 0, cursor: 'pointer' }}>
@@ -775,15 +986,15 @@ const RenewalsPage = () => {
                     <Field label="Payment Mode *"><select className="form-control" value={oldRenewalPayment.payment_mode} onChange={(event) => setOldRenewalPayment({ ...oldRenewalPayment, payment_mode: event.target.value })}><option value="">Select mode</option>{PAYMENT_MODES.map((mode) => <option key={mode} value={mode}>{mode}</option>)}</select></Field>
                     <Field label="Payment Date *"><DateInput className="form-control" value={oldRenewalPayment.payment_date} onChange={(value) => setOldRenewalPayment({ ...oldRenewalPayment, payment_date: value })} allowFuture /></Field>
                     <Field label={`Transaction ID${oldRenewalPayment.payment_mode !== 'Cash' ? ' *' : ''}`}><input className="form-control" type="text" inputMode="numeric" maxLength={6} pattern="[0-9]{6}" value={oldRenewalPayment.transaction_id} onChange={(event) => setOldRenewalPayment({ ...oldRenewalPayment, transaction_id: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></Field>
-                    <div style={{ display: 'flex', alignItems: 'flex-end' }}><button className="btn btn-primary" type="button" disabled={saving} onClick={recordOldRenewalPayment}>{saving ? 'Recording...' : 'Record Old Payment'}</button></div>
+                    <div style={{ display: 'flex', alignItems: 'flex-end' }}><button className="btn btn-primary" type="button" disabled={saving} onClick={recordOldRenewalPayment}>{saving ? 'Submitting...' : 'Submit Old Payment for Verification'}</button></div>
                 </ModalGrid>}
             </ModalSection>
         )}
     </Modal>
-    <Modal isOpen={modal === 'delete'} onClose={() => setModal(null)} title="Delete Renewal" maxWidth="460px" footer={<><button className="btn" type="button" onClick={() => setModal(null)}>Cancel</button><button className="btn btn-danger" type="button" disabled={saving} onClick={deleteRenewal}>{saving ? 'Deleting...' : 'Delete'}</button></>}><p>Are you sure you want to delete this renewal record?</p></Modal>
-    <Modal isOpen={Boolean(undoTarget)} onClose={() => { if (!undoing) setUndoTarget(null); }} title="Undo Renewal" maxWidth="560px" footer={<><button className="btn" type="button" disabled={undoing} onClick={() => setUndoTarget(null)}>Cancel</button><button className="btn btn-danger" type="button" disabled={undoing || !undoReason.trim()} onClick={undoRenewal}>{undoing ? 'Undoing...' : 'Confirm Undo'}</button></>}>
+    <Modal isOpen={modal === 'delete'} onClose={() => setModal(null)} title="Delete Renewal" maxWidth="460px" footer={<><button className="btn" type="button" onClick={() => setModal(null)}>Cancel</button><button className="btn btn-danger" type="button" disabled={saving} onClick={deleteRenewal}>{saving ? 'Submitting...' : 'Submit for Verification'}</button></>}><p>This renewal record will be deleted only after Super Admin verification. Submit the deletion request?</p></Modal>
+    <Modal isOpen={Boolean(undoTarget)} onClose={() => { if (!undoing) setUndoTarget(null); }} title="Undo Renewal" maxWidth="560px" footer={<><button className="btn" type="button" disabled={undoing} onClick={() => setUndoTarget(null)}>Cancel</button><button className="btn btn-danger" type="button" disabled={undoing || !undoReason.trim()} onClick={undoRenewal}>{undoing ? 'Submitting...' : 'Submit Undo for Verification'}</button></>}>
         {undoTarget && <div>
-            <p>This will restore the previous renewal state for this vehicle. Confirm only if this specific renewal transaction should be reversed.</p>
+            <p>The previous renewal state will be restored only after Super Admin verification. Submit this reversal request only if this specific transaction should be undone.</p>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10, marginBottom: 16 }}>
                 <div><strong>Customer</strong><div>{undoTarget.customer_record_id ? `Customer #${undoTarget.customer_record_id}` : '-'}</div></div>
                 <div><strong>Username</strong><div>{display(undoTarget.username)}</div></div>
@@ -796,7 +1007,7 @@ const RenewalsPage = () => {
             <Field label="Reason for undo"><textarea className="form-control" rows="3" value={undoReason} onChange={(event) => setUndoReason(event.target.value)} maxLength={500} required /></Field>
         </div>}
     </Modal>
-    <Modal isOpen={modal === 'confirm'} onClose={() => setModal('edit')} title={form.action}><p>{form.action === 'Deactivate SIM' ? 'Are you sure you want to deactivate this SIM?' : 'Move this SIM to Safe Custody without changing its saved expiry date?'}</p><div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}><button className="btn" type="button" onClick={() => setModal('edit')}>Cancel</button><button className="btn btn-danger" type="button" disabled={saving} onClick={saveAction}>Confirm</button></div></Modal>
+    <Modal isOpen={modal === 'confirm'} onClose={() => setModal('edit')} title={form.action}><p>{form.action === 'Deactivate SIM' ? 'Submit this SIM deactivation for Super Admin verification?' : 'Submit moving this SIM to Safe Custody (without changing its saved expiry date) for Super Admin verification?'}</p><div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}><button className="btn" type="button" onClick={() => setModal('edit')}>Cancel</button><button className="btn btn-danger" type="button" disabled={saving} onClick={saveAction}>{saving ? 'Submitting...' : 'Submit for Verification'}</button></div></Modal>
     </div>;
 };
 

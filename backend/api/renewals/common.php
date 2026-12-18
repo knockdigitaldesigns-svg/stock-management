@@ -6,6 +6,7 @@ require_once __DIR__ . '/../../middleware/auth.php';
 require_once __DIR__ . '/../../utils/transaction_ids.php';
 require_once __DIR__ . '/../../utils/renewal_history.php';
 require_once __DIR__ . '/../../utils/renewal_undo.php';
+require_once __DIR__ . '/../../utils/renewal_payments.php';
 
 function ensureRenewalTables($conn) {
     $conn->query("CREATE TABLE IF NOT EXISTS renewal_settings (
@@ -158,6 +159,9 @@ function ensureRenewalTables($conn) {
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
 
+    ensureRenewalPaymentTables($conn);
+    ensureRenewalVerificationTable($conn);
+
     $paymentDateCheck = $conn->query("SHOW COLUMNS FROM renewal_history LIKE 'payment_date'");
     if (!$paymentDateCheck) {
         throw new RuntimeException('Unable to check renewal payment date schema: ' . $conn->error);
@@ -166,6 +170,121 @@ function ensureRenewalTables($conn) {
         throw new RuntimeException('Unable to add renewal payment date field: ' . $conn->error);
     }
     ensureRenewalHistoryPaymentActionType($conn);
+}
+
+function ensureRenewalVerificationTable(mysqli $conn): void {
+    $result = $conn->query("CREATE TABLE IF NOT EXISTS renewal_action_verification_requests (
+        id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        renewal_id INT NOT NULL,
+        request_type ENUM('action', 'delete', 'undo') NOT NULL,
+        action_type VARCHAR(50) NOT NULL,
+        payload LONGTEXT NOT NULL,
+        status ENUM('Pending Verification', 'Approved', 'Rejected') NOT NULL DEFAULT 'Pending Verification',
+        submitter_user_id INT NOT NULL,
+        reviewer_user_id INT DEFAULT NULL,
+        submitted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        decided_at DATETIME DEFAULT NULL,
+        rejection_reason VARCHAR(500) DEFAULT NULL,
+        INDEX idx_renewal_verification_status (status, submitted_at),
+        INDEX idx_renewal_verification_renewal (renewal_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+    if (!$result) {
+        throw new RuntimeException('Unable to create renewal verification requests: ' . $conn->error);
+    }
+}
+
+function submitRenewalVerificationRequest(
+    mysqli $conn,
+    int $renewalId,
+    int $userId,
+    string $requestType,
+    string $actionType,
+    array $payload
+): int {
+    if (!in_array($requestType, ['action', 'delete', 'undo'], true)) {
+        throw new InvalidArgumentException('Invalid renewal verification request type.');
+    }
+    $encodedPayload = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($encodedPayload === false || strlen($encodedPayload) > 2000000) {
+        throw new InvalidArgumentException('Renewal verification request is too large or could not be encoded.');
+    }
+
+    $conn->begin_transaction();
+    try {
+        $renewalStmt = $conn->prepare('SELECT id FROM customer_renewals WHERE id = ? FOR UPDATE');
+        if (!$renewalStmt) {
+            throw new RuntimeException('Unable to prepare renewal verification lookup.');
+        }
+        $renewalStmt->bind_param('i', $renewalId);
+        if (!$renewalStmt->execute()) {
+            $renewalStmt->close();
+            throw new RuntimeException('Unable to verify the renewal before submission.');
+        }
+        $renewalExists = $renewalStmt->get_result()->num_rows === 1;
+        $renewalStmt->close();
+        if (!$renewalExists) {
+            throw new RuntimeException('Renewal not found.');
+        }
+
+        $pendingStmt = $conn->prepare(
+            "SELECT id FROM renewal_action_verification_requests
+             WHERE renewal_id = ? AND status = 'Pending Verification'
+             LIMIT 1 FOR UPDATE"
+        );
+        if (!$pendingStmt) {
+            throw new RuntimeException('Unable to prepare pending renewal request lookup.');
+        }
+        $pendingStmt->bind_param('i', $renewalId);
+        if (!$pendingStmt->execute()) {
+            $pendingStmt->close();
+            throw new RuntimeException('Unable to check pending renewal requests.');
+        }
+        $pendingRequest = $pendingStmt->get_result()->fetch_assoc();
+        $pendingStmt->close();
+        if ($pendingRequest) {
+            throw new RuntimeException(
+                'Renewal request #' . (int) $pendingRequest['id'] . ' is already pending Super Admin verification.'
+            );
+        }
+
+        $insert = $conn->prepare(
+            'INSERT INTO renewal_action_verification_requests
+                (renewal_id, request_type, action_type, payload, submitter_user_id)
+             VALUES (?, ?, ?, ?, ?)'
+        );
+        if (!$insert) {
+            throw new RuntimeException('Unable to prepare renewal verification submission.');
+        }
+        $insert->bind_param('isssi', $renewalId, $requestType, $actionType, $encodedPayload, $userId);
+        if (!$insert->execute()) {
+            $insert->close();
+            throw new RuntimeException('Unable to submit renewal action for verification.');
+        }
+        $requestId = (int) $insert->insert_id;
+        $insert->close();
+        $conn->commit();
+        return $requestId;
+    } catch (Throwable $error) {
+        $conn->rollback();
+        throw $error;
+    }
+}
+
+function approveRenewalVerificationRequest(mysqli $conn, int $requestId, int $reviewerId): void {
+    $stmt = $conn->prepare(
+        "UPDATE renewal_action_verification_requests
+         SET status = 'Approved', reviewer_user_id = ?, decided_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND status = 'Pending Verification'"
+    );
+    if (!$stmt) {
+        throw new RuntimeException('Unable to prepare renewal verification approval.');
+    }
+    $stmt->bind_param('ii', $reviewerId, $requestId);
+    if (!$stmt->execute() || $stmt->affected_rows !== 1) {
+        $stmt->close();
+        throw new RuntimeException('This renewal request is no longer pending verification.');
+    }
+    $stmt->close();
 }
 
 function renewalSettings($conn) {
@@ -309,10 +428,12 @@ function renewalCountQuery() {
 }
 
 function renewalRowQuery($conn) {
-    $undoHistorySelect = renewalUndoSchemaReady($conn)
+    $undoSchemaReady = renewalUndoSchemaReady($conn);
+    $paymentUndoFilter = $undoSchemaReady ? 'AND undone_at IS NULL' : '';
+    $undoHistorySelect = $undoSchemaReady
         ? "undo_candidate.id AS undo_history_id,"
         : 'NULL AS undo_history_id,';
-    $undoHistoryJoin = renewalUndoSchemaReady($conn)
+    $undoHistoryJoin = $undoSchemaReady
         ? "LEFT JOIN renewal_history undo_candidate ON undo_candidate.id = (
             SELECT candidate.id
             FROM renewal_history candidate
@@ -372,6 +493,7 @@ function renewalRowQuery($conn) {
                    SUM(amount_pending) AS total_amount_pending
             FROM renewal_history
             WHERE action_type IN ('Renew SIM', 'Reactivate SIM')
+              $paymentUndoFilter
             GROUP BY renewal_id
         ) payment_summary ON payment_summary.renewal_id = cr.id
         $undoHistoryJoin";
@@ -402,7 +524,7 @@ function renewalHistoryInsert($conn, $row, $action, $userId, $newStatus, $newVal
         reserveTransactionId($conn, (string) ($transaction ?? ''), 'renewal_history', $historyId);
     }
     $stmt->close();
-    return $success;
+    return $success ? $historyId : false;
 }
 
 function renewalLifecycle($conn, $settings = []) {

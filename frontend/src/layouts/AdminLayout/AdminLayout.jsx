@@ -781,6 +781,18 @@ const showCRM =
                     </NavLink>
                 )}
 
+                {canViewCustomerVerification && (
+                    <NavLink
+                        to="/customer-management/renewal-verification"
+                        className={({ isActive }) =>
+                            `nav-sub-item ${isActive ? 'active' : ''}`
+                        }
+                    >
+                        <ShieldCheck size={18} />
+                        <span>Renewal Verification</span>
+                    </NavLink>
+                )}
+
                 {canViewMyCustomerVerifications && (
                     <NavLink
                         to="/customer-management/my-verifications"

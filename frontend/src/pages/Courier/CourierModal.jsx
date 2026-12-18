@@ -157,6 +157,7 @@ const calculatePaymentTotals = (form) => {
     };
 };
 
+const DEFAULT_DELIVERY_STATE = 'Tamil Nadu';
 const initialDeliveryAddress = {
     delivery_recipient_name: '',
     delivery_mobile_no: '',
@@ -164,7 +165,7 @@ const initialDeliveryAddress = {
     delivery_address_line2: '',
     delivery_city: '',
     delivery_district: '',
-    delivery_state: '',
+    delivery_state: DEFAULT_DELIVERY_STATE,
     delivery_pincode: '',
     delivery_notes: ''
 };
@@ -708,7 +709,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             delivery_address_line2: person.delivery_address_line2 || '',
             delivery_city: person.delivery_city || person.location || '',
             delivery_district: person.delivery_district || '',
-            delivery_state: person.delivery_state || '',
+            delivery_state: person.delivery_state || DEFAULT_DELIVERY_STATE,
             delivery_pincode: person.delivery_pincode || person.pincode || ''
         });
         setSameAsCustomerDetailsAddress(
@@ -1396,7 +1397,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                 delivery_address_line2: editData.delivery_address_line2 || '',
                 delivery_city: editData.delivery_city || '',
                 delivery_district: editData.delivery_district || '',
-                delivery_state: editData.delivery_state || '',
+                delivery_state: editData.delivery_state || DEFAULT_DELIVERY_STATE,
                 delivery_pincode: editData.delivery_pincode || '',
                 delivery_notes: editData.delivery_notes || ''
             });
@@ -1450,7 +1451,8 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
             setNotes(savedDraft?.notes || '');
             setDeliveryAddress({
                 ...initialDeliveryAddress,
-                ...(savedDraft?.deliveryAddress || {})
+                ...(savedDraft?.deliveryAddress || {}),
+                delivery_state: savedDraft?.deliveryAddress?.delivery_state || DEFAULT_DELIVERY_STATE
             });
             setPaymentDetails({
                 ...initialCourierPayment,

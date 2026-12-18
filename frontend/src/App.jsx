@@ -124,6 +124,9 @@ import MyCustomerVerificationsPage
 import RenewalsPage
     from './pages/renewals/renewalspage';
 
+import RenewalActionVerificationPage
+    from './pages/renewals/RenewalActionVerificationPage';
+
 import SimLifecyclePage
     from './pages/simlifecycle/simlifecyclepage';
 
@@ -716,6 +719,18 @@ function App() {
                                 role={['Admin', 'Super Admin', 'super_admin']}
                             >
                                 <CustomerPaymentVerificationPage />
+                            </ProtectedRoute>
+                        }
+                    />
+
+                    <Route
+                        path="/customer-management/renewal-verification"
+                        element={
+                            <ProtectedRoute
+                                permission="customer_payment_verification.review"
+                                role={['Admin', 'Super Admin', 'super_admin']}
+                            >
+                                <RenewalActionVerificationPage />
                             </ProtectedRoute>
                         }
                     />
