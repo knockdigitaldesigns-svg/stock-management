@@ -14,6 +14,21 @@
     color: var(--danger-color);
 }
 
+.closure-customer-lookup-message,
+.closure-customer-lookup-error {
+    display: block;
+    margin-top: 0.35rem;
+    font-size: 0.78rem;
+}
+
+.closure-customer-lookup-message {
+    color: var(--text-secondary);
+}
+
+.closure-customer-lookup-error {
+    color: var(--danger-color, #dc2626);
+}
+
 .closure-workflow-form .form-actions {
     grid-column: 1 / -1;
     display: flex;

@@ -46,6 +46,7 @@ import CourierPage
 
 import ProtectedRoute
     from './components/ProtectedRoute/ProtectedRoute';
+import { useAuth } from './context/AuthContext';
 
 import RolesPermissionsPage
     from './pages/Settings/RolesPermissionsPage';
@@ -124,6 +125,12 @@ import MyCustomerVerificationsPage
 import RenewalsPage
     from './pages/renewals/renewalspage';
 
+import RenewalFollowupsPage
+    from './pages/renewals/RenewalFollowupsPage';
+
+import RenewalStatusPage
+    from './pages/renewals/RenewalStatusPage';
+
 import RenewalActionVerificationPage
     from './pages/renewals/RenewalActionVerificationPage';
 
@@ -150,6 +157,16 @@ import PaymentDetailsPart1Page
 import PaymentDetailsPart2Page
     from './pages/customers/paymentdetailspart2page';
 
+
+const DefaultLandingRoute = () => {
+    const { hasPermission } = useAuth();
+    const destination = hasPermission('crm_installations.view') &&
+        !hasPermission('dashboard.view')
+        ? '/crm/my-installations'
+        : '/dashboard';
+
+    return <Navigate to={destination} replace />;
+};
 
 function App() {
 
@@ -192,12 +209,7 @@ function App() {
 
                     <Route
                         index
-                        element={
-                            <Navigate
-                                to="/dashboard"
-                                replace
-                            />
-                        }
+                        element={<DefaultLandingRoute />}
                     />
 
 
@@ -749,6 +761,24 @@ function App() {
                         element={
                             <ProtectedRoute permission="customer_renewals.view">
                                 <RenewalsPage />
+                            </ProtectedRoute>
+                        }
+                    />
+
+                    <Route
+                        path="/customer-management/renewal-followups"
+                        element={
+                            <ProtectedRoute permission="renewal_followups.view">
+                                <RenewalFollowupsPage />
+                            </ProtectedRoute>
+                        }
+                    />
+
+                    <Route
+                        path="/customer-management/renewal-statuses"
+                        element={
+                            <ProtectedRoute permission="renewal_followup_statuses.view">
+                                <RenewalStatusPage />
                             </ProtectedRoute>
                         }
                     />

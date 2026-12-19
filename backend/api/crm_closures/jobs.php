@@ -45,9 +45,6 @@ $viewerRole = (string) ($roleStmt->get_result()->fetch_assoc()['role_name'] ?? '
 $roleStmt->close();
 $isSuperAdmin = isSuperAdminUser(null, $viewerRole);
 $installerFilter = $isSuperAdmin ? '' : ' AND cf.installation_person_user_id = ?';
-$customerFilter = $isSuperAdmin
-    ? ''
-    : " AND (cf.customer_id IS NULL OR cf.submission_status IN ('Installation In Progress', 'Customer Handoff Completed'))";
 
 $page = max(1, (int) ($_GET['page'] ?? 1));
 $pageSize = min(100, max(1, (int) ($_GET['page_size'] ?? 10)));
@@ -56,7 +53,6 @@ $countStmt = $conn->prepare(
      FROM crm_lead_closure_forms cf
      INNER JOIN crm_leads l ON l.id = cf.lead_id
      WHERE cf.submission_status IN ('Approved', 'Installation In Progress', 'Installation Completed', 'Customer Handoff Completed')
-       " . $customerFilter . "
        AND cf.installation_person_user_id IS NOT NULL" . $installerFilter
 );
 if (!$countStmt) {
@@ -78,7 +74,7 @@ $countStmt->close();
 $offset = ($page - 1) * $pageSize;
 
 $stmt = $conn->prepare(
-    "SELECT cf.id AS closure_id, cf.lead_id, cf.customer_id,
+    "SELECT cf.id AS closure_id, cf.lead_id, cf.platform_id, cf.customer_id,
             cf.customer_number, cf.username, cf.vehicle_type, cf.vehicle_number,
             cf.commitment_date, cf.location, cf.pincode, cf.device_type,
             cf.device_count, cf.amount, cf.amount_status,
@@ -99,7 +95,7 @@ $stmt = $conn->prepare(
                      NULLIF(TRIM(lead_owner.username), ''),
             '-') AS lead_owner_name,
             COALESCE(c.username, cf.username) AS customer_name,
-            COALESCE(c.primary_mobile_no, l.mobile_no) AS primary_mobile_no,
+            COALESCE(c.primary_mobile_no, NULLIF(cf.customer_number, ''), l.mobile_no) AS primary_mobile_no,
             c.secondary_mobile_no, c.location AS customer_location,
             c.pincode AS customer_pincode
      FROM crm_lead_closure_forms cf
@@ -114,7 +110,6 @@ $stmt = $conn->prepare(
      LEFT JOIN users closure_submitter ON closure_submitter.id = cf.submitted_by_user_id
      LEFT JOIN users lead_owner ON lead_owner.id = l.assigned_user_id
      WHERE cf.submission_status IN ('Approved', 'Installation In Progress', 'Installation Completed', 'Customer Handoff Completed')
-       " . $customerFilter . "
        AND cf.installation_person_user_id IS NOT NULL" . $installerFilter . "
      ORDER BY cf.installation_assigned_at DESC, cf.id DESC
      LIMIT ? OFFSET ?"
@@ -138,6 +133,8 @@ if (!$stmt->execute()) {
 $result = $stmt->get_result();
 $jobs = [];
 while ($row = $result->fetch_assoc()) {
+    $submittedVehicleNumbers = crmClosureParseVehicleNumbers($row['vehicle_number'] ?? '');
+    $rawVehicleNumber = strtoupper(trim((string) ($row['vehicle_number'] ?? '')));
     $deviceStmt = $conn->prepare(
         'SELECT item.id AS installation_device_id, item.device_sequence,
                 item.customer_id, customer.username AS customer_username,
@@ -180,6 +177,16 @@ while ($row = $result->fetch_assoc()) {
     while ($device = $deviceResult->fetch_assoc()) {
         $device['vehicle_type'] = $device['vehicle_type'] ?: $row['vehicle_type'];
         $device['device_type'] = $device['device_type'] ?: $row['device_type'];
+        $deviceSequence = (int) $device['device_sequence'];
+        if (
+            isset($submittedVehicleNumbers[$deviceSequence - 1]) &&
+            (
+                in_array((string) ($device['vehicle_number'] ?? ''), ['', $rawVehicleNumber], true) ||
+                strpos((string) ($device['vehicle_number'] ?? ''), ',') !== false
+            )
+        ) {
+            $device['vehicle_number'] = $submittedVehicleNumbers[$deviceSequence - 1];
+        }
         $devices[] = $device;
     }
     $deviceStmt->close();
@@ -195,7 +202,7 @@ while ($row = $result->fetch_assoc()) {
                 'installation_device_id' => null,
                 'device_sequence' => $sequence,
                 'installation_status' => $legacyDeviceCompleted ? 'Completed' : 'Pending',
-                'vehicle_number' => $sequence === 1 ? $row['vehicle_number'] : null,
+                'vehicle_number' => $submittedVehicleNumbers[$sequence - 1] ?? null,
                 'vehicle_type' => $row['vehicle_type'],
                 'device_type' => $row['device_type'],
                 'sale_amount' => $legacyDeviceCompleted ? $row['amount'] : null,

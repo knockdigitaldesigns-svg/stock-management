@@ -1,0 +1,131 @@
+.renewal-status-message {
+    margin-bottom: 1rem;
+}
+
+.renewal-status-card {
+    padding: 1rem;
+}
+
+.renewal-status-table-container {
+    margin: 0;
+}
+
+.renewal-status-table {
+    width: 100%;
+    min-width: 760px;
+    border-collapse: separate;
+    border-spacing: 0;
+}
+
+.renewal-status-table th,
+.renewal-status-table td {
+    padding: 0.8rem 0.9rem;
+    border-bottom: 1px solid var(--border-color);
+    text-align: left;
+    vertical-align: middle;
+}
+
+.renewal-status-table th {
+    background: #f3f7fc;
+    color: #64748b;
+    font-size: 0.78rem;
+}
+
+.renewal-status-table td {
+    font-size: 0.84rem;
+}
+
+.renewal-status-empty {
+    height: 110px;
+    color: #64748b;
+    text-align: center !important;
+}
+
+.renewal-status-state {
+    display: inline-flex;
+    padding: 0.25rem 0.55rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.renewal-status-state.active {
+    background: #dcfce7;
+    color: #166534;
+}
+
+.renewal-status-state.inactive {
+    background: #f1f5f9;
+    color: #64748b;
+}
+
+.renewal-status-color {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    color: #475569;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.78rem;
+}
+
+.renewal-status-color-swatch {
+    width: 18px;
+    height: 18px;
+    border: 1px solid rgba(15, 23, 42, 0.15);
+    border-radius: 50%;
+}
+
+.renewal-status-actions {
+    display: flex;
+    gap: 0.35rem;
+}
+
+.renewal-status-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+}
+
+.renewal-status-action.edit {
+    color: #2563eb;
+}
+
+.renewal-status-action.deactivate {
+    color: #d97706;
+}
+
+.renewal-status-action.activate {
+    color: #16a34a;
+}
+
+.renewal-status-form {
+    display: grid;
+    gap: 1rem;
+}
+
+.renewal-status-form .required {
+    color: #dc2626;
+}
+
+.renewal-status-color-input {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    min-height: 42px;
+}
+
+.renewal-status-color-input input {
+    width: 46px;
+    height: 38px;
+    padding: 2px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background: #fff;
+    cursor: pointer;
+}

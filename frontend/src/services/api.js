@@ -94,7 +94,7 @@ api.interceptors.response.use(
 
         if (isForbidden && !isAlreadyOnLoginPage) {
             const current = window.location.pathname;
-            if (!current.includes('/settings/') && !current.includes('/stock') && !current.includes('/outward') && !current.includes('/inward') && !current.includes('/dashboard') && !current.includes('/support')) {
+            if (!current.includes('/settings/') && !current.includes('/stock') && !current.includes('/outward') && !current.includes('/inward') && !current.includes('/dashboard') && !current.includes('/support') && !current.includes('/crm/my-installations')) {
                 window.location.href = '/dashboard';
             }
         }

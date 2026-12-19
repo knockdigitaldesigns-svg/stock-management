@@ -66,6 +66,8 @@ const CourierPage = () => {
             
             if (activeTab === 'pending') {
                 params.append('approval_status', 'Pending Approval');
+            } else if (activeTab === 'activate_later') {
+                params.append('activate_later', '1');
             } else if (approvalStatusFilter) {
                 params.append('approval_status', approvalStatusFilter);
             }
@@ -237,7 +239,7 @@ const CourierPage = () => {
                 </div>
             </div>
 
-            {/* Navigation Tabs (All vs Pending Approvals) */}
+            {/* Navigation Tabs */}
             <div className="tabs-container">
                 <button
                     className={`tab-btn ${activeTab === 'all' ? 'active' : ''}`}
@@ -254,6 +256,18 @@ const CourierPage = () => {
                         {pendingCount > 0 && activeTab !== 'pending' && (
                             <span className="badge badge-warning" style={{ marginLeft: '6px' }}>{pendingCount}</span>
                         )}
+                    </button>
+                )}
+                {(canApprove || canEdit) && (
+                    <button
+                        className={`tab-btn ${activeTab === 'activate_later' ? 'active' : ''}`}
+                        onClick={() => {
+                            setActiveTab('activate_later');
+                            updateFilter(setApprovalStatusFilter, '');
+                            updateFilter(setCourierStatusFilter, '');
+                        }}
+                    >
+                        Activate Later
                     </button>
                 )}
             </div>
@@ -470,13 +484,16 @@ const CourierPage = () => {
                                         </td>
                                         <td className="col-approval-status">
                                             <span className={`badge ${
+                                                row.activate_later ? 'badge-info' :
                                                 row.approval_status === 'Approved' ? 'badge-success' :
                                                 row.approval_status === 'Rejected' ? 'badge-danger' :
                                                 'badge-warning'
                                             }`}>
-                                                {row.requires_customer_verification && row.approval_status === 'Pending Approval'
+                                                {row.activate_later
+                                                    ? 'Activate Later'
+                                                    : (row.requires_customer_verification && row.approval_status === 'Pending Approval'
                                                     ? 'Pending Verification'
-                                                    : (row.approval_status || 'Pending Approval')}
+                                                    : (row.approval_status || 'Pending Approval'))}
                                             </span>
                                         </td>
                                         <td className="col-requested-by">
@@ -552,7 +569,17 @@ const CourierPage = () => {
                                                 )}
 
                                                 {/* Edit Icon (For pending, rejected, and approved requests) */}
-                                                {(row.approval_status === 'Approved' ? canEdit || canApprove : canEdit) && !(
+                                                {row.activate_later && (canEdit || canApprove) && (
+                                                    <button
+                                                        type="button"
+                                                        className="courier-action-btn edit"
+                                                        title="Edit customer details and submit for verification"
+                                                        onClick={() => setEditTarget(row)}
+                                                    >
+                                                        <Edit size={16} />
+                                                    </button>
+                                                )}
+                                                {!row.activate_later && (row.approval_status === 'Approved' ? canEdit || canApprove : canEdit) && !(
                                                     row.requires_customer_verification && row.approval_status === 'Rejected'
                                                 ) && (
                                                     <button
@@ -618,6 +645,7 @@ const CourierPage = () => {
                 <CourierModal
                     isOpen={Boolean(editTarget)}
                     editData={editTarget}
+                    activateLaterEdit={Boolean(editTarget?.activate_later)}
                     onClose={() => setEditTarget(null)}
                     onSuccess={fetchRequests}
                 />
@@ -671,7 +699,7 @@ const CourierPage = () => {
                                 {hasCustomerWorkflow && <div className="card p-3 mb-3 border bg-light">
                                     <h6 className="font-weight-bold text-primary mb-2">1. CUSTOMER INFORMATION</h6>
                                     <div className="row g-2 small">
-                                        <div className="col-md-6"><strong>Username:</strong> {s1.username || viewTarget.recipient_name || '-'}</div>
+                                        <div className="col-md-6"><strong>Username:</strong> {s1.username || (viewTarget.activate_later ? 'Not added yet' : viewTarget.recipient_name || '-')}</div>
                                         <div className="col-md-6"><strong>Primary Mobile:</strong> {s1.primary_mobile_no || '-'}</div>
                                         <div className="col-md-6"><strong>Secondary Mobile:</strong> {s1.secondary_mobile_no || '-'}</div>
                                         <div className="col-md-6"><strong>Email:</strong> {s1.email || '-'}</div>

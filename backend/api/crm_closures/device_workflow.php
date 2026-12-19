@@ -62,15 +62,14 @@ function crmClosureEnsureDeviceRows($conn, array $closure): void {
     if (!$insert) {
         throw new RuntimeException('Unable to prepare per-device installation rows: ' . $conn->error);
     }
+    $vehicleNumbers = crmClosureParseVehicleNumbers($closure['vehicle_number'] ?? '');
+    $rawVehicleNumber = strtoupper(trim((string) ($closure['vehicle_number'] ?? '')));
     $vehicleNumber = '';
     $vehicleTypeValue = $vehicleTypeId ?? 0;
     $deviceTypeValue = $deviceTypeId ?? 0;
     $saleAmount = (float) ($closure['amount'] ?? 0) / $deviceCount;
     for ($sequence = 1; $sequence <= $deviceCount; $sequence++) {
-        $vehicleNumber = $sequence === 1 ? trim((string) ($closure['vehicle_number'] ?? '')) : '';
-        if (mb_strlen($vehicleNumber) > 30) {
-            $vehicleNumber = '';
-        }
+        $vehicleNumber = $vehicleNumbers[$sequence - 1] ?? '';
         $insert->bind_param(
             'iisiid',
             $closureId,
@@ -87,6 +86,29 @@ function crmClosureEnsureDeviceRows($conn, array $closure): void {
         }
     }
     $insert->close();
+
+    if (count($vehicleNumbers) > 1) {
+        $repair = $conn->prepare(
+            "UPDATE crm_closure_installation_devices
+             SET vehicle_number = NULLIF(?, '')
+             WHERE closure_id = ? AND device_sequence = ?
+               AND installation_status = 'Pending'
+               AND (vehicle_number IS NULL OR vehicle_number = '' OR vehicle_number = ? OR vehicle_number LIKE '%,%')"
+        );
+        if (!$repair) {
+            throw new RuntimeException('Unable to prepare per-device vehicle number repair: ' . $conn->error);
+        }
+        for ($sequence = 1; $sequence <= min($deviceCount, count($vehicleNumbers)); $sequence++) {
+            $vehicleNumber = $vehicleNumbers[$sequence - 1];
+            $repair->bind_param('siis', $vehicleNumber, $closureId, $sequence, $rawVehicleNumber);
+            if (!$repair->execute()) {
+                $error = $repair->error;
+                $repair->close();
+                throw new RuntimeException('Unable to repair per-device vehicle numbers: ' . $error);
+            }
+        }
+        $repair->close();
+    }
 }
 
 function crmClosureCompleteMultiDevice(
@@ -205,7 +227,7 @@ function crmClosureCompleteMultiDevice(
     }
     $platformStmt->close();
 
-    $primaryMobile = trim((string) ($data->mobile_no ?? $closure['mobile_no']));
+    $primaryMobile = trim((string) ($data->mobile_no ?? $closure['customer_number'] ?? $closure['mobile_no']));
     $secondaryMobile = trim((string) ($closure['alternate_mobile_no'] ?? ''));
     $email = trim((string) ($closure['email'] ?? ''));
     $pincode = trim((string) $closure['pincode']);
@@ -447,6 +469,22 @@ function crmClosureCompleteMultiDevice(
         }
         $customerId = (int) ($sameOrderCustomer->get_result()->fetch_assoc()['id'] ?? 0);
         $sameOrderCustomer->close();
+    }
+    if ($customerId <= 0) {
+        $customerMatch = crmClosureFindCustomerMatch(
+            $conn,
+            $platformId,
+            $username,
+            $primaryMobile,
+            true
+        );
+        if ($customerMatch['conflict']) {
+            throw new DomainException($customerMatch['message']);
+        }
+        if ($customerMatch['customer']) {
+            $customerId = (int) $customerMatch['customer']['id'];
+            $username = (string) $customerMatch['customer']['username'];
+        }
     }
     $creatorUserId = (int) ($closure['created_by_user_id'] ?? 0);
     if ($creatorUserId <= 0) {

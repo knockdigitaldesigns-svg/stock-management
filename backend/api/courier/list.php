@@ -87,6 +87,14 @@ if (($courierTo = trim((string)($_GET['courier_to_person'] ?? ''))) !== '') {
     $types .= 's';
 }
 
+if (filter_var($_GET['activate_later'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+    $where[] = "cr.courier_to_person = 'Customer'
+        AND cr.is_new_customer = 1
+        AND cr.courier_status = 'Reached'
+        AND JSON_UNQUOTE(JSON_EXTRACT(cr.new_customer_data, '$.activate_later')) = 'true'
+        AND JSON_EXTRACT(cr.new_customer_data, '$._verification.submission_id') IS NULL";
+}
+
 // Dealer filter
 if (($dealerId = filter_input(INPUT_GET, 'dealer_id', FILTER_VALIDATE_INT)) !== false && $dealerId) {
     $where[] = 'cr.dealer_id = ?';
@@ -129,7 +137,11 @@ $sql = "
         c.username AS customer_name,
         c.status AS customer_status,
         CASE 
-            WHEN cr.is_new_customer = 1 THEN COALESCE(c.username, JSON_UNQUOTE(JSON_EXTRACT(cr.new_customer_data, '$.step1.username')), 'New Customer')
+            WHEN cr.is_new_customer = 1 THEN COALESCE(
+                NULLIF(c.username, ''),
+                NULLIF(JSON_UNQUOTE(JSON_EXTRACT(cr.new_customer_data, '$.step1.username')), ''),
+                'New Customer'
+            )
             WHEN cr.courier_to_person = 'Technician' THEN tech.technician_name 
             WHEN cr.courier_to_person = 'Customer' THEN c.username
             ELSE dl.dealer_name 
@@ -282,6 +294,9 @@ if ($result) {
         $row['request_code'] = 'CR-' . str_pad((string)$row['id'], 4, '0', STR_PAD_LEFT);
         $workflowData = json_decode((string) ($row['new_customer_data'] ?? ''), true);
         $row['requires_customer_verification'] = !empty($workflowData['_verification']['submission_id']);
+        $row['activate_later'] = !empty($workflowData['activate_later'])
+            && ($row['courier_status'] ?? '') === 'Reached'
+            && !$row['requires_customer_verification'];
         $requests[] = $row;
     }
 }

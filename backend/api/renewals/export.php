@@ -1,6 +1,5 @@
 <?php
 require_once __DIR__ . '/common.php';
-
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') sendResponse(false, 'Method not allowed', [], [], 405);
 requirePermission('customer_renewals.view');
@@ -8,10 +7,11 @@ requirePermission('customer_renewals.view');
 $conn = (new Database())->getConnection();
 if (!$conn) sendResponse(false, 'Database connection failed.', [], [], 500);
 ensureRenewalTables($conn);
+$assigneeId = renewalListAssigneeId($conn, $_GET);
 
 $page = max(1, (int)($_GET['page'] ?? 1));
 $pageSize = min(500, max(1, (int)($_GET['page_size'] ?? 500)));
-$filterQuery = renewalListFilters($_GET);
+$filterQuery = renewalListFilters($_GET, $assigneeId);
 $condition = $filterQuery['condition'];
 $params = $filterQuery['params'];
 $types = $filterQuery['types'];

@@ -147,6 +147,8 @@ try {
 
     $verificationSubmissionId = 0;
     if ($courierStatus === 'Reached' && ($rows[0]['courier_to_person'] ?? '') === 'Customer') {
+        $firstWorkflow = json_decode((string) ($rows[0]['new_customer_data'] ?? ''), true);
+        $activateLater = !empty($rows[0]['is_new_customer']) && !empty($firstWorkflow['activate_later']);
         foreach ($rows as $row) {
             $stored = json_decode((string) ($row['new_customer_data'] ?? ''), true);
             $verificationSubmissionId = max(
@@ -154,7 +156,7 @@ try {
                 (int) ($stored['_verification']['submission_id'] ?? 0)
             );
         }
-        if ($verificationSubmissionId <= 0) {
+        if (!$activateLater && $verificationSubmissionId <= 0) {
             $submitterUserId = (int) ($rows[0]['requested_by_user_id'] ?? 0);
             $verificationSubmissionId = createCourierCustomerVerification(
                 $conn,

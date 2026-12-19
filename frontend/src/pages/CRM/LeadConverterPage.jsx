@@ -24,6 +24,7 @@ const emptyForm = {
     amount: '',
     amount_status: ''
 };
+const emptyCustomerLookup = { status: 'idle', username: '', usernames: [], conflict: false, message: '' };
 
 const formatSaleAmount = (amount) => `₹${Number(amount).toLocaleString('en-IN', {
     minimumFractionDigits: 2,
@@ -41,6 +42,7 @@ const LeadConverterPage = () => {
     const [deviceTypePrices, setDeviceTypePrices] = useState({});
     const [selectedLead, setSelectedLead] = useState(null);
     const [form, setForm] = useState(emptyForm);
+    const [customerLookup, setCustomerLookup] = useState(emptyCustomerLookup);
     const [notifications, setNotifications] = useState([]);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -110,6 +112,7 @@ const LeadConverterPage = () => {
             amount: selectedPrice ? String(Number(selectedPrice.amount) * deviceCount) : '',
             amount_status: lead.amount_status || ''
         });
+        setCustomerLookup(emptyCustomerLookup);
         setMessage('');
         setError('');
     }, [deviceTypePrices]);
@@ -123,6 +126,59 @@ const LeadConverterPage = () => {
         window.addEventListener('crm:lead-updated', refresh);
         return () => window.removeEventListener('crm:lead-updated', refresh);
     }, [loadData]);
+
+    useEffect(() => {
+        if (!selectedLead || !form.platform_id) return undefined;
+        const username = form.username.trim();
+        const mobile = String(form.customer_number || '').trim();
+        if (!/^\d{10}$/.test(mobile)) return undefined;
+
+        let active = true;
+        const timer = setTimeout(async () => {
+            setCustomerLookup({ ...emptyCustomerLookup, status: 'loading' });
+            try {
+                const response = await api.get('/crm_closures/customer_lookup.php', {
+                    params: {
+                        platform_id: form.platform_id,
+                        username,
+                        mobile_no: mobile
+                    }
+                });
+                if (!response.data?.success) {
+                    throw new Error(response.data?.message || 'Unable to check existing customer details.');
+                }
+                if (!active) return;
+                const data = response.data.data || {};
+                const matchedUsername = String(data.username || '');
+                if (matchedUsername && matchedUsername !== username) {
+                    setForm((current) => (
+                        current.platform_id === form.platform_id && current.username.trim() === username
+                            ? { ...current, username: matchedUsername }
+                            : current
+                    ));
+                }
+                setCustomerLookup({
+                    status: data.conflict ? 'conflict' : (data.customer_found ? 'matched' : 'idle'),
+                    username: matchedUsername,
+                    usernames: Array.isArray(data.usernames) ? data.usernames : [],
+                    conflict: Boolean(data.conflict),
+                    message: String(data.message || '')
+                });
+            } catch (err) {
+                if (active) {
+                    setCustomerLookup({
+                        ...emptyCustomerLookup,
+                        status: 'error',
+                        message: err.response?.data?.message || err.message || 'Unable to check existing customer details.'
+                    });
+                }
+            }
+        }, 300);
+        return () => {
+            active = false;
+            clearTimeout(timer);
+        };
+    }, [selectedLead, form.platform_id, form.username, form.customer_number]);
 
     useEffect(() => {
         const requestedLeadId = Number(location.state?.leadId || 0);
@@ -167,7 +223,7 @@ const LeadConverterPage = () => {
 
     const submit = async (event) => {
         event.preventDefault();
-        if (!selectedLead || saving) return;
+        if (!selectedLead || saving || customerLookup.conflict || customerLookup.status === 'loading') return;
         const confirmed = await confirm({
             title: 'Submit for Approval',
             message: `Submit the conversion form for ${selectedLead.lead_name} for approval?`,
@@ -255,18 +311,68 @@ const LeadConverterPage = () => {
                     <form className="closure-workflow-form" onSubmit={submit}>
                         <label className="form-group">
                             <span>Platform <b>*</b></span>
-                            <select className="form-control" required value={form.platform_id} onChange={(event) => setForm((old) => ({ ...old, platform_id: event.target.value }))}>
+                            <select className="form-control" required value={form.platform_id} onChange={(event) => {
+                                setCustomerLookup(emptyCustomerLookup);
+                                setForm((old) => ({ ...old, platform_id: event.target.value }));
+                            }}>
                                 <option value="">Select active platform</option>
                                 {platforms.map((platform) => <option key={platform.id} value={platform.id}>{platform.platform_name}</option>)}
                             </select>
                         </label>
                         <label className="form-group">
                             <span>Username <b>*</b></span>
-                            <input className="form-control" required maxLength="100" pattern="[A-Za-z0-9._-]+" value={form.username} onChange={(event) => setForm((old) => ({ ...old, username: event.target.value }))} />
+                            <input className="form-control" required maxLength="100" pattern="[A-Za-z0-9._-]+" value={form.username} onChange={(event) => {
+                                setCustomerLookup(emptyCustomerLookup);
+                                setForm((old) => ({ ...old, username: event.target.value }));
+                            }} />
+                            {customerLookup.usernames.length > 0 && (
+                                <>
+                                    <small>Existing usernames for this mobile number (or enter a new username):</small>
+                                    <select
+                                        className="form-control"
+                                        value={customerLookup.usernames.some((name) => name.toLowerCase() === form.username.trim().toLowerCase())
+                                            ? form.username
+                                            : ''}
+                                        onChange={(event) => {
+                                            setCustomerLookup({ ...emptyCustomerLookup, status: 'loading' });
+                                            setForm((old) => ({ ...old, username: event.target.value }));
+                                        }}
+                                    >
+                                        <option value="">Select matching username</option>
+                                        {customerLookup.usernames.map((name) => <option key={name} value={name}>{name}</option>)}
+                                    </select>
+                                </>
+                            )}
+                            {customerLookup.status === 'loading' && <small role="status">Checking this platform's customer records...</small>}
+                            {customerLookup.message && (
+                                <small
+                                    role={customerLookup.conflict || customerLookup.status === 'error' ? 'alert' : 'status'}
+                                    className={customerLookup.conflict || customerLookup.status === 'error'
+                                        ? 'closure-customer-lookup-error'
+                                        : 'closure-customer-lookup-message'}
+                                >
+                                    {customerLookup.message}
+                                </small>
+                            )}
                         </label>
                         <label className="form-group">
-                            <span>Customer Number</span>
-                            <input className="form-control" maxLength="50" value={form.customer_number} onChange={(event) => setForm((old) => ({ ...old, customer_number: event.target.value }))} />
+                            <span>Customer Mobile Number <b>*</b></span>
+                            <input
+                                className="form-control"
+                                type="tel"
+                                required
+                                inputMode="numeric"
+                                pattern="[0-9]{10}"
+                                maxLength="10"
+                                value={form.customer_number}
+                                onChange={(event) => {
+                                    setCustomerLookup(emptyCustomerLookup);
+                                    setForm((old) => ({
+                                        ...old,
+                                        customer_number: event.target.value.replace(/\D/g, '').slice(0, 10)
+                                    }));
+                                }}
+                            />
                         </label>
                         <label className="form-group">
                             <span>Vehicle Type <b>*</b></span>
@@ -276,8 +382,15 @@ const LeadConverterPage = () => {
                             </select>
                         </label>
                         <label className="form-group">
-                            <span>Vehicle Number <b>*</b></span>
-                            <input className="form-control" required maxLength="30" value={form.vehicle_number} onChange={(event) => setForm((old) => ({ ...old, vehicle_number: event.target.value.toUpperCase() }))} />
+                            <span>Vehicle Number{Number(form.device_count) > 1 ? 's (comma-separated in device order)' : ''} <b>*</b></span>
+                            <input
+                                className="form-control"
+                                required
+                                maxLength={Number(form.device_count) > 1 ? 50 : 30}
+                                value={form.vehicle_number}
+                                onChange={(event) => setForm((old) => ({ ...old, vehicle_number: event.target.value.toUpperCase() }))}
+                                placeholder={Number(form.device_count) > 1 ? 'Example: TN83HD7365, TN92CJ3728' : ''}
+                            />
                         </label>
                         <label className="form-group">
                             <span>Commitment Date <b>*</b></span>
@@ -376,7 +489,7 @@ const LeadConverterPage = () => {
                         </label>
                         <div className="form-actions">
                             <button type="button" className="btn btn-outline" onClick={() => setSelectedLead(null)}>Cancel</button>
-                            <button type="submit" className="btn btn-primary" disabled={saving || platforms.length === 0 || !form.sale_amount_id}>
+                            <button type="submit" className="btn btn-primary" disabled={saving || customerLookup.conflict || customerLookup.status === 'loading' || platforms.length === 0 || !form.sale_amount_id}>
                                 <Check size={16} /> {saving ? 'Submitting...' : 'Submit for Approval'}
                             </button>
                         </div>

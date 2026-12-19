@@ -119,7 +119,7 @@ const MyCustomerVerificationsPage = () => {
             }
             if (requestId !== requestSequence.current) return;
             const rows = response.data.data?.submissions || [];
-            setSubmissions([...new Map(rows.map((item) => [Number(item.id), item])).values()]);
+            setSubmissions([...new Map(rows.map((item) => [item.row_key || `customer-${item.id}`, item])).values()]);
             setStatusCounts({
                 Draft: Number(response.data.data?.status_counts?.Draft || 0),
                 'Pending Verification': Number(response.data.data?.status_counts?.['Pending Verification'] || 0),
@@ -291,10 +291,14 @@ const MyCustomerVerificationsPage = () => {
         }
     };
 
-    const viewDetails = async (id) => {
+    const viewDetails = async (item) => {
+        if (item?.is_renewal_verification) {
+            setSelected(item);
+            return;
+        }
         try {
             setError('');
-            const response = await api.get('/customers/verification/own_details.php', { params: { id } });
+            const response = await api.get('/customers/verification/own_details.php', { params: { id: item.id } });
             if (!response.data?.success) {
                 throw new Error(response.data?.message || 'Failed to load submission details.');
             }
@@ -302,6 +306,19 @@ const MyCustomerVerificationsPage = () => {
         } catch (loadError) {
             setError(loadError.response?.data?.message || loadError.message || 'Failed to load submission details.');
         }
+    };
+
+    const resumeRenewalVerification = (item) => {
+        navigate('/customer-management/renewals', {
+            state: {
+                renewalVerificationResubmit: {
+                    requestId: item.renewal_request_id,
+                    renewalId: item.renewal_id,
+                    requestType: item.renewal_request_type,
+                    payload: item.renewal_payload || {}
+                }
+            }
+        });
     };
 
     const closeDeleteModal = () => {
@@ -424,6 +441,7 @@ const MyCustomerVerificationsPage = () => {
                     <option value="customer_payment">Customer Payment</option>
                     <option value="vehicle_replacement">Vehicle Replacement</option>
                     <option value="courier">Courier Request</option>
+                    <option value="renewal_action">Renewal Action</option>
                 </select>
             </div>
             <div className="verification-table-card my-verification-table-card">
@@ -447,7 +465,7 @@ const MyCustomerVerificationsPage = () => {
                     </thead>
                     <tbody>
                         {submissions.map((item) => (
-                            <tr key={item.id}>
+                            <tr key={item.row_key || `customer-${item.id}`}>
                                 <td>{item.submission_type || 'Customer Payment'}</td>
                                 <td>{item.customer_name}</td>
                                 <td>{item.primary_mobile_no || '—'}</td>
@@ -483,11 +501,17 @@ const MyCustomerVerificationsPage = () => {
                                         </>
                                     ) : (
                                         <>
-                                            <button type="button" className="btn btn-secondary" onClick={() => viewDetails(item.id)}>
+                                            <button type="button" className="btn btn-secondary" onClick={() => viewDetails(item)}>
                                                 <Eye size={16} /> View Details
                                             </button>
+                                            {item.status === 'Rejected' && item.is_renewal_verification && (
+                                                <button type="button" className="btn btn-secondary" onClick={() => resumeRenewalVerification(item)}>
+                                                    <RotateCcw size={16} /> Edit &amp; Resubmit
+                                                </button>
+                                            )}
                                             {item.status === 'Rejected'
-                                                && item.submission_type !== 'Courier Request' && (
+                                                && item.submission_type !== 'Courier Request'
+                                                && !item.is_renewal_verification && (
                                                 <button type="button" className="btn btn-secondary" onClick={() => resumeDraft(item.id)}>
                                                     <RotateCcw size={16} /> Correct &amp; Resubmit
                                                 </button>
@@ -545,7 +569,34 @@ const MyCustomerVerificationsPage = () => {
                                 </div>
                             )}
                         </div>
-                        {detailSections.map(([key, title]) => {
+                        {selected.is_renewal_verification ? (
+                            <>
+                                <section className="verification-section">
+                                    <h3>Renewal Details</h3>
+                                    <dl>
+                                        <div><dt>Renewal ID</dt><dd>{selected.renewal_id}</dd></div>
+                                        <div><dt>Action</dt><dd>{selected.renewal_action_type}</dd></div>
+                                        <div><dt>Customer</dt><dd>{selected.customer_name}</dd></div>
+                                        <div><dt>Vehicle Number</dt><dd>{selected.vehicle_numbers?.join(', ') || '—'}</dd></div>
+                                    </dl>
+                                </section>
+                                <section className="verification-section">
+                                    <h3>Requested Renewal Values</h3>
+                                    <dl>
+                                        {Object.entries(selected.renewal_payload || {})
+                                            .filter(([field]) => !['renewal_id', 'action_type'].includes(field))
+                                            .map(([field, value]) => (
+                                                <div key={field}>
+                                                    <dt>{field.replaceAll('_', ' ')}</dt>
+                                                    <dd>{value && typeof value === 'object'
+                                                        ? <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(value, null, 2)}</pre>
+                                                        : formatValue(value)}</dd>
+                                                </div>
+                                            ))}
+                                    </dl>
+                                </section>
+                            </>
+                        ) : detailSections.map(([key, title]) => {
                             const sectionData = getSectionData(selected.submission_data || {}, key);
                             if (!sectionData || (Array.isArray(sectionData) && sectionData.length === 0)) return null;
                             const entries = Array.isArray(sectionData) ? sectionData : [sectionData];

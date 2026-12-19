@@ -257,7 +257,7 @@ try {
     }
     $platformStmt->close();
 
-    $primaryMobile = trim((string) ($data->mobile_no ?? $closure['mobile_no']));
+    $primaryMobile = trim((string) ($data->mobile_no ?? $closure['customer_number'] ?? $closure['mobile_no']));
     $secondaryMobile = trim((string) ($closure['alternate_mobile_no'] ?? ''));
     $email = trim((string) ($closure['email'] ?? ''));
     $pincode = trim((string) $closure['pincode']);
@@ -329,23 +329,20 @@ try {
     }
     $validityStmt->close();
 
-    $duplicateStmt = $conn->prepare(
-        'SELECT id FROM customers
-         WHERE platform_id = ? AND LOWER(TRIM(username)) = LOWER(TRIM(?))
-         LIMIT 1 FOR UPDATE'
+    $customerMatch = crmClosureFindCustomerMatch(
+        $conn,
+        $platformId,
+        $username,
+        $primaryMobile,
+        true
     );
-    if (!$duplicateStmt) {
-        throw new RuntimeException('Unable to prepare customer duplicate check: ' . $conn->error);
+    if ($customerMatch['conflict']) {
+        throw new DomainException($customerMatch['message']);
     }
-    $duplicateStmt->bind_param('is', $platformId, $username);
-    if (!$duplicateStmt->execute()) {
-        throw new RuntimeException('Unable to check for an existing customer: ' . $duplicateStmt->error);
+    $existingCustomer = $customerMatch['customer'];
+    if ($existingCustomer) {
+        $username = (string) $existingCustomer['username'];
     }
-    if ($duplicateStmt->get_result()->num_rows > 0) {
-        $duplicateStmt->close();
-        throw new DomainException('A Customer Management record already uses this username. Resolve it before retrying the handoff.');
-    }
-    $duplicateStmt->close();
 
     $assignedPersonType = (string) $closure['installation_person_type'];
     $assignedPersonId = (int) $closure['installation_person_id'];
@@ -485,32 +482,36 @@ try {
     }
     $markCompleted->close();
 
-    $customerStmt = $conn->prepare(
-        "INSERT INTO customers
-            (platform_id, username, primary_mobile_no, secondary_mobile_no, email, location, pincode, status)
-         VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, 'Active')"
-    );
-    if (!$customerStmt) {
-        throw new RuntimeException('Unable to prepare Customer Management handoff: ' . $conn->error);
-    }
     $location = (string) $closure['location'];
-    $customerStmt->bind_param('issssss', $platformId, $username, $primaryMobile, $secondaryMobile, $email, $location, $pincode);
-    if (!$customerStmt->execute()) {
-        throw new RuntimeException('Unable to create Customer Management record: ' . $customerStmt->error);
+    if ($existingCustomer) {
+        $customerId = (int) $existingCustomer['id'];
+    } else {
+        $customerStmt = $conn->prepare(
+            "INSERT INTO customers
+                (platform_id, username, primary_mobile_no, secondary_mobile_no, email, location, pincode, status)
+             VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, 'Active')"
+        );
+        if (!$customerStmt) {
+            throw new RuntimeException('Unable to prepare Customer Management handoff: ' . $conn->error);
+        }
+        $customerStmt->bind_param('issssss', $platformId, $username, $primaryMobile, $secondaryMobile, $email, $location, $pincode);
+        if (!$customerStmt->execute()) {
+            throw new RuntimeException('Unable to create Customer Management record: ' . $customerStmt->error);
+        }
+        $customerId = (int) $conn->insert_id;
+        $customerStmt->close();
+        writeCreatedFields($conn, $customerId, 'Customer', [
+            'platform_id' => $platformId,
+            'username' => $username,
+            'primary_mobile_no' => $primaryMobile,
+            'secondary_mobile_no' => $secondaryMobile ?: null,
+            'email' => $email ?: null,
+            'location' => $location,
+            'pincode' => $pincode,
+            'status' => 'Active',
+            'crm_lead_id' => (int) $closure['lead_id']
+        ], $currentUser);
     }
-    $customerId = (int) $conn->insert_id;
-    $customerStmt->close();
-    writeCreatedFields($conn, $customerId, 'Customer', [
-        'platform_id' => $platformId,
-        'username' => $username,
-        'primary_mobile_no' => $primaryMobile,
-        'secondary_mobile_no' => $secondaryMobile ?: null,
-        'email' => $email ?: null,
-        'location' => $location,
-        'pincode' => $pincode,
-        'status' => 'Active',
-        'crm_lead_id' => (int) $closure['lead_id']
-    ], $currentUser);
 
     $vehicleStmt = $conn->prepare(
         'INSERT INTO customer_vehicle_details

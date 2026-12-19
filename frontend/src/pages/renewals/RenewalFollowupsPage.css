@@ -1,0 +1,267 @@
+.renewal-followup-message {
+    margin-bottom: 1rem;
+}
+
+.renewal-followups-card {
+    padding: 1rem;
+}
+
+.renewal-followup-filters {
+    display: grid;
+    grid-template-columns: minmax(220px, 2fr) minmax(180px, 1fr) auto;
+    align-items: end;
+    gap: 1rem;
+    padding-bottom: 1rem;
+}
+
+.renewal-followup-filter-actions,
+.renewal-followup-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.renewal-followup-actions .btn {
+    padding: 0.4rem 0.55rem;
+    font-size: 0.75rem;
+    white-space: nowrap;
+}
+
+.renewal-followup-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.75rem;
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+}
+
+.renewal-followup-tabs {
+    display: flex;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+    overflow-x: auto;
+}
+
+.renewal-followup-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.55rem 0.8rem;
+    border: 1px solid var(--border-color);
+    border-radius: 0.5rem;
+    background: #fff;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 0.82rem;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.renewal-followup-tab span {
+    display: inline-grid;
+    min-width: 1.4rem;
+    height: 1.4rem;
+    place-items: center;
+    border-radius: 999px;
+    background: #f1f5f9;
+    color: #475569;
+    font-size: 0.72rem;
+    font-weight: 600;
+}
+
+.renewal-followup-tab.active {
+    border-color: var(--primary-color, #2563eb);
+    background: #eff6ff;
+    color: var(--primary-color, #2563eb);
+}
+
+.renewal-followup-tab.active span {
+    background: var(--primary-color, #2563eb);
+    color: #fff;
+}
+
+.renewal-followup-table-container {
+    margin: 0;
+}
+
+.renewal-followup-table {
+    width: 100%;
+    min-width: 1080px;
+    border-collapse: separate;
+    border-spacing: 0;
+}
+
+.renewal-followup-table th,
+.renewal-followup-table td {
+    padding: 0.75rem;
+    border-bottom: 1px solid var(--border-color);
+    text-align: left;
+    vertical-align: middle;
+}
+
+.renewal-followup-table th {
+    background: #f3f7fc;
+    color: #64748b;
+    font-size: 0.75rem;
+    white-space: nowrap;
+}
+
+.renewal-followup-table td {
+    font-size: 0.82rem;
+}
+
+.renewal-followup-table td > strong,
+.renewal-followup-table td > small {
+    display: block;
+}
+
+.renewal-followup-table td > small {
+    margin-top: 0.2rem;
+    color: var(--text-secondary);
+}
+
+.renewal-followup-status {
+    display: inline-flex;
+    padding: 0.25rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid var(--renewal-followup-status-color, #64748b);
+    color: var(--renewal-followup-status-color, #64748b);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.renewal-followup-status.inactive {
+    border-color: #94a3b8;
+    background: #f1f5f9;
+    color: #64748b;
+}
+
+.renewal-followup-status-cell {
+    display: grid;
+    justify-items: start;
+    gap: 0.2rem;
+}
+
+.renewal-followup-status-cell small {
+    color: var(--text-secondary);
+    font-size: 0.72rem;
+}
+
+.renewal-followup-not-started {
+    color: #64748b;
+    font-size: 0.8rem;
+}
+
+.renewal-followup-remarks {
+    min-width: 180px;
+    max-width: 260px;
+    white-space: pre-wrap;
+}
+
+.renewal-followup-date,
+.renewal-followup-assignee {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    white-space: nowrap;
+}
+
+.renewal-followup-empty {
+    padding: 2rem;
+    color: #64748b;
+    text-align: center;
+}
+
+.renewal-followup-modal-customer {
+    display: grid;
+    gap: 0.25rem;
+    margin-bottom: 1rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--border-color);
+    border-radius: 0.5rem;
+    background: #f8fafc;
+}
+
+.renewal-followup-modal-customer span {
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
+.renewal-followup-form {
+    display: grid;
+    gap: 1rem;
+}
+
+.renewal-followup-form .required {
+    color: #dc2626;
+}
+
+.renewal-followup-schedule {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+}
+
+.renewal-followup-resolved-note {
+    grid-column: 1 / -1;
+    margin: 0;
+    color: #475569;
+    font-size: 0.82rem;
+}
+
+.renewal-followup-history {
+    display: grid;
+    gap: 0.75rem;
+    padding-left: 1.5rem;
+}
+
+.renewal-followup-history li {
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--border-color);
+    border-radius: 0.5rem;
+}
+
+.renewal-followup-history-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+}
+
+.renewal-followup-history-status {
+    display: block;
+    color: var(--renewal-followup-status-color, #64748b);
+}
+
+.renewal-followup-history-heading small {
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+}
+
+.renewal-followup-history time,
+.renewal-followup-history small {
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+}
+
+.renewal-followup-history p {
+    margin: 0.6rem 0;
+    white-space: pre-wrap;
+}
+
+@media (max-width: 760px) {
+    .renewal-followup-filters,
+    .renewal-followup-schedule {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .renewal-followup-filter-actions {
+        justify-content: flex-start;
+    }
+
+    .renewal-followup-history-heading {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+}

@@ -214,6 +214,18 @@ function crmClosureLeadForUpdate($conn, $leadId, $userId, $canViewAll) {
     return $lead;
 }
 
+function crmClosureParseVehicleNumbers($value): array {
+    $value = trim((string) $value);
+    if ($value === '') {
+        return [];
+    }
+
+    return array_map(
+        static fn (string $number): string => strtoupper(trim($number)),
+        explode(',', $value)
+    );
+}
+
 function crmClosureSnapshot(array $data): array {
     return [
         'platform_id' => (int) ($data['platform_id'] ?? 0),
@@ -713,5 +725,143 @@ function crmClosureIsActiveMasterValue($conn, $table, $column, $value) {
     $exists = $stmt->get_result()->num_rows > 0;
     $stmt->close();
     return $exists;
+}
+
+function crmClosureFindCustomerMatch(
+    mysqli $conn,
+    int $platformId,
+    string $username,
+    string $mobile,
+    bool $forUpdate = false
+): array {
+    $username = trim($username);
+    $mobile = trim($mobile);
+    $stmt = $conn->prepare(
+        'SELECT id, username, primary_mobile_no, status
+         FROM customers
+         WHERE platform_id = ?
+           AND (
+               (? <> \'\' AND LOWER(TRIM(username)) = LOWER(TRIM(?)))
+               OR (? <> \'\' AND TRIM(primary_mobile_no) = ?)
+           )
+         ORDER BY id ASC' . ($forUpdate ? ' FOR UPDATE' : '')
+    );
+    if (!$stmt) {
+        throw new RuntimeException('Unable to prepare existing customer lookup: ' . $conn->error);
+    }
+    $stmt->bind_param('issss', $platformId, $username, $username, $mobile, $mobile);
+    if (!$stmt->execute()) {
+        $error = $stmt->error;
+        $stmt->close();
+        throw new RuntimeException('Unable to look up existing customer: ' . $error);
+    }
+    $result = $stmt->get_result();
+    $usernameMatches = [];
+    $mobileMatches = [];
+    while ($row = $result->fetch_assoc()) {
+        if ($username !== '' && strcasecmp(trim((string) $row['username']), $username) === 0) {
+            $usernameMatches[] = $row;
+        }
+        if ($mobile !== '' && trim((string) ($row['primary_mobile_no'] ?? '')) === $mobile) {
+            $mobileMatches[] = $row;
+        }
+    }
+    $stmt->close();
+
+    $activeUsernameMatches = array_values(array_filter(
+        $usernameMatches,
+        static function ($row) {
+            return strtolower((string) ($row['status'] ?? 'Active')) === 'active';
+        }
+    ));
+    $inactiveUsernameMatches = array_values(array_filter(
+        $usernameMatches,
+        static function ($row) {
+            return strtolower((string) ($row['status'] ?? 'Active')) !== 'active';
+        }
+    ));
+    $activeMobileMatches = array_values(array_filter(
+        $mobileMatches,
+        static function ($row) {
+            return strtolower((string) ($row['status'] ?? 'Active')) === 'active';
+        }
+    ));
+    $inactiveMobileMatches = array_values(array_filter(
+        $mobileMatches,
+        static function ($row) {
+            return strtolower((string) ($row['status'] ?? 'Active')) !== 'active';
+        }
+    ));
+    $candidateUsernames = [];
+    foreach ($activeMobileMatches as $row) {
+        $key = strtolower(trim((string) $row['username']));
+        $candidateUsernames[$key] = (string) $row['username'];
+    }
+
+    $conflict = false;
+    $customer = null;
+    $suggestedUsername = null;
+    $message = '';
+    if (count($activeMobileMatches) > 1) {
+        $selectedMatch = null;
+        if (count($activeUsernameMatches) === 1) {
+            foreach ($activeMobileMatches as $row) {
+                if ((int) $row['id'] === (int) $activeUsernameMatches[0]['id']) {
+                    $selectedMatch = $row;
+                    break;
+                }
+            }
+        }
+        if ($selectedMatch) {
+            $customer = $selectedMatch;
+            $suggestedUsername = (string) $selectedMatch['username'];
+        } elseif ($activeUsernameMatches) {
+            $conflict = true;
+            $message = 'This username is already used with a different mobile number. Choose a username linked to this mobile or enter a new username.';
+        } else {
+            $message = 'This mobile number already has usernames on the selected platform. Select one or enter a new username.';
+        }
+    } elseif (count($activeMobileMatches) === 1) {
+        $mobileMatch = $activeMobileMatches[0];
+        if ($activeUsernameMatches &&
+            (int) $activeUsernameMatches[0]['id'] !== (int) $mobileMatch['id']) {
+            $conflict = true;
+            $message = 'This username is already used with a different mobile number. Choose the username linked to this mobile or enter a new username.';
+        } elseif ($activeUsernameMatches) {
+            $customer = $mobileMatch;
+            $suggestedUsername = (string) $mobileMatch['username'];
+        } else {
+            $message = 'This mobile number already has a username on the selected platform. Select it or enter a new username.';
+        }
+    } elseif ($inactiveMobileMatches) {
+        if ($inactiveUsernameMatches || $activeUsernameMatches) {
+            $conflict = true;
+            $message = 'This username is already used by a Customer that cannot be reused with the entered mobile number.';
+        } else {
+            $message = 'This mobile number belongs to an inactive Customer. You can enter a new username.';
+        }
+    } elseif (count($activeUsernameMatches) > 1) {
+        $conflict = true;
+        $message = 'Multiple Customer records use this username on the selected platform. Ask an administrator to resolve the duplicates.';
+    } elseif ($activeUsernameMatches) {
+        $conflict = true;
+        $suggestedUsername = (string) $activeUsernameMatches[0]['username'];
+        $message = 'This username already exists on this platform, but it is not linked to the entered mobile number.';
+    } elseif ($inactiveUsernameMatches) {
+        $conflict = true;
+        $message = 'The matching username belongs to an inactive Customer on this platform.';
+    }
+
+    if (!$conflict && $customer) {
+        $message = 'Existing username selected. The new vehicle will be added to that Customer.';
+    }
+
+    return [
+        'customer' => $customer,
+        'suggested_username' => $suggestedUsername,
+        'usernames' => array_values($candidateUsernames),
+        'conflict' => $conflict,
+        'message' => $message
+    ];
 }
 ?>

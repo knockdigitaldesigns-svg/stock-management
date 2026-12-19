@@ -48,14 +48,21 @@ function ensureRenewalTables($conn) {
         safe_to_deactive_days INT DEFAULT NULL,
         last_renewed_date DATE DEFAULT NULL,
         safe_custody_date DATE DEFAULT NULL,
+        assigned_user_id INT DEFAULT NULL,
+        assigned_by_user_id INT DEFAULT NULL,
+        assigned_at DATETIME DEFAULT NULL,
+        followup_assignment_after_id INT UNSIGNED NOT NULL DEFAULT 0,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         UNIQUE KEY uq_customer_renewal_vehicle (vehicle_id),
         INDEX idx_customer_renewal_customer (customer_id),
         INDEX idx_customer_next_renewal (next_renewal_date),
         INDEX idx_customer_sim_status (sim_status),
+        INDEX idx_customer_renewal_assignee (assigned_user_id),
         CONSTRAINT fk_customer_renewal_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON UPDATE CASCADE ON DELETE CASCADE,
-        CONSTRAINT fk_customer_renewal_vehicle FOREIGN KEY (vehicle_id) REFERENCES customer_vehicle_details(id) ON UPDATE CASCADE ON DELETE CASCADE
+        CONSTRAINT fk_customer_renewal_vehicle FOREIGN KEY (vehicle_id) REFERENCES customer_vehicle_details(id) ON UPDATE CASCADE ON DELETE CASCADE,
+        CONSTRAINT fk_customer_renewal_assignee FOREIGN KEY (assigned_user_id) REFERENCES users(id) ON UPDATE CASCADE ON DELETE SET NULL,
+        CONSTRAINT fk_customer_renewal_assigner FOREIGN KEY (assigned_by_user_id) REFERENCES users(id) ON UPDATE CASCADE ON DELETE SET NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
 
     $vehicleColumn = $conn->query("SHOW COLUMNS FROM customer_renewals LIKE 'vehicle_id'");
@@ -129,6 +136,43 @@ function ensureRenewalTables($conn) {
     $colCheck = $conn->query("SHOW COLUMNS FROM customer_renewals LIKE 'safe_custody_date'");
     if ($colCheck && $colCheck->num_rows === 0) {
         $conn->query("ALTER TABLE customer_renewals ADD COLUMN safe_custody_date DATE DEFAULT NULL AFTER last_renewed_date");
+    }
+
+    foreach ([
+        'assigned_user_id' => 'INT DEFAULT NULL',
+        'assigned_by_user_id' => 'INT DEFAULT NULL',
+        'assigned_at' => 'DATETIME DEFAULT NULL',
+        'followup_assignment_after_id' => 'INT UNSIGNED NOT NULL DEFAULT 0'
+    ] as $column => $definition) {
+        $assignmentColumn = $conn->query("SHOW COLUMNS FROM customer_renewals LIKE '{$column}'");
+        if (!$assignmentColumn) throw new RuntimeException('Unable to check renewal assignment schema: ' . $conn->error);
+        if ($assignmentColumn->num_rows === 0 && !$conn->query("ALTER TABLE customer_renewals ADD COLUMN {$column} {$definition}")) {
+            throw new RuntimeException('Unable to add renewal assignment field: ' . $conn->error);
+        }
+    }
+
+    $assigneeIndex = $conn->query("SHOW INDEX FROM customer_renewals WHERE Key_name = 'idx_customer_renewal_assignee'");
+    if (!$assigneeIndex) throw new RuntimeException('Unable to check renewal assignment index: ' . $conn->error);
+    if ($assigneeIndex->num_rows === 0 && !$conn->query("ALTER TABLE customer_renewals ADD INDEX idx_customer_renewal_assignee (assigned_user_id)")) {
+        throw new RuntimeException('Unable to add renewal assignment index: ' . $conn->error);
+    }
+
+    foreach ([
+        'fk_customer_renewal_assignee' => 'assigned_user_id',
+        'fk_customer_renewal_assigner' => 'assigned_by_user_id'
+    ] as $constraint => $column) {
+        $foreignKey = $conn->query("SELECT 1 FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = 'customer_renewals'
+              AND CONSTRAINT_NAME = '{$constraint}'
+            LIMIT 1");
+        if (!$foreignKey) throw new RuntimeException('Unable to check renewal assignment constraint: ' . $conn->error);
+        if ($foreignKey->num_rows === 0 && !$conn->query("ALTER TABLE customer_renewals
+            ADD CONSTRAINT {$constraint}
+            FOREIGN KEY ({$column}) REFERENCES users(id)
+            ON UPDATE CASCADE ON DELETE SET NULL")) {
+            throw new RuntimeException('Unable to add renewal assignment constraint: ' . $conn->error);
+        }
     }
 
     $conn->query("CREATE TABLE IF NOT EXISTS renewal_history (
@@ -314,7 +358,7 @@ function renewalBind($stmt, $types, $values) {
     call_user_func_array([$stmt, 'bind_param'], $bindings);
 }
 
-function renewalListFilters($filters) {
+function renewalListFilters($filters, $assigneeId = null) {
     $where = [];
     $params = [];
     $types = '';
@@ -355,12 +399,91 @@ function renewalListFilters($filters) {
         $params[] = $filters['date_to'];
         $types .= 's';
     }
+    if ($assigneeId !== null) {
+        $where[] = 'cr.assigned_user_id = ?';
+        $params[] = (int) $assigneeId;
+        $types .= 'i';
+    }
 
     return [
         'condition' => $where ? ' WHERE ' . implode(' AND ', $where) : '',
         'params' => $params,
         'types' => $types
     ];
+}
+
+function renewalEmployeeAssigneeId($conn) {
+    $user = authenticate();
+    $userId = (int) ($user['user_id'] ?? 0);
+    return renewalEmployeeAssigneeIdForUser($conn, $userId);
+}
+
+function renewalListAssigneeId($conn, $filters) {
+    $assigneeId = renewalEmployeeAssigneeId($conn);
+    if ($assigneeId !== null) {
+        return $assigneeId;
+    }
+
+    $requestedAssigneeId = trim((string) ($filters['assigned_user_id'] ?? ''));
+    if ($requestedAssigneeId === '') {
+        return null;
+    }
+    $validatedAssigneeId = filter_var($requestedAssigneeId, FILTER_VALIDATE_INT);
+    if ($validatedAssigneeId === false || $validatedAssigneeId <= 0) {
+        sendResponse(false, 'Invalid assigned user filter.', [], [], 400);
+    }
+    return $validatedAssigneeId;
+}
+
+function requireRenewalAssignmentAccess($conn, $renewalId, $user = null) {
+    $user = $user ?: authenticate();
+    $userId = (int) ($user['user_id'] ?? 0);
+    $assigneeId = renewalEmployeeAssigneeIdForUser($conn, $userId);
+    if ($assigneeId === null) return;
+
+    $stmt = $conn->prepare('SELECT assigned_user_id FROM customer_renewals WHERE id = ? LIMIT 1');
+    if (!$stmt) {
+        sendResponse(false, 'Unable to validate renewal assignment: ' . $conn->error, [], [], 500);
+    }
+    $stmt->bind_param('i', $renewalId);
+    if (!$stmt->execute()) {
+        $error = $stmt->error;
+        $stmt->close();
+        sendResponse(false, 'Unable to validate renewal assignment: ' . $error, [], [], 500);
+    }
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!$row || (int) ($row['assigned_user_id'] ?? 0) !== $assigneeId) {
+        sendResponse(false, 'Renewal not found.', [], [], 404);
+    }
+}
+
+function renewalEmployeeAssigneeIdForUser($conn, $userId) {
+    if ($userId <= 0) {
+        sendResponse(false, 'Invalid authenticated user.', [], [], 401);
+    }
+    $stmt = $conn->prepare(
+        'SELECT LOWER(TRIM(COALESCE(NULLIF(r.role_name, \'\'), u.role, \'\'))) AS role_name
+         FROM users u
+         LEFT JOIN roles r ON r.id = u.role_id
+         WHERE u.id = ?
+         LIMIT 1'
+    );
+    if (!$stmt) {
+        sendResponse(false, 'Unable to validate renewal access: ' . $conn->error, [], [], 500);
+    }
+    $stmt->bind_param('i', $userId);
+    if (!$stmt->execute()) {
+        $error = $stmt->error;
+        $stmt->close();
+        sendResponse(false, 'Unable to validate renewal access: ' . $error, [], [], 500);
+    }
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!$row) {
+        sendResponse(false, 'Authenticated user was not found.', [], [], 401);
+    }
+    return isSuperAdminUser(null, $row['role_name']) ? null : $userId;
 }
 
 function renewalAddCalendarMonths(string $dateValue, int $months): string
@@ -456,7 +579,7 @@ function renewalRowQuery($conn) {
             LIMIT 1
         )"
         : '';
-    return "SELECT cr.*, COALESCE(cr.last_renewed_date, (SELECT MAX(rh.action_date) FROM renewal_history rh WHERE rh.renewal_id = cr.id AND rh.action_type IN ('Renew SIM', 'Reactivate SIM'))) AS last_renewed_date, (SELECT MAX(rh.action_date) FROM renewal_history rh WHERE rh.renewal_id = cr.id AND rh.action_type = 'Reactivate SIM') AS reactivation_date, $undoHistorySelect c.id AS customer_record_id, c.platform_id, c.status AS customer_status, c.username, c.primary_mobile_no, c.secondary_mobile_no, c.email, c.location, c.pincode,
+    return "SELECT cr.*, COALESCE(cr.last_renewed_date, (SELECT MAX(rh.action_date) FROM renewal_history rh WHERE rh.renewal_id = cr.id AND rh.action_type IN ('Renew SIM', 'Reactivate SIM'))) AS last_renewed_date, (SELECT MAX(rh.action_date) FROM renewal_history rh WHERE rh.renewal_id = cr.id AND rh.action_type = 'Reactivate SIM') AS reactivation_date, $undoHistorySelect COALESCE(NULLIF(TRIM(renewal_assignee.employee_name), ''), renewal_assignee.username) AS assigned_employee, c.id AS customer_record_id, c.platform_id, c.status AS customer_status, c.username, c.primary_mobile_no, c.secondary_mobile_no, c.email, c.location, c.pincode,
         p.platform_name, cv.id AS vehicle_record_id, cv.vehicle_type_id, cv.device_model_id, cv.device_id, cv.sim_id_1, cv.sim_id_2,
         cv.vehicle_no, cv.imei_no, cv.sim_no_1, cv.sim_no_2, cv.validity_months AS vehicle_validity_months,
         (SELECT sv.id FROM sim_validities sv WHERE sv.months = cv.validity_months LIMIT 1) AS validity_id,
@@ -479,6 +602,7 @@ function renewalRowQuery($conn) {
         INNER JOIN customers c ON c.id = cr.customer_id
         LEFT JOIN platforms p ON p.id = c.platform_id
         INNER JOIN customer_vehicle_details cv ON cv.id = cr.vehicle_id AND cv.customer_id = c.id
+        LEFT JOIN users renewal_assignee ON renewal_assignee.id = cr.assigned_user_id
         LEFT JOIN device_types dt ON dt.id = cv.device_model_id
         LEFT JOIN vehicle_types vt ON vt.id = cv.vehicle_type_id
         LEFT JOIN customer_installations ci ON ci.vehicle_id = cv.id AND ci.customer_id = c.id

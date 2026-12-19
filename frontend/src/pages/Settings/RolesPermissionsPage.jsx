@@ -204,6 +204,22 @@ const EXACT_MODULE_PERMISSIONS = [
         }
     },
     {
+        name: 'Renewal Follow-ups',
+        actions: {
+            view: ['renewal_followups.view'],
+            add: ['renewal_followups.add']
+        }
+    },
+    {
+        name: 'Renewal Follow-up Statuses',
+        actions: {
+            view: ['renewal_followup_statuses.view'],
+            add: ['renewal_followup_statuses.add'],
+            edit: ['renewal_followup_statuses.edit'],
+            activate: ['renewal_followup_statuses.activate']
+        }
+    },
+    {
         name: 'History',
         actions: {
             view: ['history.view']

@@ -361,7 +361,7 @@ const FormApprovalPage = () => {
                                     <td data-label="Submitted By">{submission.submitted_by}<small style={{ display: 'block' }}>Assigned: {submission.assigned_employee}</small></td>
                                     <td data-label="Customer / Platform">
                                         <strong>Username:</strong> {submission.username || '—'}
-                                        <small style={{ display: 'block' }}>Customer Number: {submission.customer_number || '—'}</small>
+                                        <small style={{ display: 'block' }}>Customer Mobile: {submission.customer_number || '—'}</small>
                                         <small style={{ display: 'block' }}>{submission.platform_name}</small>
                                         <small style={{ display: 'block' }}>{submission.location}, {submission.pincode}</small>
                                         <small style={{ display: 'block' }}>Lead contact: {submission.mobile_no}</small>
