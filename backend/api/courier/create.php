@@ -101,6 +101,9 @@ if ($courier_to_person === 'Dealer') {
         $conn->close();
         sendResponse(false, 'Customer workflow data is invalid.', [], [], 400);
     }
+    if (!$is_new_customer) {
+        unset($workflowData['activate_later']);
+    }
     $step1Data = is_array($workflowData['step1'] ?? null) ? $workflowData['step1'] : [];
     if ($is_new_customer) {
         $step1Data['username'] = $step1Data['username'] ?? $data->username ?? '';
@@ -111,7 +114,8 @@ if ($courier_to_person === 'Dealer') {
         $workflowData = mapCourierSoftwareToCustomerPlatform($conn, $workflowData, $software);
         $step1Data = $workflowData['step1'];
         if ($is_new_customer) {
-            $validatedCustomer = validateCourierNewCustomerProfile($step1Data);
+            $activateLater = !empty($workflowData['activate_later']);
+            $validatedCustomer = validateCourierNewCustomerProfile($step1Data, $activateLater);
             $workflowData['step1'] = array_merge($step1Data, $validatedCustomer);
         }
     } catch (InvalidArgumentException $e) {
@@ -133,15 +137,27 @@ if ($courier_to_person === 'Dealer') {
             $conn->close();
             sendResponse(false, "Select an active Platform for the new customer.", [], [], 400);
         }
-        $stmt = $conn->prepare("SELECT id FROM customers WHERE platform_id = ? AND LOWER(TRIM(username)) = LOWER(?) AND TRIM(primary_mobile_no) != ? LIMIT 1");
-        $stmt->bind_param("iss", $platformId, $username, $primaryMobile);
-        $stmt->execute();
-        if ($stmt->get_result()->num_rows > 0) {
+        if ($username !== '') {
+            $stmt = $conn->prepare("SELECT id FROM customers WHERE platform_id = ? AND LOWER(TRIM(username)) = LOWER(?) AND TRIM(primary_mobile_no) != ? LIMIT 1");
+            if (!$stmt) {
+                $conn->close();
+                sendResponse(false, "Unable to validate the customer username.", [], [], 500);
+            }
+            $stmt->bind_param("iss", $platformId, $username, $primaryMobile);
+            if (!$stmt->execute()) {
+                $stmt->close();
+                $conn->close();
+                sendResponse(false, "Unable to validate the customer username.", [], [], 500);
+            }
+        }
+        if ($username !== '' && $stmt->get_result()->num_rows > 0) {
             $stmt->close();
             $conn->close();
             sendResponse(false, "Username already exists with a different mobile number.", [], [], 409);
         }
-        $stmt->close();
+        if ($username !== '') {
+            $stmt->close();
+        }
         $personName = $username;
         $personStatus = 'New Customer';
         $customer_id = null;

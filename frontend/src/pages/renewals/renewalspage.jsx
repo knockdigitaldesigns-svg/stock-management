@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Eye, History, Pencil, RotateCcw, Trash2, Search, ChevronDown, Undo2 } from 'lucide-react';
+import { Download, Eye, History, Pencil, RotateCcw, Trash2, Search, ChevronDown, Undo2, Users } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import Modal from '../../components/Modal/Modal';
 import Pagination from '../../components/Pagination/Pagination';
+import SearchableDropdown from '../../components/SearchableDropdown/SearchableDropdown';
+import { useConfirmation } from '../../components/Modal/useConfirmation';
 import DateInput from '../../components/DateInput';
 import SimStatusSummaryCards from '../../components/SimStatusSummaryCards/SimStatusSummaryCards';
 import { showGlobalError } from '../../context/ErrorContext';
@@ -18,7 +20,7 @@ import './renewalspage.css';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const STATUSES = ['Active', 'Deactive', 'Expired', 'Safe Custody'];
-const EMPTY_FILTERS = { search: '', customer_id: '', date_from: '', date_to: '', validity: '', status: '' };
+const EMPTY_FILTERS = { search: '', customer_id: '', assigned_user_id: '', date_from: '', date_to: '', validity: '', status: '' };
 const EMPTY_FORM = { action: '', action_date: '', reactivation_date: '', validity_months: '', payment_amount: '', amount_paid: '0', payment_status: 'Not Paid', payment_mode: '', payment_date: '', transaction_id: '', notes: '', expired_to_safe_days: '', safe_to_deactive_days: '', installation_date: '' };
 
 const display = (value) => value === null || value === undefined || value === '' ? '-' : value;
@@ -70,18 +72,30 @@ const InfoSection = ({ title, fields, record, inputStyle = false, onChange }) =>
 
 const RenewalsPage = () => {
     const PAYMENT_MODES = usePaymentModes();
+    const { confirm, confirmationDialog } = useConfirmation();
     const location = useLocation();
+    const navigate = useNavigate();
     const { currentUser } = useAuth();
     const roleName = typeof currentUser?.role === 'string'
         ? currentUser.role
         : currentUser?.role?.name || currentUser?.role_name || '';
     const isSuperAdmin = String(roleName).trim().toLowerCase().replace(/[\s_-]/g, '') === 'superadmin';
+    const canManageRenewalAssignments = isSuperAdmin;
     const exportMenuRef = useRef(null);
     const [rows, setRows] = useState([]);
+    const [assignmentEmployees, setAssignmentEmployees] = useState([]);
+    const [selectedRenewalIds, setSelectedRenewalIds] = useState(() => new Set());
+    const [selectedRenewalRecords, setSelectedRenewalRecords] = useState({});
+    const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
+    const [assigningRenewals, setAssigningRenewals] = useState(false);
+    const [selectingAllRenewals, setSelectingAllRenewals] = useState(false);
+    const [selectedAllFilteredKey, setSelectedAllFilteredKey] = useState('');
+    const [assignmentSelectionMode, setAssignmentSelectionMode] = useState('unassigned');
     const [filters, setFilters] = useState(() => {
         const status = new URLSearchParams(location.search).get('status') || '';
         return STATUSES.includes(status) ? { ...EMPTY_FILTERS, status } : EMPTY_FILTERS;
     });
+    const renewalFilterKeyRef = useRef(JSON.stringify({ filters, assignmentSelectionMode }));
     const [validities, setValidities] = useState([]);
     const [customers, setCustomers] = useState([]);
     const [summaryCounts, setSummaryCounts] = useState(null);
@@ -114,6 +128,27 @@ const RenewalsPage = () => {
         payment_date: '',
         transaction_id: ''
     });
+    const handledResubmissionRef = useRef('');
+
+    useEffect(() => {
+        if (!canManageRenewalAssignments) return undefined;
+        let active = true;
+        const loadAssignmentEmployees = async () => {
+            try {
+                const response = await api.get('/renewals/assignment_employees.php');
+                if (!response.data?.success) {
+                    throw new Error(response.data?.message || 'Unable to load eligible employees.');
+                }
+                if (active) setAssignmentEmployees(response.data.data?.employees || []);
+            } catch (error) {
+                if (active) {
+                    showGlobalError(error.response?.data?.message || error.message || 'Unable to load eligible employees.');
+                }
+            }
+        };
+        loadAssignmentEmployees();
+        return () => { active = false; };
+    }, [canManageRenewalAssignments]);
 
     const sendRenewalWhatsApp = async (renewalId) => {
     try {
@@ -182,7 +217,104 @@ const RenewalsPage = () => {
         }
     };
 
-    useEffect(() => { load(1, filters); }, [filters.search, filters.customer_id, filters.date_from, filters.date_to, filters.validity, filters.status]);
+    const openRenewalResubmission = async (resubmission) => {
+        try {
+            const response = await api.get(`/renewals/view.php?renewal_id=${Number(resubmission.renewalId)}`);
+            const renewal = response.data?.data?.renewal;
+            if (!renewal) throw new Error('Renewal details were not returned.');
+            const payload = resubmission.payload || {};
+            const action = String(payload.action_type || payload.action || '');
+
+            if (resubmission.requestType === 'undo') {
+                setUndoTarget({
+                    ...renewal,
+                    undo_history_id: Number(payload.history_id || 0)
+                });
+                setUndoReason(String(payload.reason || ''));
+                return;
+            }
+            if (action === 'Delete Renewal') {
+                setDeleteTarget(renewal);
+                setModal('delete');
+                return;
+            }
+
+            setSelected(renewal);
+            if (action === 'Renewal Payment') {
+                const previousPayment = payload.previous_pending_payment || {};
+                setForm(EMPTY_FORM);
+                setPaymentEntries([]);
+                setCloseOldRenewalPayment(true);
+                setOldRenewalPayment({
+                    amount_paid: String(previousPayment.amount_paid || ''),
+                    payment_mode: String(previousPayment.payment_mode || ''),
+                    payment_date: String(previousPayment.payment_date || localDateToday()),
+                    transaction_id: String(previousPayment.transaction_id || '')
+                });
+                setModal('edit');
+                return;
+            }
+
+            setForm({
+                ...EMPTY_FORM,
+                action,
+                action_date: String(payload.action_date || localDateToday()),
+                reactivation_date: String(payload.reactivation_date || ''),
+                validity_months: String(payload.validity_months || renewal.validity_months || ''),
+                payment_amount: String(payload.payment_amount || ''),
+                payment_mode: String(payload.payment_mode || ''),
+                payment_date: String(payload.payment_date || localDateToday()),
+                transaction_id: String(payload.transaction_id || ''),
+                notes: String(payload.notes || payload.reason || ''),
+                expired_to_safe_days: String(payload.expired_to_safe_days ?? renewal.expired_to_safe_days ?? ''),
+                safe_to_deactive_days: String(payload.safe_to_deactive_days ?? renewal.safe_to_deactive_days ?? ''),
+                installation_date: String(payload.installation_date || renewal.installation_date || '').slice(0, 10)
+            });
+            setCloseOldRenewalPayment(false);
+            const savedEntries = Array.isArray(payload.payment_entries) ? payload.payment_entries : [];
+            const entries = savedEntries.length
+                ? savedEntries.map((entry) => ({
+                    ...createPaymentEntry(),
+                    ...entry,
+                    amount: String(entry.amount ?? ''),
+                    original_transaction_amount: String(entry.original_transaction_amount ?? ''),
+                    payment_date: String(entry.payment_date || localDateToday()),
+                    lookup: null,
+                    lookup_error: ''
+                }))
+                : [createPaymentEntry()];
+            for (const entry of entries) {
+                if (entry.transaction_type !== 'shared_existing' || !/^[0-9]{6}$/.test(String(entry.transaction_id || ''))) continue;
+                try {
+                    const lookupResponse = await api.get('/renewals/lookup_transaction.php', {
+                        params: {
+                            transaction_id: entry.transaction_id,
+                            customer_id: renewal.customer_id
+                        }
+                    });
+                    entry.lookup = lookupResponse.data?.data || null;
+                } catch (error) {
+                    entry.lookup_error = error.response?.data?.message || error.message || 'Unable to look up this transaction.';
+                }
+            }
+            setPaymentEntries(entries);
+            setModal('edit');
+        } catch (error) {
+            showGlobalError(error.response?.data?.message || error.message || 'Unable to reopen the rejected renewal request.');
+        }
+    };
+
+    useEffect(() => {
+        const resubmission = location.state?.renewalVerificationResubmit;
+        if (!resubmission) return;
+        const key = String(resubmission.requestId || resubmission.renewalId || '');
+        if (!key || handledResubmissionRef.current === key) return;
+        handledResubmissionRef.current = key;
+        navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+        openRenewalResubmission(resubmission);
+    }, [location.state, location.pathname, location.search, navigate]);
+
+    useEffect(() => { load(1, filters); }, [filters.search, filters.customer_id, filters.assigned_user_id, filters.date_from, filters.date_to, filters.validity, filters.status]);
 
     useEffect(() => {
         if (!exportMenuOpen) return undefined;
@@ -220,7 +352,137 @@ const RenewalsPage = () => {
         return addCalendarMonths(start, Number(form.validity_months));
     }, [form.action, form.installation_date, form.validity_months, selected?.next_renewal_date]);
 
-    const updateFilter = (key, value) => setFilters((current) => ({ ...current, [key]: value }));
+    const selectedRenewals = Object.values(selectedRenewalRecords)
+        .filter((renewal) => selectedRenewalIds.has(Number(renewal.id)));
+    const selectedAssignedCount = selectedRenewals.filter((renewal) => renewal.assigned_user_id !== null).length;
+    const selectedUnassignedCount = selectedRenewals.length - selectedAssignedCount;
+    const currentFilterKey = JSON.stringify({ filters, assignmentSelectionMode });
+    const isTransferMode = assignmentSelectionMode === 'assigned';
+    const allFilteredRenewalsSelected = pagination.total > 0 && (
+        selectedAllFilteredKey === currentFilterKey ||
+        selectedRenewalIds.size === pagination.total
+    );
+    const renewalTableColumnCount = 16 + (canManageRenewalAssignments ? 1 : 0) + (isSuperAdmin ? 1 : 0);
+    const assignmentEmployeeOptions = assignmentEmployees.map((employee) => ({
+        value: String(employee.id),
+        label: `${employee.employee_name} (${employee.role_name})`
+    }));
+
+    const toggleRenewalSelection = (renewal) => {
+        const renewalId = Number(renewal.id);
+        const isSelected = selectedRenewalIds.has(renewalId);
+        setSelectedAllFilteredKey('');
+        setSelectedRenewalIds((current) => {
+            const updated = new Set(current);
+            if (isSelected) updated.delete(renewalId);
+            else updated.add(renewalId);
+            return updated;
+        });
+        setSelectedRenewalRecords((current) => {
+            const updated = { ...current };
+            if (isSelected) delete updated[renewalId];
+            else updated[renewalId] = renewal;
+            return updated;
+        });
+    };
+
+    const clearRenewalSelection = () => {
+        setSelectedRenewalIds(new Set());
+        setSelectedRenewalRecords({});
+        setSelectedAllFilteredKey('');
+    };
+
+    const toggleFilteredRenewalSelection = async () => {
+        if (allFilteredRenewalsSelected) {
+            clearRenewalSelection();
+            return;
+        }
+        const filterKey = currentFilterKey;
+        setSelectingAllRenewals(true);
+        try {
+            const filterParams = Object.fromEntries(
+                Object.entries(filters).filter(([, value]) => value !== '')
+            );
+            filterParams.assignment_status = assignmentSelectionMode;
+            const response = await api.get('/renewals/assignment_ids.php', { params: filterParams });
+            if (!response.data?.success) {
+                throw new Error(response.data?.message || 'Unable to select filtered renewals.');
+            }
+            if (renewalFilterKeyRef.current !== filterKey) return;
+            const records = response.data.data?.renewals || [];
+            if (!records.length) {
+                clearRenewalSelection();
+                showGlobalError(isTransferMode
+                    ? 'There are no assigned renewals matching the current filters.'
+                    : 'There are no unassigned renewals matching the current filters.');
+                return;
+            }
+            setSelectedRenewalIds(new Set(records.map((renewal) => Number(renewal.id))));
+            setSelectedRenewalRecords(Object.fromEntries(
+                records.map((renewal) => [Number(renewal.id), renewal])
+            ));
+            setSelectedAllFilteredKey(filterKey);
+        } catch (error) {
+            showGlobalError(error.response?.data?.message || error.message || 'Unable to select filtered renewals.');
+        } finally {
+            setSelectingAllRenewals(false);
+        }
+    };
+
+    const assignSelectedRenewals = async () => {
+        if (!selectedRenewalIds.size || !selectedEmployeeId) {
+            showGlobalError('Select at least one renewal and an employee.');
+            return;
+        }
+        const employee = assignmentEmployees.find((item) => String(item.id) === selectedEmployeeId);
+        const confirmed = await confirm({
+            title: isTransferMode ? 'Confirm Renewal Transfer' : 'Confirm Renewal Assignment',
+            message: `${isTransferMode ? 'Transfer' : 'Assign'} ${selectedRenewalIds.size} selected renewal(s) to ${employee?.employee_name || 'the selected employee'}?`,
+            confirmLabel: assigningRenewals ? 'Saving...' : isTransferMode ? 'Confirm Transfer' : 'Confirm Assignment',
+            confirmClassName: 'btn-primary'
+        });
+        if (!confirmed) return;
+
+        setAssigningRenewals(true);
+        try {
+            const response = await api.post(isTransferMode ? '/renewals/transfer.php' : '/renewals/assign.php', {
+                renewal_ids: [...selectedRenewalIds],
+                employee_id: Number(selectedEmployeeId)
+            });
+            if (!response.data?.success) {
+                throw new Error(response.data?.message || 'Unable to assign selected renewals.');
+            }
+            const result = response.data.data || {};
+            const summary = [];
+            if (result.assigned) summary.push(`${result.assigned} assigned`);
+            if (result.transferred) summary.push(`${result.transferred} transferred`);
+            if (result.unchanged) summary.push(`${result.unchanged} already assigned to this employee`);
+            setNotice(`${isTransferMode ? 'Transfer' : 'Assignment'} saved: ${summary.join(', ') || 'no changes'}.`);
+            clearRenewalSelection();
+            await load(pagination.page, filters);
+        } catch (error) {
+            showGlobalError(error.response?.data?.message || error.message || 'Unable to assign selected renewals.');
+        } finally {
+            setAssigningRenewals(false);
+        }
+    };
+
+    const updateFilter = (key, value) => {
+        clearRenewalSelection();
+        const nextFilters = { ...filters, [key]: value };
+        renewalFilterKeyRef.current = JSON.stringify({ filters: nextFilters, assignmentSelectionMode });
+        setFilters(nextFilters);
+    };
+    const resetRenewalFilters = () => {
+        clearRenewalSelection();
+        renewalFilterKeyRef.current = JSON.stringify({ filters: EMPTY_FILTERS, assignmentSelectionMode });
+        setFilters(EMPTY_FILTERS);
+    };
+    const updateAssignmentSelectionMode = (mode) => {
+        clearRenewalSelection();
+        renewalFilterKeyRef.current = JSON.stringify({ filters, assignmentSelectionMode: mode });
+        setAssignmentSelectionMode(mode);
+    };
     const updatePageSize = (nextPageSize) => {
         const totalPages = Math.max(1, Math.ceil(pagination.total / nextPageSize));
         load(Math.min(pagination.page, totalPages), filters, nextPageSize);
@@ -727,7 +989,7 @@ const RenewalsPage = () => {
             loading={summaryLoading}
             error={summaryError}
             selectedStatus={filters.status}
-            onSelectStatus={(status) => setFilters((current) => ({ ...current, status }))}
+            onSelectStatus={(status) => updateFilter('status', status)}
         />
         {exportNotice && <div className={`renewals-export-notice${exportNotice.startsWith('No renewal') ? ' is-empty' : ''}`} role="status">{exportNotice}</div>}
         <div className="table-filter-card card" style={{ padding: '20px 22px', marginBottom: '20px' }}>
@@ -758,6 +1020,25 @@ const RenewalsPage = () => {
                         ))}
                     </select>
                 </div>
+
+                {isSuperAdmin && (
+                    <div className="filter-group">
+                        <label className="filter-label" htmlFor="renewals-assigned-user-filter">Assigned User</label>
+                        <select
+                            id="renewals-assigned-user-filter"
+                            className="form-control filter-input"
+                            value={filters.assigned_user_id}
+                            onChange={(event) => updateFilter('assigned_user_id', event.target.value)}
+                        >
+                            <option value="">All Users</option>
+                            {assignmentEmployees.map((employee) => (
+                                <option key={employee.id} value={employee.id}>
+                                    {employee.employee_name} ({employee.role_name})
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                )}
 
                 {/* DATE FROM */}
                 <div className="filter-group">
@@ -808,12 +1089,126 @@ const RenewalsPage = () => {
                 <button type="button" className="btn btn-primary table-filter-btn" onClick={() => load(1, filters)}>
                     <Search size={16} /> Search
                 </button>
-                <button className="btn btn-secondary table-filter-btn" type="button" onClick={() => setFilters(EMPTY_FILTERS)}>
+                <button className="btn btn-secondary table-filter-btn" type="button" onClick={resetRenewalFilters}>
                     <RotateCcw size={16} /> Reset
                 </button>
             </div>
         </div>
-        <div className="table-container"><table><thead><tr>{['Installation Date', 'Username', 'Mobile No', 'Vehicle No', 'IMEI No', 'SIM No', 'Device Model', 'Next Renewal Date', 'Platform', 'Validity', 'Total Amount', 'Amount Paid', 'Pending Amount', 'Payment Status', 'SIM Status', 'Actions'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>{loading ? <tr><td colSpan="16">Loading renewals...</td></tr> : rows.length === 0 ? <tr><td colSpan="16">No renewal records found.</td></tr> : rows.map((row) => <tr key={row.id}><td>{formatDate(row.installation_date)}</td><td>{display(row.username)}</td><td>{display(row.primary_mobile_no)}</td><td>{display(row.vehicle_no)}</td><td>{display(row.imei_no)}</td><td>{display(row.sim_no_1)}</td><td>{display(row.device_model)}</td><td>{formatDate(row.next_renewal_date)}</td><td>{display(row.platform_name)}</td><td>{display(row.validity_months)} Months</td><td>{Number(row.total_payment_amount || 0) > 0 ? `₹${Number(row.total_payment_amount).toFixed(2)}` : '-'}</td><td>{Number(row.total_payment_amount || 0) > 0 ? `₹${Number(row.total_amount_paid).toFixed(2)}` : '-'}</td><td>{Number(row.total_payment_amount || 0) > 0 ? `₹${Number(row.total_amount_pending).toFixed(2)}` : '-'}</td><td>{row.payment_status ? <span className={`badge ${row.payment_status === 'Paid' ? 'badge-success' : row.payment_status === 'Partially Paid' ? 'badge-warning' : 'badge-danger'}`}>{row.payment_status}</span> : '-'}</td><td><span className="badge">{display(row.sim_status)}</span></td><td><div style={{ display: 'flex', gap: 6 }}><WhatsAppButton className="btn" mobileNumber={row.primary_mobile_no} recordName={row.username} onClick={() => sendRenewalWhatsApp(row.id)} /><button className="btn" type="button" title="View" onClick={() => openView(row)}><Eye size={16} /></button><button className="btn" type="button" title="Edit" onClick={() => openEdit(row)}><Pencil size={16} /></button>{isSuperAdmin && row.undo_history_id && <button className="btn" type="button" title="Undo Renewal" aria-label={`Undo renewal for ${row.vehicle_no}`} onClick={() => { setUndoTarget(row); setUndoReason(''); }}><Undo2 size={16} /></button>}<button className="btn btn-danger" type="button" title="Delete" onClick={() => { setDeleteTarget(row); setModal('delete'); }}><Trash2 size={16} /></button></div></td></tr>)}</tbody></table></div>
+        {canManageRenewalAssignments && (
+            <div style={{ display: 'flex', alignItems: 'end', justifyContent: 'space-between', flexWrap: 'wrap', gap: 16, padding: 16, marginBottom: 16, border: '1px solid var(--border-color)', borderRadius: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'end', flexWrap: 'wrap', gap: 12 }}>
+                    <label className="form-group" style={{ minWidth: 220 }}>
+                        <span className="form-label">Renewal Action</span>
+                        <select
+                            className="form-control"
+                            value={assignmentSelectionMode}
+                            onChange={(event) => updateAssignmentSelectionMode(event.target.value)}
+                            disabled={assigningRenewals || selectingAllRenewals}
+                        >
+                            <option value="unassigned">Assign Unassigned Renewals</option>
+                            <option value="assigned">Transfer Assigned Renewals</option>
+                        </select>
+                    </label>
+                    <div style={{ display: 'grid', gap: 8, minWidth: 260 }}>
+                        <label className="form-label" htmlFor="renewal-assignment-employee">Employee</label>
+                        <SearchableDropdown
+                            options={assignmentEmployeeOptions}
+                            value={selectedEmployeeId}
+                            onChange={(value) => setSelectedEmployeeId(String(value || ''))}
+                            placeholder={assignmentEmployees.length ? 'Search employees...' : 'No eligible employees'}
+                            disabled={!assignmentEmployees.length || assigningRenewals}
+                            aria-label="Assign or transfer renewals to employee"
+                        />
+                    </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                    <span>
+                        {selectingAllRenewals
+                            ? 'Selecting all filtered renewals...'
+                            : `${selectedRenewalIds.size} selected${isTransferMode ? ` · ${selectedAssignedCount} assigned to transfer` : ` · ${selectedUnassignedCount} unassigned to assign`}`}
+                    </span>
+                    <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={assignSelectedRenewals}
+                        disabled={assigningRenewals || selectingAllRenewals || !selectedRenewalIds.size || !selectedEmployeeId}
+                    >
+                        <Users size={16} />
+                        {assigningRenewals ? 'Saving...' : isTransferMode ? 'Transfer Selected' : 'Assign Selected'}
+                    </button>
+                </div>
+            </div>
+        )}
+        <div className="table-container">
+            <table>
+                <thead>
+                    <tr>
+                        {canManageRenewalAssignments && (
+                            <th>
+                                <input
+                                    type="checkbox"
+                                    aria-label={`Select all ${assignmentSelectionMode} renewals matching current filters`}
+                                    checked={allFilteredRenewalsSelected}
+                                    onChange={toggleFilteredRenewalSelection}
+                                    disabled={loading || selectingAllRenewals || pagination.total === 0}
+                                />
+                            </th>
+                        )}
+                        {['Installation Date', 'Username', 'Mobile No', 'Vehicle No', 'IMEI No', 'SIM No', 'Device Model', 'Next Renewal Date', 'Platform', 'Validity', 'Total Amount', 'Amount Paid', 'Pending Amount', 'Payment Status', 'SIM Status'].map((heading) => <th key={heading}>{heading}</th>)}
+                        {isSuperAdmin && <th>Assigned Employee</th>}
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {loading ? (
+                        <tr><td colSpan={renewalTableColumnCount}>Loading renewals...</td></tr>
+                    ) : rows.length === 0 ? (
+                        <tr><td colSpan={renewalTableColumnCount}>No renewal records found.</td></tr>
+                    ) : rows.map((row) => (
+                        <tr key={row.id}>
+                            {canManageRenewalAssignments && (
+                                <td>
+                                    <input
+                                        type="checkbox"
+                                        aria-label={`Select renewal for ${row.username}`}
+                                        checked={selectedRenewalIds.has(Number(row.id))}
+                                        onChange={() => toggleRenewalSelection(row)}
+                                        disabled={selectingAllRenewals || (assignmentSelectionMode === 'unassigned'
+                                            ? row.assigned_user_id !== null
+                                            : row.assigned_user_id === null)}
+                                    />
+                                </td>
+                            )}
+                            <td>{formatDate(row.installation_date)}</td>
+                            <td>{display(row.username)}</td>
+                            <td>{display(row.primary_mobile_no)}</td>
+                            <td>{display(row.vehicle_no)}</td>
+                            <td>{display(row.imei_no)}</td>
+                            <td>{display(row.sim_no_1)}</td>
+                            <td>{display(row.device_model)}</td>
+                            <td>{formatDate(row.next_renewal_date)}</td>
+                            <td>{display(row.platform_name)}</td>
+                            <td>{display(row.validity_months)} Months</td>
+                            <td>{Number(row.total_payment_amount || 0) > 0 ? `₹${Number(row.total_payment_amount).toFixed(2)}` : '-'}</td>
+                            <td>{Number(row.total_payment_amount || 0) > 0 ? `₹${Number(row.total_amount_paid).toFixed(2)}` : '-'}</td>
+                            <td>{Number(row.total_payment_amount || 0) > 0 ? `₹${Number(row.total_amount_pending).toFixed(2)}` : '-'}</td>
+                            <td>{row.payment_status ? <span className={`badge ${row.payment_status === 'Paid' ? 'badge-success' : row.payment_status === 'Partially Paid' ? 'badge-warning' : 'badge-danger'}`}>{row.payment_status}</span> : '-'}</td>
+                            <td><span className="badge">{display(row.sim_status)}</span></td>
+                            {isSuperAdmin && <td>{row.assigned_user_id ? display(row.assigned_employee) : 'Unassigned'}</td>}
+                            <td>
+                                <div style={{ display: 'flex', gap: 6 }}>
+                                    <WhatsAppButton className="btn" mobileNumber={row.primary_mobile_no} recordName={row.username} onClick={() => sendRenewalWhatsApp(row.id)} />
+                                    <button className="btn" type="button" title="View" onClick={() => openView(row)}><Eye size={16} /></button>
+                                    <button className="btn" type="button" title="Edit" onClick={() => openEdit(row)}><Pencil size={16} /></button>
+                                    {isSuperAdmin && row.undo_history_id && <button className="btn" type="button" title="Undo Renewal" aria-label={`Undo renewal for ${row.vehicle_no}`} onClick={() => { setUndoTarget(row); setUndoReason(''); }}><Undo2 size={16} /></button>}
+                                    <button className="btn btn-danger" type="button" title="Delete" onClick={() => { setDeleteTarget(row); setModal('delete'); }}><Trash2 size={16} /></button>
+                                </div>
+                            </td>
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
         <Pagination currentPage={pagination.page} totalItems={pagination.total} pageSize={pagination.page_size} onPageChange={(page) => load(page, filters)} onPageSizeChange={updatePageSize} itemName="renewals" />
     </div>
 
@@ -1008,6 +1403,7 @@ const RenewalsPage = () => {
         </div>}
     </Modal>
     <Modal isOpen={modal === 'confirm'} onClose={() => setModal('edit')} title={form.action}><p>{form.action === 'Deactivate SIM' ? 'Submit this SIM deactivation for Super Admin verification?' : 'Submit moving this SIM to Safe Custody (without changing its saved expiry date) for Super Admin verification?'}</p><div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}><button className="btn" type="button" onClick={() => setModal('edit')}>Cancel</button><button className="btn btn-danger" type="button" disabled={saving} onClick={saveAction}>{saving ? 'Submitting...' : 'Submit for Verification'}</button></div></Modal>
+    {confirmationDialog}
     </div>;
 };
 

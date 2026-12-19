@@ -659,14 +659,52 @@ $tables = [
         safe_to_deactive_days INT DEFAULT NULL,
         last_renewed_date DATE DEFAULT NULL,
         safe_custody_date DATE DEFAULT NULL,
+        assigned_user_id INT DEFAULT NULL,
+        assigned_by_user_id INT DEFAULT NULL,
+        assigned_at DATETIME DEFAULT NULL,
+        followup_assignment_after_id INT UNSIGNED NOT NULL DEFAULT 0,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         UNIQUE KEY uq_customer_renewal_vehicle (vehicle_id),
         INDEX idx_customer_renewal_customer (customer_id),
         INDEX idx_customer_next_renewal (next_renewal_date),
         INDEX idx_customer_sim_status (sim_status),
+        INDEX idx_customer_renewal_assignee (assigned_user_id),
         CONSTRAINT fk_customer_renewal_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON UPDATE CASCADE ON DELETE CASCADE,
-        CONSTRAINT fk_customer_renewal_vehicle FOREIGN KEY (vehicle_id) REFERENCES customer_vehicle_details(id) ON UPDATE CASCADE ON DELETE CASCADE
+        CONSTRAINT fk_customer_renewal_vehicle FOREIGN KEY (vehicle_id) REFERENCES customer_vehicle_details(id) ON UPDATE CASCADE ON DELETE CASCADE,
+        CONSTRAINT fk_customer_renewal_assignee FOREIGN KEY (assigned_user_id) REFERENCES users(id) ON UPDATE CASCADE ON DELETE SET NULL,
+        CONSTRAINT fk_customer_renewal_assigner FOREIGN KEY (assigned_by_user_id) REFERENCES users(id) ON UPDATE CASCADE ON DELETE SET NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS renewal_followup_statuses (
+        id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+        status_name VARCHAR(100) NOT NULL,
+        status_type ENUM('Open', 'Active', 'Resolved', 'Lost') NOT NULL DEFAULT 'Open',
+        color VARCHAR(20) NOT NULL DEFAULT '#6c757d',
+        display_order INT NOT NULL DEFAULT 0,
+        status ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+        created_by_user_id INT DEFAULT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        UNIQUE KEY uq_renewal_followup_status_name (status_name),
+        KEY idx_renewal_followup_status_active_order (status, display_order),
+        CONSTRAINT fk_renewal_followup_status_creator FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS customer_renewal_followups (
+        id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+        renewal_id INT NOT NULL,
+        renewal_status_id INT UNSIGNED NOT NULL,
+        remarks TEXT NOT NULL,
+        next_followup_date DATE DEFAULT NULL,
+        next_followup_time TIME DEFAULT NULL,
+        recorded_by_user_id INT DEFAULT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        KEY idx_customer_renewal_followup_renewal (renewal_id, id),
+        KEY idx_customer_renewal_followup_due (next_followup_date),
+        CONSTRAINT fk_customer_renewal_followup_renewal FOREIGN KEY (renewal_id) REFERENCES customer_renewals(id) ON DELETE CASCADE,
+        CONSTRAINT fk_customer_renewal_followup_status FOREIGN KEY (renewal_status_id) REFERENCES renewal_followup_statuses(id) ON DELETE RESTRICT,
+        CONSTRAINT fk_customer_renewal_followup_user FOREIGN KEY (recorded_by_user_id) REFERENCES users(id) ON DELETE SET NULL
     )",
     "CREATE TABLE IF NOT EXISTS customer_cash_collections (
         id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -923,6 +961,9 @@ $columnChecks = [
     ['courier_requests', 'payment_date', "ALTER TABLE courier_requests ADD COLUMN payment_date DATE DEFAULT NULL"],
     ['courier_requests', 'payment_notes', "ALTER TABLE courier_requests ADD COLUMN payment_notes TEXT DEFAULT NULL"],
     ['customer_renewals', 'safe_custody_date', "ALTER TABLE customer_renewals ADD COLUMN safe_custody_date DATE DEFAULT NULL AFTER last_renewed_date"],
+    ['customer_renewals', 'followup_assignment_after_id', "ALTER TABLE customer_renewals ADD COLUMN followup_assignment_after_id INT UNSIGNED NOT NULL DEFAULT 0 AFTER assigned_at"],
+    ['renewal_followup_statuses', 'status_type', "ALTER TABLE renewal_followup_statuses ADD COLUMN status_type ENUM('Open', 'Active', 'Resolved', 'Lost') NOT NULL DEFAULT 'Open' AFTER status_name"],
+    ['renewal_followup_statuses', 'color', "ALTER TABLE renewal_followup_statuses ADD COLUMN color VARCHAR(20) NOT NULL DEFAULT '#6c757d' AFTER status_type"],
     ['customer_vehicle_details', 'vehicle_username', "ALTER TABLE customer_vehicle_details ADD COLUMN vehicle_username VARCHAR(100) DEFAULT NULL AFTER vehicle_no"],
     ['customer_vehicle_details', 'vehicle_platform_id', "ALTER TABLE customer_vehicle_details ADD COLUMN vehicle_platform_id INT DEFAULT NULL AFTER vehicle_username"],
     ['renewal_settings', 'dealer_expired_to_safe_days', "ALTER TABLE renewal_settings ADD COLUMN dealer_expired_to_safe_days INT NOT NULL DEFAULT 10"],
@@ -1251,6 +1292,13 @@ $permissionDefinitions = [
     ['reports.export', 'Reports Export', 'reports', 'EXPORT'],
     ['customer_renewals.view', 'Customer Renewals View', 'customer_renewals', 'VIEW'],
     ['customer_renewals.edit', 'Customer Renewals Edit', 'customer_renewals', 'EDIT'],
+    ['customer_renewals.followup', 'Customer Renewal Follow-up', 'customer_renewals', 'FOLLOWUP'],
+    ['renewal_followups.view', 'Renewal Follow-ups View', 'renewal_followups', 'VIEW'],
+    ['renewal_followups.add', 'Renewal Follow-ups Add', 'renewal_followups', 'ADD'],
+    ['renewal_followup_statuses.view', 'Renewal Follow-up Statuses View', 'renewal_followup_statuses', 'VIEW'],
+    ['renewal_followup_statuses.add', 'Renewal Follow-up Statuses Add', 'renewal_followup_statuses', 'ADD'],
+    ['renewal_followup_statuses.edit', 'Renewal Follow-up Statuses Edit', 'renewal_followup_statuses', 'EDIT'],
+    ['renewal_followup_statuses.activate', 'Renewal Follow-up Statuses Activate', 'renewal_followup_statuses', 'ACTIVATE'],
     ['renewals.delete', 'Customer Renewals Delete', 'renewals', 'DELETE'],
     ['customer_renewals.renew', 'Customer Renewals Renew', 'customer_renewals', 'RENEW'],
     ['customer_renewals.history', 'Customer Renewals History', 'customer_renewals', 'HISTORY'],
@@ -1367,6 +1415,7 @@ $conn->query("INSERT INTO attendance_settings_history (office_start_time, office
 $conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id) SELECT r.id, p.id FROM roles r JOIN permissions p ON p.permission_key IN ('attendance.view', 'attendance.settings') WHERE LOWER(TRIM(r.role_name)) = 'admin'");
 $conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id) SELECT r.id, p.id FROM roles r JOIN permissions p ON p.permission_key = 'transaction_ids.lookup' WHERE LOWER(TRIM(r.role_name)) = 'admin'");
 $conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id) SELECT r.id, p.id FROM roles r JOIN permissions p ON p.permission_key = 'attendance.self.view' WHERE LOWER(TRIM(r.role_name)) IN ('employee', 'tl')");
+$conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id) SELECT r.id, p.id FROM roles r JOIN permissions p ON p.permission_key = 'customer_renewals.followup' WHERE LOWER(REPLACE(REPLACE(REPLACE(TRIM(r.role_name), ' ', ''), '_', ''), '-', '')) NOT IN ('dealer', 'technician')");
 
 $roleCheck = $conn->query("SELECT id FROM roles WHERE role_name = 'Super Admin' LIMIT 1");
 if ($roleCheck && $roleCheck->num_rows === 0) {

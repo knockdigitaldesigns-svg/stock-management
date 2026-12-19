@@ -33,6 +33,9 @@ const InstallerJobsPage = () => {
     const [validities, setValidities] = useState([]);
     const [paymentModes, setPaymentModes] = useState([]);
     const [completionForms, setCompletionForms] = useState({});
+    const [customerLookups, setCustomerLookups] = useState({});
+    const customerLookupTimers = useRef({});
+    const customerLookupRequests = useRef({});
     const [inventoryChecks, setInventoryChecks] = useState({});
     const inventoryCheckRequests = useRef({});
     const [sameUsernameByClosure, setSameUsernameByClosure] = useState({});
@@ -40,6 +43,7 @@ const InstallerJobsPage = () => {
     const [error, setError] = useState('');
     const [message, setMessage] = useState('');
     const [savingClosureId, setSavingClosureId] = useState(null);
+    const lastLoadedPage = useRef('');
     const {
         page,
         setPage,
@@ -49,6 +53,73 @@ const InstallerJobsPage = () => {
         totalItems,
         paginatedItems
     } = usePagination(jobs, 10, [], true);
+
+    const lookupCustomerUsernames = useCallback((job, formKey, username, mobile) => {
+        const key = String(formKey);
+        const requestId = (customerLookupRequests.current[key] || 0) + 1;
+        customerLookupRequests.current[key] = requestId;
+        if (customerLookupTimers.current[key]) {
+            clearTimeout(customerLookupTimers.current[key]);
+            delete customerLookupTimers.current[key];
+        }
+        const mobileValue = String(mobile || '').trim();
+        if (!job.platform_id || !/^\d{10}$/.test(mobileValue)) {
+            setCustomerLookups((current) => ({
+                ...current,
+                [key]: { status: 'idle', usernames: [], conflict: false, message: '' }
+            }));
+            return;
+        }
+        setCustomerLookups((current) => ({
+            ...current,
+            [key]: { status: 'loading', usernames: [], conflict: false, message: '' }
+        }));
+        customerLookupTimers.current[key] = setTimeout(async () => {
+            try {
+                const response = await api.get('/crm_closures/customer_lookup.php', {
+                    params: {
+                        closure_id: Number(job.closure_id),
+                        platform_id: job.platform_id,
+                        username: String(username || '').trim(),
+                        mobile_no: mobileValue
+                    }
+                });
+                if (customerLookupRequests.current[key] !== requestId) return;
+                if (!response.data?.success) {
+                    throw new Error(response.data?.message || 'Unable to check usernames for this mobile number.');
+                }
+                const data = response.data.data || {};
+                const matchedUsername = String(data.username || '');
+                if (matchedUsername && !data.conflict) {
+                    setCompletionForms((current) => ({
+                        ...current,
+                        [key]: { ...(current[key] || {}), username: matchedUsername }
+                    }));
+                }
+                setCustomerLookups((current) => ({
+                    ...current,
+                    [key]: {
+                        status: data.conflict ? 'conflict' : (data.customer_found ? 'matched' : 'idle'),
+                        usernames: Array.isArray(data.usernames) ? data.usernames : [],
+                        conflict: Boolean(data.conflict),
+                        message: String(data.message || '')
+                    }
+                }));
+            } catch (err) {
+                if (customerLookupRequests.current[key] === requestId) {
+                    setCustomerLookups((current) => ({
+                        ...current,
+                        [key]: {
+                            status: 'error',
+                            usernames: [],
+                            conflict: false,
+                            message: err.response?.data?.message || err.message || 'Unable to check usernames for this mobile number.'
+                        }
+                    }));
+                }
+            }
+        }, 300);
+    }, []);
 
     const loadJobs = useCallback(async () => {
         try {
@@ -60,7 +131,33 @@ const InstallerJobsPage = () => {
                 return;
             }
             const data = response.data.data || {};
-            setJobs(data.jobs || []);
+            const loadedJobs = data.jobs || [];
+            setJobs(loadedJobs);
+            loadedJobs
+                .filter((job) => job.submission_status === 'Installation In Progress')
+                .forEach((job) => {
+                    const devices = job.devices || [];
+                    const deviceUsernames = new Set(devices.map((device) => device.customer_username).filter(Boolean));
+                    const shareUsername = deviceUsernames.size <= 1;
+                    if (Number(job.device_count) > 1 && shareUsername) {
+                        const firstDevice = devices.find((device) => device.customer_primary_mobile_no);
+                        lookupCustomerUsernames(
+                            job,
+                            `${job.closure_id}:shared`,
+                            devices.find((device) => device.customer_username)?.customer_username || job.customer_name || job.username || '',
+                            firstDevice?.customer_primary_mobile_no || job.primary_mobile_no || ''
+                        );
+                        return;
+                    }
+                    devices.forEach((device) => {
+                        lookupCustomerUsernames(
+                            job,
+                            `${job.closure_id}:${device.device_sequence}`,
+                            device.customer_username || job.customer_name || job.username || '',
+                            device.customer_primary_mobile_no || job.primary_mobile_no || ''
+                        );
+                    });
+                });
             setIsSuperAdmin(Boolean(data.is_superadmin));
             setVehicleTypes(data.vehicle_types || []);
             setDeviceTypes(data.device_types || []);
@@ -73,11 +170,18 @@ const InstallerJobsPage = () => {
         } finally {
             setLoading(false);
         }
-    }, [page, pageSize, setTotalItems]);
+    }, [lookupCustomerUsernames, page, pageSize, setTotalItems]);
 
     useEffect(() => {
+        const pageKey = `${page}:${pageSize}`;
+        if (lastLoadedPage.current === pageKey) return;
+        lastLoadedPage.current = pageKey;
         loadJobs();
-    }, [loadJobs]);
+    }, [loadJobs, page, pageSize]);
+
+    useEffect(() => () => {
+        Object.values(customerLookupTimers.current).forEach(clearTimeout);
+    }, []);
 
     const startInstallation = async (job) => {
         setSavingClosureId(job.closure_id);
@@ -257,6 +361,43 @@ const InstallerJobsPage = () => {
         );
     };
 
+    const renderCustomerLookup = (job, formKey, username, mobile) => {
+        const lookup = customerLookups[formKey] || {};
+        const selectedUsername = lookup.usernames?.some(
+            (name) => name.toLowerCase() === String(username || '').trim().toLowerCase()
+        ) ? String(username || '') : '';
+        return (
+            <>
+                {lookup.status === 'loading' && <small role="status">Checking usernames for this mobile number...</small>}
+                {lookup.message && (
+                    <small
+                        role={lookup.conflict || lookup.status === 'error' ? 'alert' : 'status'}
+                        className={lookup.conflict || lookup.status === 'error'
+                            ? 'closure-customer-lookup-error'
+                            : 'closure-customer-lookup-message'}
+                    >
+                        {lookup.message}
+                    </small>
+                )}
+                {lookup.usernames?.length > 0 && (
+                    <select
+                        className="form-control"
+                        aria-label="Existing usernames for this mobile number"
+                        value={selectedUsername}
+                        onChange={(event) => {
+                            const nextUsername = event.target.value;
+                            updateCompletionField(formKey, 'username', nextUsername);
+                            lookupCustomerUsernames(job, formKey, nextUsername, mobile);
+                        }}
+                    >
+                        <option value="">Select matching username</option>
+                        {lookup.usernames.map((name) => <option key={name} value={name}>{name}</option>)}
+                    </select>
+                )}
+            </>
+        );
+    };
+
     const completeInstallation = async (event, job, device = null) => {
         event.preventDefault();
         const sequence = Number(device?.device_sequence || 1);
@@ -281,6 +422,14 @@ const InstallerJobsPage = () => {
         const mobileNo = isMultiDevice && shareUsername
             ? sharedMobile
             : form.mobile_no ?? device?.customer_primary_mobile_no ?? job.primary_mobile_no ?? '';
+        const lookupKey = isMultiDevice && shareUsername
+            ? `${job.closure_id}:shared`
+            : formKey;
+        const customerLookup = customerLookups[lookupKey];
+        if (customerLookup?.conflict || customerLookup?.status === 'loading') {
+            setError(customerLookup.message || 'Select a username linked to this customer mobile number.');
+            return;
+        }
         if (isMultiDevice && shareUsername && !/^[A-Za-z0-9._-]{1,100}$/.test(sharedUsername)) {
             setError('Enter a valid username for all vehicles.');
             return;
@@ -350,10 +499,19 @@ const InstallerJobsPage = () => {
         return (
             <form className="closure-completion-form" onSubmit={(event) => completeInstallation(event, job, device)}>
                 <label>Username
-                    <input className="form-control" required maxLength="100" pattern="[A-Za-z0-9._-]+" value={form.username ?? device.customer_username ?? job.customer_name ?? job.username ?? ''} onChange={(event) => updateCompletionField(formKey, 'username', event.target.value)} />
+                    <input className="form-control" required maxLength="100" pattern="[A-Za-z0-9._-]+" value={form.username ?? device.customer_username ?? job.customer_name ?? job.username ?? ''} onChange={(event) => {
+                        const username = event.target.value;
+                        updateCompletionField(formKey, 'username', username);
+                        lookupCustomerUsernames(job, formKey, username, form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? '');
+                    }} />
+                    {renderCustomerLookup(job, formKey, form.username ?? device.customer_username ?? job.customer_name ?? job.username ?? '', form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? '')}
                 </label>
                 <label>Mobile Number
-                    <input className="form-control" type="tel" required inputMode="numeric" maxLength="10" pattern="[0-9]{10}" value={form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? ''} onChange={(event) => updateCompletionField(formKey, 'mobile_no', event.target.value.replace(/\D/g, '').slice(0, 10))} />
+                    <input className="form-control" type="tel" required inputMode="numeric" maxLength="10" pattern="[0-9]{10}" value={form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? ''} onChange={(event) => {
+                        const mobile = event.target.value.replace(/\D/g, '').slice(0, 10);
+                        updateCompletionField(formKey, 'mobile_no', mobile);
+                        lookupCustomerUsernames(job, formKey, form.username ?? device.customer_username ?? job.customer_name ?? job.username ?? '', mobile);
+                    }} />
                 </label>
                 <label>Installed Vehicle Number
                     <input className="form-control" required maxLength="30" value={form.vehicle_number ?? device.vehicle_number ?? job.vehicle_number ?? ''} onChange={(event) => updateCompletionField(formKey, 'vehicle_number', event.target.value.toUpperCase())} />
@@ -433,10 +591,19 @@ const InstallerJobsPage = () => {
                 {!shareUsername && (
                     <>
                         <label>Username
-                            <input className="form-control" required maxLength="100" pattern="[A-Za-z0-9._-]+" value={form.username ?? device.customer_username ?? job.customer_name ?? job.username ?? ''} onChange={(event) => updateCompletionField(formKey, 'username', event.target.value)} />
+                            <input className="form-control" required maxLength="100" pattern="[A-Za-z0-9._-]+" value={form.username ?? device.customer_username ?? job.customer_name ?? job.username ?? ''} onChange={(event) => {
+                                const username = event.target.value;
+                                updateCompletionField(formKey, 'username', username);
+                                lookupCustomerUsernames(job, formKey, username, form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? '');
+                            }} />
+                            {renderCustomerLookup(job, formKey, form.username ?? device.customer_username ?? job.customer_name ?? job.username ?? '', form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? '')}
                         </label>
                         <label>Mobile Number
-                            <input className="form-control" type="tel" required inputMode="numeric" maxLength="10" pattern="[0-9]{10}" value={form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? ''} onChange={(event) => updateCompletionField(formKey, 'mobile_no', event.target.value.replace(/\D/g, '').slice(0, 10))} />
+                            <input className="form-control" type="tel" required inputMode="numeric" maxLength="10" pattern="[0-9]{10}" value={form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? ''} onChange={(event) => {
+                                const mobile = event.target.value.replace(/\D/g, '').slice(0, 10);
+                                updateCompletionField(formKey, 'mobile_no', mobile);
+                                lookupCustomerUsernames(job, formKey, form.username ?? device.customer_username ?? job.customer_name ?? job.username ?? '', mobile);
+                            }} />
                         </label>
                     </>
                 )}
@@ -578,7 +745,7 @@ const InstallerJobsPage = () => {
                                     <div className="installer-job-summary">
                                         <span><strong>Username:</strong> {job.customer_name || job.username || '—'}</span>
                                         <span><strong>Location:</strong> {job.customer_location || job.location || '—'}</span>
-                                        <span><strong>Customer Number:</strong> {job.customer_number || '—'}</span>
+                                        <span><strong>Customer Mobile:</strong> {job.customer_number || '—'}</span>
                                         <span><strong>Commitment:</strong> {formatDate(job.commitment_date)}</span>
                                         <span><strong>Assigned:</strong> {formatDate(job.installation_assigned_at)}</span>
                                         <span><strong>Assigned installation person:</strong> {job.installation_person_name || '—'}</span>
@@ -626,8 +793,23 @@ const InstallerJobsPage = () => {
                                                             maxLength="100"
                                                             pattern="[A-Za-z0-9._-]+"
                                                             value={sharedUsername}
-                                                            onChange={(event) => updateCompletionField(orderSharedKey, 'username', event.target.value)}
+                                                            onChange={(event) => {
+                                                                const username = event.target.value;
+                                                                updateCompletionField(orderSharedKey, 'username', username);
+                                                                lookupCustomerUsernames(
+                                                                    job,
+                                                                    orderSharedKey,
+                                                                    username,
+                                                                    completionForms[orderSharedKey]?.mobile_no ?? devices.find((device) => device.customer_primary_mobile_no)?.customer_primary_mobile_no ?? job.primary_mobile_no ?? ''
+                                                                );
+                                                            }}
                                                         />
+                                                        {renderCustomerLookup(
+                                                            job,
+                                                            orderSharedKey,
+                                                            sharedUsername,
+                                                            completionForms[orderSharedKey]?.mobile_no ?? devices.find((device) => device.customer_primary_mobile_no)?.customer_primary_mobile_no ?? job.primary_mobile_no ?? ''
+                                                        )}
                                                     </label>
                                                     <label>Mobile Number for all vehicles
                                                         <input
@@ -638,7 +820,11 @@ const InstallerJobsPage = () => {
                                                             maxLength="10"
                                                             pattern="[0-9]{10}"
                                                             value={completionForms[orderSharedKey]?.mobile_no ?? devices.find((device) => device.customer_primary_mobile_no)?.customer_primary_mobile_no ?? job.primary_mobile_no ?? ''}
-                                                            onChange={(event) => updateCompletionField(orderSharedKey, 'mobile_no', event.target.value.replace(/\D/g, '').slice(0, 10))}
+                                                            onChange={(event) => {
+                                                                const mobile = event.target.value.replace(/\D/g, '').slice(0, 10);
+                                                                updateCompletionField(orderSharedKey, 'mobile_no', mobile);
+                                                                lookupCustomerUsernames(job, orderSharedKey, sharedUsername, mobile);
+                                                            }}
                                                         />
                                                     </label>
                                                 </>
@@ -654,6 +840,11 @@ const InstallerJobsPage = () => {
                                                         <h4>Device {device.device_sequence} <span>— {completed ? 'Installed' : 'Pending'}</span></h4>
                                                         {device.sale_amount && <strong>Sale amount: {device.sale_amount}</strong>}
                                                     </header>
+                                                    {!completed && (
+                                                        <p className="installer-device-pending">
+                                                            <strong>Vehicle:</strong> {device.vehicle_number || '—'}
+                                                        </p>
+                                                    )}
                                                     {completed ? (
                                                         <div className="installer-device-details">
                                                             <span><strong>Username:</strong> {device.customer_username || job.customer_name || job.username || '—'}</span>

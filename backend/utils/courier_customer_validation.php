@@ -129,7 +129,7 @@ function mapCourierSoftwareToCustomerPlatform(mysqli $conn, array $workflow, str
     return $workflow;
 }
 
-function validateCourierNewCustomerProfile(array $profile): array
+function validateCourierNewCustomerProfile(array $profile, bool $allowMissingUsername = false): array
 {
     $platformId = (int) ($profile['platform_id'] ?? 0);
     $username = trim((string) ($profile['username'] ?? ''));
@@ -142,13 +142,13 @@ function validateCourierNewCustomerProfile(array $profile): array
     if ($platformId <= 0) {
         throw new InvalidArgumentException('Platform is required.');
     }
-    if ($username === '') {
+    if ($username === '' && !$allowMissingUsername) {
         throw new InvalidArgumentException('Username is required.');
     }
     if (strlen($username) > 100) {
         throw new InvalidArgumentException('Username must not exceed 100 characters.');
     }
-    if (!preg_match('/^[a-zA-Z0-9.@_-]+$/', $username)) {
+    if ($username !== '' && !preg_match('/^[a-zA-Z0-9.@_-]+$/', $username)) {
         throw new InvalidArgumentException('Username can contain only letters, numbers, @, dot, underscore and hyphen.');
     }
     if (!preg_match('/^[0-9]{10}$/', $primaryMobile)) {

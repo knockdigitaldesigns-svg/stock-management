@@ -27,6 +27,9 @@ $conn = (new Database())->getConnection();
 if (!$conn) sendResponse(false, 'Database connection failed.', [], [], 500);
 try {
     ensureRenewalTables($conn);
+    if ($approvalRequestId === 0) {
+        requireRenewalAssignmentAccess($conn, $renewalId, $token);
+    }
     if ($approvalRequestId > 0) {
         $conn->begin_transaction();
         $renewalLookup = $conn->prepare(

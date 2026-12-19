@@ -310,6 +310,10 @@ const canViewCustomerReports =
 
 const canViewCustomerRenewals =
     hasPermission('customer_renewals.view');
+const canViewRenewalFollowups =
+    hasPermission('renewal_followups.view');
+const canViewRenewalStatuses =
+    hasPermission('renewal_followup_statuses.view');
 
 const canViewSimLifecycle =
     hasPermission('sim_lifecycle.view');
@@ -752,6 +756,34 @@ const showCRM =
                     >
                         <RefreshCw size={18} />
                         <span>Renewals</span>
+                    </NavLink>
+                )}
+
+                {canViewRenewalFollowups && (
+                    <NavLink
+                        to="/customer-management/renewal-followups"
+                        className={({ isActive }) =>
+                            `nav-sub-item ${
+                                isActive ? 'active' : ''
+                            }`
+                        }
+                    >
+                        <Clock size={18} />
+                        <span>Renewal Follow-ups</span>
+                    </NavLink>
+                )}
+
+                {canViewRenewalStatuses && (
+                    <NavLink
+                        to="/customer-management/renewal-statuses"
+                        className={({ isActive }) =>
+                            `nav-sub-item ${
+                                isActive ? 'active' : ''
+                            }`
+                        }
+                    >
+                        <SlidersHorizontal size={18} />
+                        <span>Renewal Statuses</span>
                     </NavLink>
                 )}
 

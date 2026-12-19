@@ -14,9 +14,10 @@ $customerId = $customerId ?: 0;
 $settings = renewalSettings($conn);
 renewalInitialize($conn, $settings);
 renewalLifecycle($conn, $settings);
+$assigneeId = renewalListAssigneeId($conn, $_GET);
 $page = max(1, (int)($_GET['page'] ?? 1));
 $pageSize = min(100, max(1, (int)($_GET['page_size'] ?? 10)));
-$filterQuery = renewalListFilters($_GET);
+$filterQuery = renewalListFilters($_GET, $assigneeId);
 $condition = $filterQuery['condition'];
 $params = $filterQuery['params'];
 $types = $filterQuery['types'];
@@ -28,7 +29,13 @@ $queryParams = array_merge($params, [$pageSize, $offset]); renewalBind($stmt, $t
 $result = $stmt->get_result(); $rows = []; while ($row = $result->fetch_assoc()) $rows[] = $row; $stmt->close();
 $validitiesResult = $conn->query("SELECT months FROM sim_validities WHERE status = 'active' ORDER BY months"); $validities = []; while ($validitiesResult && ($validity = $validitiesResult->fetch_assoc())) $validities[] = (int)$validity['months'];
 $yearsResult = $conn->query('SELECT DISTINCT YEAR(installation_date) AS year FROM customer_installations WHERE installation_date IS NOT NULL ORDER BY year DESC'); $years = []; while ($yearsResult && ($year = $yearsResult->fetch_assoc())) $years[] = (int)$year['year'];
-$customerResult = $conn->query('SELECT id, username, primary_mobile_no FROM customers ORDER BY username, id');
+$customerResult = $assigneeId === null
+    ? $conn->query('SELECT id, username, primary_mobile_no FROM customers ORDER BY username, id')
+    : $conn->query('SELECT DISTINCT c.id, c.username, c.primary_mobile_no
+        FROM customers c
+        INNER JOIN customer_renewals cr ON cr.customer_id = c.id
+        WHERE cr.assigned_user_id = ' . (int) $assigneeId . '
+        ORDER BY c.username, c.id');
 if (!$customerResult) {
     $error = $conn->error;
     $conn->close();
@@ -53,7 +60,8 @@ $summarySql = "
                ))) AS sim_status
         FROM (
             SELECT cv.sim_id_1 AS sim_id, COALESCE(cr.id, 0) AS renewal_id,
-                   COALESCE(cr.sim_status, 'Active') AS sim_status, cv.customer_id
+                   COALESCE(cr.sim_status, 'Active') AS sim_status, cv.customer_id,
+                   cr.assigned_user_id
             FROM customer_vehicle_details cv
             INNER JOIN customers c ON c.id = cv.customer_id
             INNER JOIN sims s ON s.id = cv.sim_id_1
@@ -61,7 +69,8 @@ $summarySql = "
             WHERE cv.sim_id_1 IS NOT NULL
             UNION ALL
             SELECT cv.sim_id_2 AS sim_id, COALESCE(cr.id, 0) AS renewal_id,
-                   COALESCE(cr.sim_status, 'Active') AS sim_status, cv.customer_id
+                   COALESCE(cr.sim_status, 'Active') AS sim_status, cv.customer_id,
+                   cr.assigned_user_id
             FROM customer_vehicle_details cv
             INNER JOIN customers c ON c.id = cv.customer_id
             INNER JOIN sims s ON s.id = cv.sim_id_2
@@ -69,6 +78,7 @@ $summarySql = "
             WHERE cv.sim_id_2 IS NOT NULL
         ) assigned_sims
         WHERE (? = 0 OR assigned_sims.customer_id = ?)
+          AND (? = 0 OR assigned_sims.assigned_user_id = ?)
         GROUP BY assigned_sims.sim_id
     ) lifecycle
 ";
@@ -78,7 +88,8 @@ if (!$summaryStmt) {
     $conn->close();
     sendResponse(false, 'Failed to prepare customer SIM status summary: ' . $error, [], [], 500);
 }
-$summaryStmt->bind_param('ii', $customerId, $customerId);
+$summaryAssigneeId = (int) ($assigneeId ?? 0);
+$summaryStmt->bind_param('iiii', $customerId, $customerId, $summaryAssigneeId, $summaryAssigneeId);
 if (!$summaryStmt->execute()) {
     $error = $summaryStmt->error;
     $summaryStmt->close();

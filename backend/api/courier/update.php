@@ -7,6 +7,7 @@ require_once '../../middleware/auth.php';
 require_once '../../utils/courier_request_details.php';
 require_once '../../utils/courier_payment_validation.php';
 require_once '../../utils/courier_customer_validation.php';
+require_once '../../utils/courier_customer_verification.php';
 
 handlePreflight();
 
@@ -86,6 +87,19 @@ $verificationLink = is_array($storedWorkflowData)
     ? ($storedWorkflowData['_verification'] ?? [])
     : [];
 $verificationSubmissionId = (int) ($verificationLink['submission_id'] ?? 0);
+$activationEditRequested = filter_var($data->activate_later_edit ?? false, FILTER_VALIDATE_BOOLEAN);
+$isActivateLaterEdit = $activationEditRequested
+    && $isApprovedEdit
+    && (int) ($existing['is_new_customer'] ?? 0) === 1
+    && ($existing['courier_to_person'] ?? '') === 'Customer'
+    && ($existing['courier_status'] ?? '') === 'Reached'
+    && $verificationSubmissionId <= 0
+    && !empty($storedWorkflowData['activate_later']);
+if ($activationEditRequested && !$isActivateLaterEdit) {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, 'This courier request is no longer waiting for Activate Later details.', [], [], 409);
+}
 $isApprovedLinkedVerificationEdit = $isApprovedEdit && $verificationSubmissionId > 0;
 $newTrackingId = trim((string)($data->tracking_id ?? $existing['tracking_id']));
 $newCourierSendVia = trim((string)($data->courier_send_via ?? $existing['courier_send_via']));
@@ -140,6 +154,16 @@ if (!in_array($newCourierTo, ['Dealer', 'Technician', 'Customer'], true)) {
 
 $newIsNewCustomer = $newCourierTo === 'Customer'
     && filter_var($data->is_new_customer ?? ($existing['is_new_customer'] ?? false), FILTER_VALIDATE_BOOLEAN);
+if ($isActivateLaterEdit && (
+    $newCourierTo !== 'Customer'
+    || !$newIsNewCustomer
+    || !isset($data->new_customer_data)
+    || $newCourierStatus !== 'Reached'
+)) {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, 'Activate Later edits must keep this reached new-customer courier request intact.', [], [], 400);
+}
 $newDealerId = $newCourierTo === 'Dealer' ? (int)($data->dealer_id ?? $existing['dealer_id']) : null;
 $newTechnicianId = $newCourierTo === 'Technician' ? (int)($data->technician_id ?? $existing['technician_id']) : null;
 $newCustomerId = $newCourierTo === 'Customer' && !$newIsNewCustomer
@@ -155,6 +179,12 @@ if ($newCourierTo === 'Customer' && isset($data->new_customer_data)) {
             $step1 = $newCustomerData['step1'];
             $step1 = validateCourierNewCustomerProfile($step1);
             $newCustomerData['step1'] = array_merge($newCustomerData['step1'], $step1);
+        }
+        if ($isActivateLaterEdit) {
+            if (!$newIsNewCustomer || trim((string) ($newCustomerData['step1']['username'] ?? '')) === '') {
+                throw new InvalidArgumentException('Username is required to submit this customer for verification.');
+            }
+            unset($newCustomerData['activate_later'], $newCustomerData['_verification']);
         }
     } catch (InvalidArgumentException $e) {
         $conn->rollback();
@@ -172,6 +202,36 @@ if ($newCourierTo === 'Customer' && isset($data->new_customer_data)) {
         if (!$validPlatform) {
             $conn->close();
             sendResponse(false, 'Select an active Platform for the new customer.', [], [], 400);
+        }
+        if ($isActivateLaterEdit) {
+            $username = trim((string) $step1['username']);
+            $primaryMobile = trim((string) $step1['primary_mobile_no']);
+            $duplicateStmt = $conn->prepare(
+                'SELECT id FROM customers
+                 WHERE platform_id = ?
+                   AND LOWER(TRIM(username)) = LOWER(?)
+                   AND TRIM(primary_mobile_no) != ?
+                 LIMIT 1'
+            );
+            if (!$duplicateStmt) {
+                $conn->rollback();
+                $conn->close();
+                sendResponse(false, 'Unable to prepare customer username validation.', [], [], 500);
+            }
+            $duplicateStmt->bind_param('iss', $platformId, $username, $primaryMobile);
+            if (!$duplicateStmt->execute()) {
+                $duplicateStmt->close();
+                $conn->rollback();
+                $conn->close();
+                sendResponse(false, 'Unable to validate the customer username.', [], [], 500);
+            }
+            $hasUsernameConflict = $duplicateStmt->get_result()->num_rows > 0;
+            $duplicateStmt->close();
+            if ($hasUsernameConflict) {
+                $conn->rollback();
+                $conn->close();
+                sendResponse(false, 'Username already exists with a different mobile number.', [], [], 409);
+            }
         }
     }
     $newCustomerDataJson = json_encode($newCustomerData);
@@ -469,6 +529,19 @@ $newSimId = (int)($simInput->sim_id ?? $data->sim_id ?? 0);
 $newDeviceVehicleIndex = (int)($deviceInput->vehicle_index ?? 0);
 $newSimVehicleIndex = (int)($simInput->vehicle_index ?? 0);
 
+if ($isActivateLaterEdit && (
+    $newSoftware !== (string) ($existing['software'] ?? '')
+    || $newAssetType !== (string) ($existing['asset_type'] ?? '')
+    || $newDeviceModelId !== (int) ($existing['device_model_id'] ?? 0)
+    || $newDeviceId !== (int) ($existing['device_id'] ?? 0)
+    || $newSimType !== (string) ($existing['sim_type'] ?? '')
+    || $newSimId !== (int) ($existing['sim_id'] ?? 0)
+)) {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, 'Allocated courier assets cannot be changed while activating this customer.', [], [], 400);
+}
+
 if ($newCourierTo === 'Customer' && $newCustomerData !== null) {
     $workflowVehicles = $newCustomerData['vehicles'] ?? [];
     $vehicleCount = (int)($newCustomerData['vehicle_count'] ?? count($workflowVehicles));
@@ -522,7 +595,7 @@ if ($newAssetType === 'sim' || $newAssetType === 'both') {
 try {
     $originalDeviceAllocationId = null;
     $originalSimAllocationId = null;
-    if ($isApprovedEdit) {
+    if ($isApprovedEdit && !$isActivateLaterEdit) {
         $originalOwnerType = strtolower((string) $existing['courier_to_person']);
         $originalOwnerId = (int) ($existing['dealer_id']
             ?? $existing['technician_id']
@@ -878,6 +951,68 @@ try {
         $syncGroupWorkflow->close();
     }
 
+    if ($isActivateLaterEdit) {
+        if (!empty($existing['request_code'])) {
+            $groupStmt = $conn->prepare(
+                'SELECT * FROM courier_requests WHERE request_code = ? ORDER BY id FOR UPDATE'
+            );
+            if (!$groupStmt) {
+                throw new RuntimeException('Unable to prepare Activate Later courier group lookup.');
+            }
+            $groupStmt->bind_param('s', $existing['request_code']);
+        } else {
+            $groupStmt = $conn->prepare('SELECT * FROM courier_requests WHERE id = ? FOR UPDATE');
+            if (!$groupStmt) {
+                throw new RuntimeException('Unable to prepare Activate Later courier request lookup.');
+            }
+            $groupStmt->bind_param('i', $id);
+        }
+        if (!$groupStmt->execute()) {
+            $groupStmt->close();
+            throw new RuntimeException('Unable to load the courier requests for verification.');
+        }
+        $courierRows = $groupStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $groupStmt->close();
+        if (!$courierRows) {
+            throw new RuntimeException('No courier requests were found for verification.');
+        }
+        foreach ($courierRows as $courierRow) {
+            if (($courierRow['courier_status'] ?? '') !== 'Reached'
+                || (int) ($courierRow['is_new_customer'] ?? 0) !== 1) {
+                throw new RuntimeException('Every request in this group must be a reached new-customer courier.');
+            }
+        }
+
+        $submitterUserId = (int) ($courierRows[0]['requested_by_user_id'] ?? 0);
+        createCourierCustomerVerification(
+            $conn,
+            $courierRows,
+            $submitterUserId > 0 ? $submitterUserId : $userId
+        );
+
+        $pendingUpdate = $conn->prepare(
+            "UPDATE courier_requests SET approval_status = 'Pending Approval',
+             updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+        );
+        if (!$pendingUpdate) {
+            throw new RuntimeException('Unable to prepare courier verification status update.');
+        }
+        foreach ($courierRows as $courierRow) {
+            $courierRequestId = (int) $courierRow['id'];
+            $pendingUpdate->bind_param('i', $courierRequestId);
+            if (!$pendingUpdate->execute()) {
+                $pendingUpdate->close();
+                throw new RuntimeException('Unable to update courier verification status.');
+            }
+            if ($courierRequestId !== $id) {
+                writeChangedFields($conn, $courierRequestId, 'Courier', $courierRow, [
+                    'approval_status' => 'Pending Approval'
+                ], $currentUser);
+            }
+        }
+        $pendingUpdate->close();
+    }
+
     // Audit Log
     $actionName = ($existing['courier_status'] !== $newCourierStatus) ? 'Courier Status Changed' : 'Courier Request Edited';
     writeChangedFields($conn, $id, 'Courier', $existing, [
@@ -910,11 +1045,13 @@ try {
 
     sendResponse(
         true,
-        $isApprovedEdit
+        $isActivateLaterEdit
+            ? 'Customer details submitted for verification.'
+            : ($isApprovedEdit
             ? ($isApprovedLinkedVerificationEdit
                 ? 'Courier edit submitted for Admin verification. The original request remains protected until review.'
                 : 'Courier edit submitted for Admin approval. The existing allocation remains unchanged until approval.')
-            : 'Courier request updated successfully.'
+            : 'Courier request updated successfully.')
     );
 
 } catch (Exception $e) {

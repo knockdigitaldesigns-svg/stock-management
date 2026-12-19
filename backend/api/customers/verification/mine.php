@@ -4,6 +4,7 @@ require_once '../../../config/database.php';
 require_once '../../../utils/response.php';
 require_once '../../../middleware/auth.php';
 require_once '../../../utils/customer_payment_verification.php';
+require_once '../../renewals/common.php';
 
 function collectCustomerVerificationValues(array $source, array $allowedKeys): array
 {
@@ -26,7 +27,14 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     sendResponse(false, 'Method not allowed.', [], [], 405);
 }
 $currentUser = authenticate();
-requireAnyPermission(['customers.add', 'customers.edit', 'courier.add']);
+requireAnyPermission([
+    'customers.add',
+    'customers.edit',
+    'courier.add',
+    'customer_renewals.view',
+    'customer_renewals.edit',
+    'customer_renewals.renew'
+]);
 $userId = (int) ($currentUser['user_id'] ?? 0);
 $conn = (new Database())->getConnection();
 if (!$conn) {
@@ -66,7 +74,7 @@ if (!$stmt->execute()) {
     sendResponse(false, 'Unable to fetch your submissions.', [], [], 500);
 }
 $result = $stmt->get_result();
-$submissions = [];
+$allSubmissions = [];
 $total = 0;
 $statusCounts = [
     'Draft' => 0,
@@ -187,29 +195,142 @@ while ($row = $result->fetch_assoc()) {
     if (!$matchesStatus) {
         continue;
     }
-    if ($total >= $offset && $total < $offset + $pageSize) {
-        $submissions[] = [
-            'id' => (int) $row['id'],
-            'submission_type' => $requestType === 'courier'
-                ? 'Courier Request'
-                : ($requestType === 'vehicle_replacement' ? 'Vehicle Replacement' : 'Customer Payment'),
-            'status' => $row['status'],
-            'customer_name' => $customerName,
-            'primary_mobile_no' => (string) (($customerSources[0]['primary_mobile_no'] ?? $customerSources[1]['primary_mobile_no'] ?? '') ?: ''),
-            'location' => (string) (($customerSources[0]['location'] ?? $customerSources[1]['location'] ?? '') ?: ''),
-            'vehicle_numbers' => $vehicleValues['vehicle_numbers'],
-            'imei_numbers' => $vehicleValues['imei_numbers'],
-            'sim_numbers' => $vehicleValues['sim_numbers'],
-            'payment_status' => (string) ($payment['payment_status'] ?? ''),
-            'rejection_reason' => $row['rejection_reason'],
-            'submitted_at' => $row['submitted_at'],
-            'decided_at' => $row['decided_at']
-        ];
-    }
+    $allSubmissions[] = [
+        'id' => (int) $row['id'],
+        'row_key' => 'customer-' . (int) $row['id'],
+        'submission_type' => $requestType === 'courier'
+            ? 'Courier Request'
+            : ($requestType === 'vehicle_replacement' ? 'Vehicle Replacement' : 'Customer Payment'),
+        'status' => $row['status'],
+        'customer_name' => $customerName,
+        'primary_mobile_no' => (string) (($customerSources[0]['primary_mobile_no'] ?? $customerSources[1]['primary_mobile_no'] ?? '') ?: ''),
+        'location' => (string) (($customerSources[0]['location'] ?? $customerSources[1]['location'] ?? '') ?: ''),
+        'vehicle_numbers' => $vehicleValues['vehicle_numbers'],
+        'imei_numbers' => $vehicleValues['imei_numbers'],
+        'sim_numbers' => $vehicleValues['sim_numbers'],
+        'payment_status' => (string) ($payment['payment_status'] ?? ''),
+        'rejection_reason' => $row['rejection_reason'],
+        'submitted_at' => $row['submitted_at'],
+        'decided_at' => $row['decided_at']
+    ];
     $total++;
 }
 $stmt->close();
+
+ensureRenewalTables($conn);
+$renewalStmt = $conn->prepare(
+    'SELECT r.id, r.renewal_id, r.request_type, r.action_type, r.payload, r.status,
+            r.rejection_reason, r.submitted_at, r.decided_at,
+            c.username AS customer_name, c.primary_mobile_no, c.location,
+            cv.vehicle_no
+     FROM renewal_action_verification_requests r
+     LEFT JOIN customer_renewals cr ON cr.id = r.renewal_id
+     LEFT JOIN customers c ON c.id = cr.customer_id
+     LEFT JOIN customer_vehicle_details cv ON cv.id = cr.vehicle_id
+     WHERE r.submitter_user_id = ?
+     ORDER BY r.submitted_at DESC, r.id DESC'
+);
+if (!$renewalStmt) {
+    $conn->close();
+    sendResponse(false, 'Unable to prepare your renewal verification requests query.', [], [], 500);
+}
+$renewalStmt->bind_param('i', $userId);
+if (!$renewalStmt->execute()) {
+    $renewalStmt->close();
+    $conn->close();
+    sendResponse(false, 'Unable to fetch your renewal verification requests.', [], [], 500);
+}
+$renewalResult = $renewalStmt->get_result();
+while ($row = $renewalResult->fetch_assoc()) {
+    if ($requestTypeFilter !== '' && $requestTypeFilter !== 'renewal_action') {
+        continue;
+    }
+    $renewalPayload = json_decode((string) $row['payload'], true);
+    if (!is_array($renewalPayload)) {
+        $renewalStmt->close();
+        $conn->close();
+        sendResponse(false, 'A saved renewal verification request could not be read.', [], [], 500);
+    }
+    $renewalId = (int) $row['renewal_id'];
+    $customerName = trim((string) ($row['customer_name'] ?? ''));
+    if ($customerName === '') {
+        $customerName = 'Renewal #' . $renewalId;
+    }
+    $vehicleNumber = trim((string) ($row['vehicle_no'] ?? ''));
+    $searchable = $normalize(implode(' ', array_filter([
+        $customerName,
+        (string) ($row['primary_mobile_no'] ?? ''),
+        $vehicleNumber,
+        (string) ($row['action_type'] ?? ''),
+        (string) json_encode($renewalPayload)
+    ])));
+    $matchesSearch = true;
+    foreach ($searchTerms as $searchTerm) {
+        $position = function_exists('mb_stripos')
+            ? mb_stripos($searchable, $searchTerm, 0, 'UTF-8')
+            : stripos($searchable, $searchTerm);
+        if ($position === false) {
+            $matchesSearch = false;
+            break;
+        }
+    }
+    if (!$matchesSearch) {
+        continue;
+    }
+    if ($row['status'] === 'Pending Verification') {
+        $statusCounts['Pending Verification']++;
+    } elseif (isset($statusCounts[$row['status']])) {
+        $statusCounts[$row['status']]++;
+    }
+    if ($statusFilter !== '' && $row['status'] !== $statusFilter) {
+        continue;
+    }
+
+    $allSubmissions[] = [
+        'id' => (int) $row['id'],
+        'row_key' => 'renewal-' . (int) $row['id'],
+        'is_renewal_verification' => true,
+        'renewal_request_id' => (int) $row['id'],
+        'renewal_id' => $renewalId,
+        'renewal_request_type' => (string) $row['request_type'],
+        'renewal_action_type' => (string) $row['action_type'],
+        'renewal_payload' => $renewalPayload,
+        'submission_type' => 'Renewal Action',
+        'status' => (string) $row['status'],
+        'customer_name' => $customerName,
+        'primary_mobile_no' => (string) ($row['primary_mobile_no'] ?? ''),
+        'location' => (string) ($row['location'] ?? ''),
+        'vehicle_numbers' => $vehicleNumber !== '' ? [$vehicleNumber] : [],
+        'imei_numbers' => [],
+        'sim_numbers' => [],
+        'payment_status' => (string) ($renewalPayload['payment_status'] ?? ''),
+        'rejection_reason' => $row['rejection_reason'],
+        'submitted_at' => $row['submitted_at'],
+        'decided_at' => $row['decided_at'],
+        'submission_data' => [
+            'customer' => [
+                'username' => $customerName,
+                'primary_mobile_no' => (string) ($row['primary_mobile_no'] ?? ''),
+                'location' => (string) ($row['location'] ?? '')
+            ],
+            'vehicle' => ['vehicle_no' => $vehicleNumber],
+            'renewal_action' => $renewalPayload
+        ]
+    ];
+    $total++;
+}
+$renewalStmt->close();
 $conn->close();
+
+usort($allSubmissions, static function (array $left, array $right): int {
+    $leftTime = strtotime((string) ($left['submitted_at'] ?? '')) ?: 0;
+    $rightTime = strtotime((string) ($right['submitted_at'] ?? '')) ?: 0;
+    if ($leftTime !== $rightTime) {
+        return $rightTime <=> $leftTime;
+    }
+    return strcmp((string) ($right['row_key'] ?? ''), (string) ($left['row_key'] ?? ''));
+});
+$submissions = array_slice($allSubmissions, $offset, $pageSize);
 sendResponse(true, 'Your customer submissions were fetched.', [
     'submissions' => $submissions,
     'status_counts' => $statusCounts,

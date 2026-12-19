@@ -35,6 +35,8 @@ if (!$conn) {
 }
 
 $conn->set_charset('utf8mb4');
+ensureRenewalTables($conn);
+requireRenewalAssignmentAccess($conn, $renewalId, $token);
 
 
 // =====================================================

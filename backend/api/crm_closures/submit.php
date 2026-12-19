@@ -39,11 +39,11 @@ if ($leadId === false || $leadId <= 0 || $platformId === false || $platformId <=
 if ($username === '' || !preg_match('/^[a-zA-Z0-9._-]{1,100}$/', $username)) {
     sendResponse(false, 'Enter a valid username using letters, numbers, dot, underscore, or hyphen.', [], [], 400);
 }
-if (mb_strlen($customerNumber) > 50) {
-    sendResponse(false, 'Customer Number cannot exceed 50 characters.', [], [], 400);
+if (!preg_match('/^\d{10}$/', $customerNumber)) {
+    sendResponse(false, 'Enter a valid 10-digit Customer Mobile Number.', [], [], 400);
 }
 if ($vehicleType === '' || mb_strlen($vehicleType) > 100 ||
-    $vehicleNumber === '' || mb_strlen($vehicleNumber) > 30) {
+    $vehicleNumber === '' || mb_strlen($vehicleNumber) > 50) {
     sendResponse(false, 'A valid vehicle type and vehicle number are required.', [], [], 400);
 }
 if ($commitmentDate === '' ||
@@ -58,6 +58,19 @@ if ($deviceType === '' || mb_strlen($deviceType) > 100 ||
     $deviceCount === false || $deviceCount <= 0 || $deviceCount > 65535) {
     sendResponse(false, 'A device type and positive device count are required.', [], [], 400);
 }
+$vehicleNumbers = crmClosureParseVehicleNumbers($vehicleNumber);
+if (count($vehicleNumbers) > $deviceCount) {
+    sendResponse(false, 'Enter no more vehicle numbers than the device count.', [], [], 400);
+}
+if (count(array_unique($vehicleNumbers)) !== count($vehicleNumbers)) {
+    sendResponse(false, 'Each device must have a different vehicle number.', [], [], 400);
+}
+foreach ($vehicleNumbers as $number) {
+    if ($number === '' || mb_strlen($number) > 30) {
+        sendResponse(false, 'Enter one valid vehicle number per comma-separated entry.', [], [], 400);
+    }
+}
+$vehicleNumber = implode(',', $vehicleNumbers);
 if ($saleAmountId === false || $saleAmountId <= 0) {
     sendResponse(false, 'Select a preset price for the selected device type.', [], [], 400);
 }
@@ -105,6 +118,20 @@ try {
         throw new DomainException('Select an active platform.');
     }
     $platformStmt->close();
+
+    $customerMatch = crmClosureFindCustomerMatch(
+        $conn,
+        (int) $platformId,
+        $username,
+        $customerNumber,
+        true
+    );
+    if ($customerMatch['conflict']) {
+        throw new DomainException($customerMatch['message']);
+    }
+    if ($customerMatch['customer']) {
+        $username = (string) $customerMatch['customer']['username'];
+    }
 
     if (!crmClosureIsActiveMasterValue($conn, 'vehicle_types', 'vehicle_type', $vehicleType)) {
         throw new DomainException('Select an available vehicle type.');

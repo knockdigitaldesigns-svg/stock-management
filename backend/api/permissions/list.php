@@ -31,6 +31,9 @@ ensurePermissionDefinitions([
     'employee_working_reports.download',
     'customer_payment_verification.review',
     'customer_renewals.renew', 'customer_renewals.history',
+    'renewal_followups.view', 'renewal_followups.add',
+    'renewal_followup_statuses.view', 'renewal_followup_statuses.add',
+    'renewal_followup_statuses.edit', 'renewal_followup_statuses.activate',
     'customers.update', 'users.status',
     'devices.export', 'sims.export', 'dealers.export', 'technicians.export', 'stock.export',
     'attendance.view', 'attendance.settings', 'attendance.self.view'

@@ -7,6 +7,8 @@ $renewalId = (int)($_GET['renewal_id'] ?? 0);
 if ($renewalId <= 0) sendResponse(false, 'Renewal ID is required.', [], [], 400);
 $conn = (new Database())->getConnection();
 ensureRenewalTables($conn);
+$user = authenticate();
+requireRenewalAssignmentAccess($conn, $renewalId, $user);
 $undoUserSelect = renewalUndoSchemaReady($conn)
     ? 'undo_user.username AS undone_by_name'
     : 'NULL AS undone_by_name';

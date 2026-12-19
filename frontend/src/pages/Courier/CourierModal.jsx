@@ -85,6 +85,7 @@ const initialNewCustomerForm = {
     // Step 1 - Basic Customer Information
     platform_id: '',
     username: '',
+    activate_later: false,
     primary_mobile_no: '',
     secondary_mobile_no: '',
     email: '',
@@ -555,7 +556,7 @@ const CourierVehicleWorkflow = ({
     );
 };
 
-const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
+const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLaterEdit = false }) => {
     const PAYMENT_MODES = usePaymentModes();
     const isEdit = Boolean(editData);
 
@@ -1242,6 +1243,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                     setNewCustomerForm({
                         ...initialNewCustomerForm,
                         ...(parsed.step1 || {}),
+                        activate_later: Boolean(parsed.activate_later),
                         ...(parsed.step2 ? {
                             vehicle_no: parsed.step2.vehicle_no || '',
                             vehicle_type_id: parsed.step2.vehicle_type_id || '',
@@ -1630,11 +1632,11 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
         }
 
         if (isCreatingNewCustomer) {
-            if (!newCustomerForm.username.trim()) {
+            if (!newCustomerForm.username.trim() && (!newCustomerForm.activate_later || activateLaterEdit)) {
                 triggerError("Username is required for New Customer.");
                 return;
             }
-            if (!/^[a-zA-Z0-9.@_-]+$/.test(newCustomerForm.username.trim())) {
+            if (newCustomerForm.username.trim() && !/^[a-zA-Z0-9.@_-]+$/.test(newCustomerForm.username.trim())) {
                 triggerError("Username can contain only letters, numbers, @, dot, underscore and hyphen.");
                 return;
             }
@@ -2099,7 +2101,8 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                     pincode: isCreatingNewCustomer ? newCustomerForm.pincode.trim() : selectedCustomerDetails?.pincode || ''
                 },
                 vehicle_count: Number(vehicleCount),
-                vehicles: vehicleWorkflowData
+                vehicles: vehicleWorkflowData,
+                activate_later: Boolean(isCreatingNewCustomer && newCustomerForm.activate_later)
             } : null;
             const requestWorkflowData = customerWorkflowData ||
                 ((courierToPerson === 'Dealer' || courierToPerson === 'Technician') && (hasPaymentData || isEdit)
@@ -2113,6 +2116,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                 is_new_customer: isCreatingNewCustomer,
                 username: isCreatingNewCustomer ? newCustomerForm.username.trim() : null,
                 primary_mobile_no: isCreatingNewCustomer ? newCustomerForm.primary_mobile_no.trim() : null,
+                activate_later_edit: activateLaterEdit,
                 new_customer_data: requestWorkflowData,
                 asset_type: assetType,
                 device_count: (assetType === 'device' || assetType === 'both') ? numDeviceCount : 1,
@@ -2161,7 +2165,9 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
         <Modal
             isOpen={isOpen}
             onClose={onClose}
-            title={isEdit ? `Edit Courier Request (${editData?.request_code || ''})` : "Courier Request"}
+            title={activateLaterEdit
+                ? `Edit Activate Later Request (${editData?.request_code || ''})`
+                : (isEdit ? `Edit Courier Request (${editData?.request_code || ''})` : "Courier Request")}
             maxWidth={isCreatingNewCustomer ? "960px" : "920px"}
         >
             <div style={{ maxHeight: '78vh', overflowY: 'auto', paddingRight: '4px' }}>
@@ -2180,9 +2186,16 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                 >
                     
                     {error && <div className="alert alert-danger mb-3">{error}</div>}
+                    {activateLaterEdit && (
+                        <div className="alert alert-info mb-3">
+                            Update the customer, vehicle, installation, payment, or delivery details below. Adding a username and saving submits the request for customer verification.
+                        </div>
+                    )}
                     {isApproved && (
                         <div className="alert alert-info mb-3">
-                            {isVerificationLinked
+                            {activateLaterEdit
+                                ? 'Courier recipient and allocated assets are already fixed and cannot be changed here.'
+                                : isVerificationLinked
                                 ? (isApproved
                                     ? 'This request is linked to customer verification. Saving reopens it for Admin review; existing customer data stays in place until approval, and recipient and assets cannot be changed here.'
                                     : 'This request is linked to customer verification. Saving updates the pending verification for Admin review; recipient and assets cannot be changed here.')
@@ -2200,7 +2213,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                             className="form-control"
                             value={courierToPerson}
                             onChange={(e) => handleRecipientTypeChange(e.target.value)}
-                            disabled={(isEdit && (!isApproved || isVerificationLinked)) || saving}
+                            disabled={(isEdit && (!isApproved || isVerificationLinked || activateLaterEdit)) || saving}
                         >
                             {personOptions.map((opt) => (
                                 <option key={opt.value} value={opt.value}>
@@ -2223,7 +2236,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                     populateDeliveryAddress('Dealer', val);
                                 }}
                                 placeholder="Search & select dealer..."
-                                disabled={(isEdit && (!isApproved || isVerificationLinked)) || saving}
+                                disabled={(isEdit && (!isApproved || isVerificationLinked || activateLaterEdit)) || saving}
                             />
                         </div>
                     )}
@@ -2241,7 +2254,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                     populateDeliveryAddress('Technician', val);
                                 }}
                                 placeholder="Search & select technician..."
-                                disabled={(isEdit && (!isApproved || isVerificationLinked)) || saving}
+                                disabled={(isEdit && (!isApproved || isVerificationLinked || activateLaterEdit)) || saving}
                             />
                         </div>
                     )}
@@ -2258,7 +2271,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                 onSearchChange={handleCustomerSearch}
                                 loading={customerLookupLoading}
                                 placeholder="Search & select customer or create new..."
-                                disabled={(isEdit && (!isApproved || isVerificationLinked)) || saving}
+                                disabled={(isEdit && (!isApproved || isVerificationLinked || activateLaterEdit)) || saving}
                             />
                         </div>
                     )}
@@ -2290,7 +2303,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                                 ...previous,
                                                 platform_id: event.target.value
                                             }))}
-                                            disabled={saving}
+                                            disabled={saving || activateLaterEdit}
                                         >
                                             <option value="">Select Platform</option>
                                             {platformsList.map((platform) => (
@@ -2300,7 +2313,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                     </div>
                                     <div className="col-md-6 mb-3">
                                         <label className="form-label small font-weight-bold">
-                                            Username <span className="text-danger">*</span>
+                                            Username {(!newCustomerForm.activate_later || activateLaterEdit) && <span className="text-danger">*</span>}
                                         </label>
                                         <input
                                             type="text"
@@ -2310,8 +2323,26 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                             value={newCustomerForm.username}
                                             onChange={handleNewCustomerChange}
                                             disabled={saving}
-                                            required
+                                            required={!newCustomerForm.activate_later || activateLaterEdit}
                                         />
+                                        {activateLaterEdit ? (
+                                            <small className="form-text text-muted mt-2">
+                                                Username is required to submit this request for verification.
+                                            </small>
+                                        ) : <div className="form-check mt-2">
+                                            <input
+                                                className="form-check-input"
+                                                type="checkbox"
+                                                id="courier-activate-later"
+                                                name="activate_later"
+                                                checked={Boolean(newCustomerForm.activate_later)}
+                                                onChange={handleNewCustomerChange}
+                                                disabled={saving}
+                                            />
+                                            <label className="form-check-label small" htmlFor="courier-activate-later">
+                                                Activate later (add username after courier reaches)
+                                            </label>
+                                        </div>}
                                     </div>
                                     <div className="col-md-6 mb-3">
                                         <label className="form-label small font-weight-bold">
@@ -2983,7 +3014,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                 onChange={(e) => {
                                     setAssetType(e.target.value);
                                 }}
-                                disabled={isVerificationLinked || saving}
+                                disabled={isVerificationLinked || activateLaterEdit || saving}
                             >
                                 {assetTypeOptions.map((opt) => (
                                     <option key={opt.value} value={opt.value}>
@@ -3020,7 +3051,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                             e.preventDefault();
                                         }
                                     }}
-                                    disabled={isVerificationLinked || saving}
+                                    disabled={isVerificationLinked || activateLaterEdit || saving}
                                 />
                             </div>
 
@@ -3061,7 +3092,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                                     value={row.device_model_id}
                                                     onChange={(val) => handleRowDeviceModelChange(index, val)}
                                                     placeholder="Select Device Model"
-                                                    disabled={isVerificationLinked || saving}
+                                                    disabled={isVerificationLinked || activateLaterEdit || saving}
                                                 />
                                             </div>
 
@@ -3077,7 +3108,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                                         value={row.device_id}
                                                         onChange={(val) => handleRowDeviceIdChange(index, val)}
                                                         placeholder={rowImeiOptions.length === 0 ? "No available IMEIs" : "Search & select IMEI"}
-                                                        disabled={isVerificationLinked || saving || rowImeiOptions.length === 0}
+                                                        disabled={isVerificationLinked || activateLaterEdit || saving || rowImeiOptions.length === 0}
                                                     />
                                                 )}
                                             </div>
@@ -3090,7 +3121,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                                         onChange={(event) => setDeviceRows((previous) => previous.map((item, rowIndex) => (
                                                             rowIndex === index ? { ...item, vehicle_index: Number(event.target.value) } : item
                                                         )))}
-                                                        disabled={saving}
+                                                        disabled={activateLaterEdit || saving}
                                                     >
                                                         {vehicleForms.map((vehicle, vehicleIndex) => (
                                                             <option key={vehicleIndex} value={vehicleIndex}>
@@ -3133,7 +3164,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                             e.preventDefault();
                                         }
                                     }}
-                                    disabled={isVerificationLinked || saving}
+                                    disabled={isVerificationLinked || activateLaterEdit || saving}
                                 />
                             </div>
 
@@ -3174,7 +3205,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                                     value={row.sim_type}
                                                     onChange={(val) => handleRowSimTypeChange(index, val)}
                                                     placeholder="Select SIM Type"
-                                                    disabled={isVerificationLinked || saving}
+                                                    disabled={isVerificationLinked || activateLaterEdit || saving}
                                                 />
                                             </div>
 
@@ -3190,7 +3221,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                                         value={row.sim_id}
                                                         onChange={(val) => handleRowSimIdChange(index, val)}
                                                         placeholder={rowSimOptions.length === 0 ? "No available SIMs" : "Search & select SIM No"}
-                                                        disabled={isVerificationLinked || saving || rowSimOptions.length === 0}
+                                                        disabled={isVerificationLinked || activateLaterEdit || saving || rowSimOptions.length === 0}
                                                     />
                                                 )}
                                                 <label style={{ display: 'block', marginTop: '8px' }}>
@@ -3198,7 +3229,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                                         type="checkbox"
                                                         checked={Boolean(row.voice_sim)}
                                                         onChange={(event) => handleRowVoiceSimChange(index, event.target.checked)}
-                                                        disabled={isVerificationLinked || saving}
+                                                        disabled={isVerificationLinked || activateLaterEdit || saving}
                                                     />
                                                     {' '}Voice SIM
                                                 </label>
@@ -3212,7 +3243,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                                         onChange={(event) => setSimRows((previous) => previous.map((item, rowIndex) => (
                                                             rowIndex === index ? { ...item, vehicle_index: Number(event.target.value) } : item
                                                         )))}
-                                                        disabled={saving}
+                                                        disabled={activateLaterEdit || saving}
                                                     >
                                                         {vehicleForms.map((vehicle, vehicleIndex) => (
                                                             <option key={vehicleIndex} value={vehicleIndex}>
@@ -3242,7 +3273,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null }) => {
                                     value={software}
                                     onChange={(val) => setSoftware(val)}
                                     placeholder="Select Software"
-                                    disabled={saving}
+                                    disabled={saving || activateLaterEdit}
                                 />
                             </div>
 
