@@ -176,6 +176,8 @@ $sql = "
         cv.id AS vehicle_id,
         cv.customer_id AS vehicle_customer_id,
         cv.vehicle_no,
+        cv.is_relay,
+        cv.is_mines,
         cv.vehicle_username,
         cv.vehicle_platform_id,
         vp.platform_name AS vehicle_platform_name,
@@ -368,6 +370,8 @@ while ($row = $result->fetch_assoc()) {
             'id' => (int) $row['vehicle_id'],
             'customer_id' => (int) $row['vehicle_customer_id'],
             'vehicle_no' => $row['vehicle_no'],
+            'is_relay' => (bool) $row['is_relay'],
+            'is_mines' => (bool) $row['is_mines'],
             'vehicle_username' => $row['vehicle_username'],
             'vehicle_platform_id' => $row['vehicle_platform_id'] !== null
                 ? (int) $row['vehicle_platform_id']

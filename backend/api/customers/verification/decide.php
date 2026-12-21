@@ -45,6 +45,21 @@ try {
     }
     $submissionData = decodeCustomerPaymentSubmission((string) $row['submission_data']);
     $isCourierSubmission = ($submissionData['source'] ?? '') === 'courier';
+    $isMarkerOnlyCustomerEdit = false;
+    foreach (($submissionData['vehicles'] ?? []) as $submissionVehicle) {
+        if (!is_array($submissionVehicle)) {
+            continue;
+        }
+        $changedFields = is_array($submissionVehicle['changed']['fields'] ?? null)
+            ? array_values(array_filter(array_map('strval', $submissionVehicle['changed']['fields'])))
+            : [];
+        if (!empty($submissionVehicle['changed']['vehicle'])
+            && count($changedFields) > 0
+            && count(array_diff($changedFields, ['is_relay', 'is_mines'])) === 0) {
+            $isMarkerOnlyCustomerEdit = true;
+            break;
+        }
+    }
     $courierRequestIds = [];
     if ($isCourierSubmission) {
         foreach (($submissionData['courier_request_ids'] ?? []) as $courierRequestId) {
@@ -60,7 +75,10 @@ try {
     }
     $oldStatus = (string) $row['status'];
     $reopenedApprovedVerification = !empty($submissionData['_reopened_approved_verification']);
-    if ($oldStatus === 'Applying' && $reopenedApprovedVerification && $action !== 'approve') {
+    if ($oldStatus === 'Applying'
+        && $reopenedApprovedVerification
+        && $action !== 'approve'
+        && !$isMarkerOnlyCustomerEdit) {
         throw new RuntimeException(
             'This customer update has started applying and cannot be safely rejected automatically. Resume approval to finish it.'
         );
@@ -137,6 +155,46 @@ try {
                 throw new RuntimeException('The existing customer record was not found before approval.');
             }
             $submissionData['_rejection_snapshot']['customer'] = $originalCustomer;
+            $vehicleMarkerSnapshot = [];
+            foreach (($submissionData['vehicles'] ?? []) as $submissionVehicle) {
+                if (!is_array($submissionVehicle)) {
+                    continue;
+                }
+                $changedFields = is_array($submissionVehicle['changed']['fields'] ?? null)
+                    ? array_values(array_filter(array_map('strval', $submissionVehicle['changed']['fields'])))
+                    : [];
+                $vehicleId = (int) ($submissionVehicle['vehicle_record_id'] ?? $submissionVehicle['id'] ?? 0);
+                $markerOnly = !empty($submissionVehicle['changed']['vehicle'])
+                    && count($changedFields) > 0
+                    && count(array_diff($changedFields, ['is_relay', 'is_mines'])) === 0;
+                if (!$markerOnly || $vehicleId <= 0) {
+                    continue;
+                }
+                $vehicleSnapshotStmt = $conn->prepare(
+                    'SELECT id, is_relay, is_mines
+                     FROM customer_vehicle_details
+                     WHERE id = ? AND customer_id = ? FOR UPDATE'
+                );
+                if (!$vehicleSnapshotStmt) {
+                    throw new RuntimeException('Unable to prepare vehicle marker rollback snapshot.');
+                }
+                $vehicleSnapshotStmt->bind_param('ii', $vehicleId, $customerId);
+                if (!$vehicleSnapshotStmt->execute()) {
+                    $vehicleSnapshotStmt->close();
+                    throw new RuntimeException('Unable to capture vehicle marker values before approval.');
+                }
+                $vehicleMarker = $vehicleSnapshotStmt->get_result()->fetch_assoc();
+                $vehicleSnapshotStmt->close();
+                if ($vehicleMarker) {
+                    $vehicleMarkerSnapshot[(string) $vehicleId] = [
+                        'is_relay' => (int) ($vehicleMarker['is_relay'] ?? 0),
+                        'is_mines' => (int) ($vehicleMarker['is_mines'] ?? 0)
+                    ];
+                }
+            }
+            if ($vehicleMarkerSnapshot) {
+                $submissionData['_rejection_snapshot']['vehicles'] = $vehicleMarkerSnapshot;
+            }
             $submissionJson = json_encode($submissionData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             if ($submissionJson === false) {
                 throw new RuntimeException('Unable to save the existing customer rollback snapshot.');

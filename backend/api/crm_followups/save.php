@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/common.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -696,6 +697,17 @@ if (!$leadUpdate->execute()) {
     sendResponse(false, 'Unable to update lead status: ' . $error, [], [], 500);
 }
 $leadUpdate->close();
+
+writeAudit(
+    $conn,
+    $leadId,
+    'CRM Lead Follow-up',
+    $mode === 'update' ? 'Edit' : 'Create',
+    'followup_status',
+    $mode === 'update' ? null : null,
+    $callOutcome !== '' ? $callOutcome : 'Follow-up activity',
+    $currentUser
+);
 
 try {
     if ($selectedStatusType === 'Lost') {

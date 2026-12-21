@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once '../../utils/audit.php';
 
 handlePreflight();
 
@@ -11,6 +12,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 requirePermission('lead_closures.edit');
+$currentUser = authenticate();
 
 $data = json_decode(file_get_contents('php://input'));
 
@@ -104,6 +106,16 @@ if ($checkMobile->get_result()->num_rows > 0) {
 
 $checkMobile->close();
 
+$oldStmt = $conn->prepare('SELECT * FROM lead_closures WHERE id = ? LIMIT 1');
+$oldStmt->bind_param('i', $id);
+$oldStmt->execute();
+$old = $oldStmt->get_result()->fetch_assoc();
+$oldStmt->close();
+if (!$old) {
+    $conn->close();
+    sendResponse(false, 'Lead closure not found.', [], [], 404);
+}
+
 $stmt = $conn->prepare(
     'UPDATE lead_closures
      SET lead_closure_name = ?,
@@ -124,6 +136,12 @@ $stmt->bind_param(
 
 if (!$stmt->execute()) {
     $stmt->close();
+    writeChangedFields($conn, $id, 'Lead Closure', $old, [
+        'lead_closure_name' => $name,
+        'mobile_no' => $mobile,
+        'location' => $location,
+        'status' => $status
+    ], $currentUser);
     $conn->close();
 
     sendResponse(

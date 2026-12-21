@@ -48,6 +48,10 @@ function historyDisplayValue($value, string $field, array $lookups, ?string $own
     if ($field === 'device_model_id') return $lookups['device_types'][$raw] ?? $raw;
     if ($field === 'lead_closure_id') return $lookups['lead_closures'][$raw] ?? $raw;
     if ($field === 'lead_closure_by_user_id') return $lookups['users'][$raw] ?? $raw;
+    if ($field === 'lead_closure_by_technician_id') return $lookups['technicians'][$raw] ?? $raw;
+    if (in_array($field, ['is_relay', 'is_mines'], true)) {
+        return in_array($raw, ['1', 'true', 'yes'], true) ? 'Yes' : 'No';
+    }
     if ($field === 'customer_id') return $lookups['customers'][$raw] ?? $raw;
     if ($field === 'device_id') return $lookups['devices'][$raw] ?? $raw;
     if ($field === 'sim_id') return $lookups['sims'][$raw] ?? $raw;
@@ -71,6 +75,15 @@ function historyDisplaySnapshot(array $snapshot, array $lookups): array
     }
     $ownerType = $snapshot['owner_type'] ?? $snapshot['installation_person_type'] ?? null;
     $display = [];
+    $vehicleNo = isset($snapshot['vehicle_no']) ? (string) $snapshot['vehicle_no'] : '';
+    if ($vehicleNo !== '') {
+        if (!empty($snapshot['is_relay'])) {
+            $vehicleNo .= '-R';
+        }
+        if (!empty($snapshot['is_mines'])) {
+            $vehicleNo .= '-M';
+        }
+    }
     foreach ($snapshot as $field => $value) {
         if ($field === 'id') continue;
         if (is_array($value)) {
@@ -86,6 +99,7 @@ function historyDisplaySnapshot(array $snapshot, array $lookups): array
                 'device_model_id' => 'device_model',
                 'lead_closure_id' => 'lead_closure',
                 'lead_closure_by_user_id' => 'lead_closure_by_user',
+                'lead_closure_by_technician_id' => 'lead_closure_by_technician',
                 'customer_id' => 'customer',
                 'device_id' => 'device',
                 'sim_id' => 'sim',
@@ -98,7 +112,9 @@ function historyDisplaySnapshot(array $snapshot, array $lookups): array
             $display[$displayField] = historyDisplayValue($value, $field, $lookups, $ownerType);
             continue;
         }
-        $display[$field] = historyDisplayValue($value, $field, $lookups, $ownerType);
+        $display[$field] = $field === 'vehicle_no'
+            ? $vehicleNo
+            : historyDisplayValue($value, $field, $lookups, $ownerType);
     }
     return $display;
 }
@@ -164,7 +180,15 @@ if (!$canViewAllLeads) {
 $condition = $where ? ' WHERE ' . implode(' AND ', $where) : '';
 $from = ' FROM history h
           LEFT JOIN users u ON u.id = h.changed_by_user_id
-          LEFT JOIN users represented_user ON represented_user.id = h.represented_by_user_id';
+          LEFT JOIN users represented_user ON represented_user.id = h.represented_by_user_id
+          LEFT JOIN customers c ON c.id = CASE h.module
+              WHEN \'Customer Vehicle Details\' THEN (SELECT cv.customer_id FROM customer_vehicle_details cv WHERE cv.id = h.customer_id LIMIT 1)
+              WHEN \'Customer Installation\' THEN (SELECT ci.customer_id FROM customer_installations ci WHERE ci.id = h.customer_id LIMIT 1)
+              WHEN \'Customer Payment\' THEN (SELECT cp.customer_id FROM customer_payments cp WHERE cp.id = h.customer_id LIMIT 1)
+              WHEN \'Customer Cash Collection\' THEN (SELECT cc.customer_id FROM customer_cash_collections cc WHERE cc.id = h.customer_id LIMIT 1)
+              WHEN \'Support Ticket\' THEN (SELECT st.customer_id FROM support_tickets st WHERE st.id = h.customer_id LIMIT 1)
+              ELSE h.customer_id
+          END';
 
 /*
  * Paginate history GROUPS in SQL instead of loading all 70k+ history rows
@@ -233,7 +257,7 @@ if ($selectedGroups) {
         $groupTypes .= 'i';
     }
 
-    $recordsSql = 'SELECT h.id, h.customer_id, h.module, h.action, h.field_changed, h.old_value, h.new_value, h.changed_by_user_id, h.represented_by_user_id, h.changed_by_name, u.username AS changed_by_username, COALESCE(NULLIF(represented_user.employee_name, \'\'), represented_user.username) AS represented_by_username, h.changed_at'
+    $recordsSql = 'SELECT h.id, h.customer_id, h.module, h.action, h.field_changed, h.old_value, h.new_value, h.changed_by_user_id, h.represented_by_user_id, h.changed_by_name, u.username AS changed_by_username, COALESCE(NULLIF(represented_user.employee_name, \'\'), represented_user.username) AS represented_by_username, c.username AS customer_name, h.changed_at'
         . $from . ' WHERE (' . implode(' OR ', $groupConditions) . ')'
         . (!$canViewAllLeads
             ? " AND (
@@ -269,6 +293,7 @@ if ($selectedGroups) {
             $groups[$key] = [
                 'id' => $row['id'],
                 'customer_id' => $row['customer_id'],
+                'customer_name' => $row['customer_name'] ?? '',
                 'module' => $row['module'],
                 'action' => $row['action'],
                 'changed_by_user_id' => $row['changed_by_user_id'],
@@ -279,6 +304,9 @@ if ($selectedGroups) {
                 'changed_at' => $row['changed_at'],
                 'records' => []
             ];
+        }
+        if (!empty($row['customer_name'])) {
+            $groups[$key]['customer_name'] = $row['customer_name'];
         }
         $ownerType = null;
         if ($row['field_changed'] === 'owner_id' || $row['field_changed'] === 'installation_person_id') {

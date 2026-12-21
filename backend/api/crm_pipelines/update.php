@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -65,6 +66,16 @@ if ($check->get_result()->num_rows > 0) {
 }
 $check->close();
 
+$old = $conn->prepare('SELECT * FROM crm_pipelines WHERE id = ? LIMIT 1');
+$old->bind_param('i', $id);
+$old->execute();
+$oldPipeline = $old->get_result()->fetch_assoc();
+$old->close();
+if (!$oldPipeline) {
+    $conn->close();
+    sendResponse(false, 'Pipeline not found.', [], [], 404);
+}
+
 $stmt = $conn->prepare(
     'UPDATE crm_pipelines
      SET pipeline_name = ?, description = ?, status = ?, display_order = ?, updated_at = NOW()
@@ -78,6 +89,12 @@ if (!$stmt) {
 $stmt->bind_param('sssii', $pipelineName, $description, $status, $displayOrder, $id);
 if (!$stmt->execute()) {
     $stmt->close();
+    writeChangedFields($conn, $id, 'CRM Pipeline', $oldPipeline, [
+        'pipeline_name' => $pipelineName,
+        'description' => $description ?: null,
+        'status' => $status,
+        'display_order' => $displayOrder
+    ], $currentUser);
     $conn->close();
     sendResponse(false, 'Failed to update pipeline.', [], [], 500);
 }

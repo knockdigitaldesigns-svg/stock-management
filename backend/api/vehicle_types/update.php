@@ -2,6 +2,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once '../../utils/audit.php';
 
 handlePreflight();
 
@@ -10,6 +11,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 requirePermission('vehicle_types.edit');
+$currentUser = authenticate();
 
 $data = json_decode(file_get_contents('php://input'));
 
@@ -69,7 +71,7 @@ $check->close();
 
 // Check whether record exists
 $exists = $conn->prepare(
-    'SELECT id
+    'SELECT *
      FROM vehicle_types
      WHERE id = ?
      LIMIT 1'
@@ -78,7 +80,8 @@ $exists = $conn->prepare(
 $exists->bind_param('i', $id);
 $exists->execute();
 
-if ($exists->get_result()->num_rows === 0) {
+$oldVehicleType = $exists->get_result()->fetch_assoc();
+if (!$oldVehicleType) {
     $exists->close();
     $conn->close();
 
@@ -109,6 +112,10 @@ $stmt->bind_param(
 
 if (!$stmt->execute()) {
     $stmt->close();
+    writeChangedFields($conn, $id, 'Vehicle Type', $oldVehicleType, [
+        'vehicle_type' => $vehicleType,
+        'status' => $status
+    ], $currentUser);
     $conn->close();
 
     sendResponse(

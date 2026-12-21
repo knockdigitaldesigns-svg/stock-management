@@ -1,8 +1,9 @@
-import { Activity, Archive, Ban, Clock3 } from 'lucide-react';
+import { Activity, Archive, Ban, Clock3, RotateCw } from 'lucide-react';
 import './SimStatusSummaryCards.css';
 
 const SIM_STATUSES = [
     { key: 'active_sims', label: 'Active SIMs', status: 'Active', icon: Activity, color: 'active' },
+    { key: 'renewed_sims', label: 'Renewed SIMs', status: 'Renewed', icon: RotateCw, color: 'renewed' },
     { key: 'safe_custody_sims', label: 'Safe Custody SIMs', status: 'Safe Custody', icon: Archive, color: 'custody' },
     { key: 'expired_sims', label: 'Expired SIMs', status: 'Expired', icon: Clock3, color: 'expired' },
     { key: 'deactivated_sims', label: 'Deactivated SIMs', status: 'Deactive', icon: Ban, color: 'deactivated' }

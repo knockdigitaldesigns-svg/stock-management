@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -10,7 +11,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     sendResponse(false, 'Method not allowed.', [], [], 405);
 }
 
-authenticate();
+$currentUser = authenticate();
 requirePermission('crm_campaigns.delete');
 
 $data = json_decode(file_get_contents('php://input'));
@@ -45,6 +46,12 @@ if ($leadCount > 0) {
     );
 }
 
+$oldCampaignStmt = $conn->prepare('SELECT * FROM crm_campaigns WHERE id = ? LIMIT 1');
+$oldCampaignStmt->bind_param('i', $id);
+$oldCampaignStmt->execute();
+$oldCampaign = $oldCampaignStmt->get_result()->fetch_assoc();
+$oldCampaignStmt->close();
+
 $delete = $conn->prepare('DELETE FROM crm_campaigns WHERE id = ?');
 if (!$delete) {
     $error = $conn->error;
@@ -60,6 +67,9 @@ if (!$delete->execute()) {
 }
 $deleted = $delete->affected_rows;
 $delete->close();
+$conn->begin_transaction();
+writeDeleteSnapshot($conn, $id, 'CRM Campaign', $oldCampaign ?: [], $currentUser);
+$conn->commit();
 $conn->close();
 
 if ($deleted === 0) {

@@ -409,7 +409,9 @@ const CustomerPaymentVerificationPage = () => {
                         }
                     }
                 );
-            if (!commit.customerId || !commit.paymentId) {
+            if (!commit.customerId
+                || (!commit.paymentId
+                    && submission.submission_data?.source !== 'customer_details_edit')) {
                 throw new Error('The saved customer records could not be resolved for approval.');
             }
             if (submission.submission_data?.source === 'courier') {

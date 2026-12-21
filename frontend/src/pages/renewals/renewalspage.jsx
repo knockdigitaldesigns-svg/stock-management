@@ -15,16 +15,25 @@ import { showGlobalError } from '../../context/ErrorContext';
 import { usePaymentModes } from '../../constants/paymentModes';
 import { useAuth } from '../../context/AuthContext';
 import { formatDate, formatDateTime } from '../../utils/date';
+import { formatCustomerVehicleNo } from '../../utils/customerVehicle';
 import WhatsAppButton from '../../components/WhatsAppButton/WhatsAppButton';
 import './renewalspage.css';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const STATUSES = ['Active', 'Deactive', 'Expired', 'Safe Custody'];
+const STATUSES = ['Active', 'Renewed', 'Deactive', 'Expired', 'Safe Custody'];
 const EMPTY_FILTERS = { search: '', customer_id: '', assigned_user_id: '', date_from: '', date_to: '', validity: '', status: '' };
 const EMPTY_FORM = { action: '', action_date: '', reactivation_date: '', validity_months: '', payment_amount: '', amount_paid: '0', payment_status: 'Not Paid', payment_mode: '', payment_date: '', transaction_id: '', notes: '', expired_to_safe_days: '', safe_to_deactive_days: '', installation_date: '' };
 
 const display = (value) => value === null || value === undefined || value === '' ? '-' : value;
+const displayVehicleNo = formatCustomerVehicleNo;
 const formatExportDate = (value) => value ? formatDate(value) : '';
+const statusDateLabels = {
+    Renewed: ['Renewed Date From', 'Renewed Date To'],
+    Expired: ['Expired Date From', 'Expired Date To'],
+    Deactive: ['Deactivation Date From', 'Deactivation Date To'],
+    'Safe Custody': ['Safe Custody Date From', 'Safe Custody Date To'],
+    Active: ['Renewal Date From', 'Renewal Date To']
+};
 const protectSpreadsheetValue = (value) => {
     if (typeof value !== 'string') return value ?? '';
     return /^[\t\r\n ]*[=+\-@]/.test(value) ? `'${value}` : value;
@@ -68,7 +77,7 @@ const ModalGrid = ({ children }) => (
         {children}
     </div>
 );
-const InfoSection = ({ title, fields, record, inputStyle = false, onChange }) => <section style={{ marginBottom: 16, padding: 16, border: '1px solid #e2e8f0', borderRadius: 10, background: '#fff' }}><h4 style={{ margin: '0 0 14px', borderBottom: '1px solid #e2e8f0', paddingBottom: 9, color: '#17243b', fontSize: 14, fontWeight: 700 }}>{title}</h4><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>{fields.map(([label, key, isDate]) => { const rawValue = isDate ? formatDate(record?.[key]) : key === 'validity_months' && record?.[key] ? formatValidity(record[key]) : display(record?.[key]); const inputValue = isDate ? String(record?.[key] || '').slice(0, 10) : String(record?.[key] ?? ''); const handleChange = (value) => onChange ? onChange(key, value) : (record[key] = value); return <div key={key}><strong>{label}</strong>{inputStyle ? isDate ? <DateInput className="form-control" value={inputValue} onChange={handleChange} allowFuture /> : <input className="form-control" type="text" defaultValue={inputValue} readOnly={false} onChange={(event) => handleChange(event.target.value)} /> : <div>{rawValue}</div>}</div>; })}</div></section>;
+const InfoSection = ({ title, fields, record, inputStyle = false, onChange }) => <section style={{ marginBottom: 16, padding: 16, border: '1px solid #e2e8f0', borderRadius: 10, background: '#fff' }}><h4 style={{ margin: '0 0 14px', borderBottom: '1px solid #e2e8f0', paddingBottom: 9, color: '#17243b', fontSize: 14, fontWeight: 700 }}>{title}</h4><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>{fields.map(([label, key, isDate]) => { const rawValue = isDate ? formatDate(record?.[key]) : key === 'vehicle_no' ? displayVehicleNo(record) : key === 'validity_months' && record?.[key] ? formatValidity(record[key]) : display(record?.[key]); const inputValue = isDate ? String(record?.[key] || '').slice(0, 10) : String(record?.[key] ?? ''); const handleChange = (value) => onChange ? onChange(key, value) : (record[key] = value); return <div key={key}><strong>{label}</strong>{inputStyle ? isDate ? <DateInput className="form-control" value={inputValue} onChange={handleChange} allowFuture /> : <input className="form-control" type="text" defaultValue={inputValue} readOnly={false} onChange={(event) => handleChange(event.target.value)} /> : <div>{rawValue}</div>}</div>; })}</div></section>;
 
 const RenewalsPage = () => {
     const PAYMENT_MODES = usePaymentModes();
@@ -473,6 +482,7 @@ const RenewalsPage = () => {
         renewalFilterKeyRef.current = JSON.stringify({ filters: nextFilters, assignmentSelectionMode });
         setFilters(nextFilters);
     };
+    const [dateFromLabel, dateToLabel] = statusDateLabels[filters.status] || statusDateLabels.Active;
     const resetRenewalFilters = () => {
         clearRenewalSelection();
         renewalFilterKeyRef.current = JSON.stringify({ filters: EMPTY_FILTERS, assignmentSelectionMode });
@@ -535,7 +545,7 @@ const RenewalsPage = () => {
                 index + 1,
                 record.username || '',
                 record.primary_mobile_no || '',
-                record.vehicle_no || '',
+                displayVehicleNo(record),
                 [
                     record.device_model ? `Device: ${record.device_model}` : '',
                     record.imei_no ? `IMEI: ${record.imei_no}` : ''
@@ -951,7 +961,7 @@ const RenewalsPage = () => {
         ? ['Reactivate SIM']
         : normalizedStatus === 'safecustody'
             ? ['Renew SIM', 'Deactivate SIM']
-            : ['active', 'expired'].includes(normalizedStatus)
+            : ['active', 'renewed', 'expired'].includes(normalizedStatus)
                 ? ['Renew SIM', 'Deactivate SIM', 'Safe Custody']
                 : [];
     const renewalDetailFields = [
@@ -1042,26 +1052,26 @@ const RenewalsPage = () => {
 
                 {/* DATE FROM */}
                 <div className="filter-group">
-                    <label className="filter-label">Renewal Date From</label>
+                    <label className="filter-label">{dateFromLabel}</label>
                     <DateInput className="form-control filter-input" value={filters.date_from || ''} allowFuture onChange={(value) => {
                         if (filters.date_to && value > filters.date_to) {
                             showGlobalError('From Date cannot be later than To Date.');
                             return;
                         }
                         updateFilter('date_from', value);
-                    }} aria-label="Renewal Date From" />
+                    }} aria-label={dateFromLabel} />
                 </div>
 
                 {/* DATE TO */}
                 <div className="filter-group">
-                    <label className="filter-label">Renewal Date To</label>
+                    <label className="filter-label">{dateToLabel}</label>
                     <DateInput className="form-control filter-input" value={filters.date_to || ''} allowFuture onChange={(value) => {
                         if (filters.date_from && value && value < filters.date_from) {
                             showGlobalError('From Date cannot be later than To Date.');
                             return;
                         }
                         updateFilter('date_to', value);
-                    }} aria-label="Renewal Date To" />
+                    }} aria-label={dateToLabel} />
                 </div>
 
                 {/* VALIDITY */}
@@ -1182,7 +1192,7 @@ const RenewalsPage = () => {
                             <td>{formatDate(row.installation_date)}</td>
                             <td>{display(row.username)}</td>
                             <td>{display(row.primary_mobile_no)}</td>
-                            <td>{display(row.vehicle_no)}</td>
+                            <td>{displayVehicleNo(row)}</td>
                             <td>{display(row.imei_no)}</td>
                             <td>{display(row.sim_no_1)}</td>
                             <td>{display(row.device_model)}</td>
@@ -1213,7 +1223,7 @@ const RenewalsPage = () => {
     </div>
 
     <Modal isOpen={modal === 'view'} onClose={() => setModal(null)} title="Renewal Details" maxWidth="900px" footer={<><button className="btn" type="button" onClick={openHistory}><History size={16} /> View History</button><button className="btn btn-primary" type="button" onClick={() => openEdit(selected)}>Edit</button></>}>
-        {selected && <><InfoSection title="Customer Details" record={selected} fields={[['Username', 'username'], ['Mobile No', 'primary_mobile_no'], ['Secondary Mobile No', 'secondary_mobile_no'], ['Email', 'email'], ['Location', 'location'], ['Pincode', 'pincode'], ['Platform', 'platform_name']]} /><InfoSection title="Vehicle / SIM Details" record={selected} fields={[['Vehicle No', 'vehicle_no'], ['Vehicle Type', 'vehicle_type'], ['IMEI No', 'imei_no'], ['SIM No', 'sim_no_1'], ['SIM No 2', 'sim_no_2'], ['Device Model', 'device_model'], ['Validity', 'validity_months']]} /><InfoSection title="Installation Details" record={selected} fields={[['Installation Person', 'installation_person'], ['Installation Person Type', 'installation_person_type'], ['Lead Closure', 'lead_closure'], ['Installation Date', 'installation_date', true]]} /><InfoSection title="Renewal Details" record={selected} fields={renewalDetailFields} /></>}
+        {selected && <><InfoSection title="Customer Details" record={selected} fields={ [['Username', 'username'], ['Mobile No', 'primary_mobile_no'], ['Secondary Mobile No', 'secondary_mobile_no'], ['Email', 'email'], ['Location', 'location'], ['Pincode', 'pincode'], ['Platform', 'platform_name']]} /><InfoSection title="Vehicle / SIM Details" record={selected} fields={ [['Vehicle No', 'vehicle_no'], ['Vehicle Type', 'vehicle_type'], ['IMEI No', 'imei_no'], ['SIM No', 'sim_no_1'], ['SIM No 2', 'sim_no_2'], ['Device Model', 'device_model'], ['Validity', 'validity_months']]} /><InfoSection title="Installation Details" record={selected} fields={ [['Installation Person', 'installation_person'], ['Installation Person Type', 'installation_person_type'], ['Lead Closure', 'lead_closure'], ['Installation Date', 'installation_date', true]]} /><InfoSection title="Renewal Details" record={selected} fields={renewalDetailFields} /></>}
     </Modal>
 
     <Modal isOpen={modal === 'history'} onClose={() => setModal('view')} title="Renewal History" maxWidth="1450px"><div className="table-container"><table><thead><tr>{['Date', 'Action', 'Old Status', 'New Status', 'Old Validity', 'New Validity', 'Old Renewal Date', 'New Renewal Date', 'Amount', 'Paid', 'Pending', 'Payment Mode', 'Payment Date', 'Transaction ID', 'Changed By', 'Undone At', 'Undone By', 'Undo Reason'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>{historyLoading ? <tr><td colSpan="18">Loading renewal history...</td></tr> : history.length ? history.map((item) => <tr key={item.id}><td>{formatDateTime(item.created_at || item.action_date)}</td><td>{item.action_type}</td><td>{display(item.old_status)}</td><td>{display(item.new_status)}</td><td>{display(item.old_validity_months)}</td><td>{display(item.new_validity_months)}</td><td>{formatDate(item.old_renewal_date)}</td><td>{formatDate(item.new_renewal_date)}</td><td>{display(item.payment_amount)}</td><td>{display(item.amount_paid)}</td><td>{display(item.amount_pending)}</td><td>{display(item.payment_mode)}</td><td>{formatDate(item.payment_date)}</td><td>{display(item.transaction_id)}</td><td>{display(item.changed_by_name)}</td><td>{formatDateTime(item.undone_at)}</td><td>{display(item.undone_by_name)}</td><td>{display(item.undo_reason)}</td></tr>) : <tr><td colSpan="18">No history found.</td></tr>}</tbody></table></div><Pagination currentPage={historyPagination.page} totalItems={historyPagination.total} pageSize={historyPagination.page_size} onPageChange={(page) => setHistoryPagination((current) => ({ ...current, page }))} onPageSizeChange={(page_size) => setHistoryPagination((current) => ({ ...current, page: 1, page_size }))} itemName="history records" /></Modal>
@@ -1394,7 +1404,7 @@ const RenewalsPage = () => {
                 <div><strong>Customer</strong><div>{undoTarget.customer_record_id ? `Customer #${undoTarget.customer_record_id}` : '-'}</div></div>
                 <div><strong>Username</strong><div>{display(undoTarget.username)}</div></div>
                 <div><strong>Mobile</strong><div>{display(undoTarget.primary_mobile_no)}</div></div>
-                <div><strong>Vehicle</strong><div>{display(undoTarget.vehicle_no)}</div></div>
+                <div><strong>Vehicle</strong><div>{displayVehicleNo(undoTarget)}</div></div>
                 <div><strong>SIM</strong><div>{display(undoTarget.sim_no_1)}</div></div>
                 <div><strong>Current renewal date</strong><div>{formatDate(undoTarget.next_renewal_date)}</div></div>
                 <div><strong>Current validity</strong><div>{display(undoTarget.validity_months)} months</div></div>

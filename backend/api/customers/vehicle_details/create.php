@@ -48,6 +48,10 @@ if (!$data) {
 
 $customerId = isset($data->customer_id) ? (int) $data->customer_id : 0;
 $vehicleNo = trim((string) ($data->vehicle_no ?? ''));
+$isRelayProvided = property_exists($data, 'is_relay');
+$isRelay = (int) filter_var($data->is_relay ?? false, FILTER_VALIDATE_BOOLEAN);
+$isMinesProvided = property_exists($data, 'is_mines');
+$isMines = (int) filter_var($data->is_mines ?? false, FILTER_VALIDATE_BOOLEAN);
 $vehicleUsernameProvided = property_exists($data, 'vehicle_username');
 $vehicleUsername = trim((string) ($data->vehicle_username ?? ''));
 $vehiclePlatformProvided = property_exists($data, 'vehicle_platform_id');
@@ -292,6 +296,12 @@ try {
         $existingRow = $existingVehicleStmt->get_result()->fetch_assoc() ?: null;
         $existingVehicleStmt->close();
     }
+    if ($existingRow && !$isRelayProvided) {
+        $isRelay = (int) filter_var($existingRow['is_relay'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    }
+    if ($existingRow && !$isMinesProvided) {
+        $isMines = (int) filter_var($existingRow['is_mines'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    }
     $existingVehicleId = (int) ($existingRow['id'] ?? 0);
     if (!$vehicleUsernameProvided) {
         $vehicleUsername = (string) ($existingRow['vehicle_username'] ?? '');
@@ -336,6 +346,12 @@ try {
     }
     $deviceType = $result->fetch_assoc();
     $stmt->close();
+    $normalizedDeviceType = preg_replace('/[^a-z0-9]/', '', strtolower((string) $deviceType['device_type']));
+    $isMinesSupported = strpos($normalizedDeviceType, 'bharat') === 0
+        && strpos($normalizedDeviceType, 'ais140') !== false;
+    if (!$isMinesSupported) {
+        $isMines = 0;
+    }
     $primarySimOptional = strtolower(trim((string) $deviceType['device_type'])) === 'bharat101 - ais 140';
     if ($simNo1 === '' && !$primarySimOptional) {
         throw new Exception('SIM No 1 is required.');
@@ -785,6 +801,8 @@ try {
             'vehicle_username' => $vehicleUsername,
             'vehicle_platform_id' => $vehiclePlatformId,
             'vehicle_no' => $vehicleNo,
+            'is_relay' => $isRelay,
+            'is_mines' => $isMines,
             'vehicle_type_id' => $vehicleTypeId, 'device_id' => $deviceId,
             'device_model_id' => $deviceModelId, 'imei_no' => $imeiNo, 'sim_id_1' => $simId1,
             'sim_no_1' => $cleanSimNo1, 'sim_id_2' => $simId2, 'sim_no_2' => $cleanSimNo2,
@@ -804,6 +822,8 @@ try {
                  sim_id_2 = ?,
                  sim_no_2 = ?,
                  validity_months = ?,
+                 is_relay = ?,
+                 is_mines = ?,
                  updated_at = CURRENT_TIMESTAMP
              WHERE id = ?'
         );
@@ -811,7 +831,7 @@ try {
             throw new Exception('Failed to prepare update customer vehicle details query.');
         }
         $stmt->bind_param(
-            'sisiiisisisii',
+            'sisiiisisisiiii',
             $vehicleUsername,
             $vehiclePlatformId,
             $vehicleNo,
@@ -824,6 +844,8 @@ try {
             $simId2,
             $cleanSimNo2,
             $validityMonths,
+            $isRelay,
+            $isMines,
             $vehicleDetailsId
         );
         if (!$stmt->execute()) {
@@ -848,15 +870,17 @@ try {
                 sim_id_2,
                 sim_no_2,
                 validity_months,
+                is_relay,
+                is_mines,
                 verification_submission_id
             )
-            VALUES (?, NULLIF(?, ""), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0))'
+            VALUES (?, NULLIF(?, ""), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0))'
         );
         if (!$stmt) {
             throw new Exception('Failed to prepare customer vehicle insert.');
         }
         $stmt->bind_param(
-            'isisiiisisisii',
+            'isisiiisisisiiii',
             $customerId,
             $vehicleUsername,
             $vehiclePlatformId,
@@ -870,6 +894,8 @@ try {
             $simId2,
             $cleanSimNo2,
             $validityMonths,
+            $isRelay,
+            $isMines,
             $verificationSubmissionId
         );
         if (!$stmt->execute()) {
@@ -898,6 +924,8 @@ try {
             'customer_id' => $customerId, 'vehicle_username' => $vehicleUsername,
             'vehicle_platform_id' => $vehiclePlatformId,
             'vehicle_no' => $vehicleNo, 'vehicle_type_id' => $vehicleTypeId,
+            'is_relay' => $isRelay,
+            'is_mines' => $isMines,
             'device_id' => $deviceId, 'device_model_id' => $deviceModelId, 'imei_no' => $imeiNo,
             'sim_id_1' => $simId1, 'sim_no_1' => $cleanSimNo1, 'sim_id_2' => $simId2,
             'sim_no_2' => $cleanSimNo2, 'validity_months' => $validityMonths

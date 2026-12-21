@@ -293,7 +293,26 @@ try {
         || ($linkedCustomerId > 0 && $linkedCustomerId !== $customerId)) {
         throw new RuntimeException('The customer does not match this verification submission.');
     }
-    if ($isCustomerDetailsEdit && $vehicleId > 0) {
+    $isMarkerOnlyCustomerEdit = false;
+    if ($isCustomerDetailsEdit) {
+        foreach (($submissionData['vehicles'] ?? []) as $submissionVehicle) {
+            if (!is_array($submissionVehicle)) {
+                continue;
+            }
+            $submissionVehicleId = (int) ($submissionVehicle['vehicle_record_id'] ?? $submissionVehicle['id'] ?? 0);
+            if ($submissionVehicleId !== $vehicleId) {
+                continue;
+            }
+            $changedFields = is_array($submissionVehicle['changed']['fields'] ?? null)
+                ? array_values(array_filter(array_map('strval', $submissionVehicle['changed']['fields'])))
+                : [];
+            $isMarkerOnlyCustomerEdit = !empty($submissionVehicle['changed']['vehicle'])
+                && count($changedFields) > 0
+                && count(array_diff($changedFields, ['is_relay', 'is_mines'])) === 0;
+            break;
+        }
+    }
+    if ($isCustomerDetailsEdit && $vehicleId > 0 && !$isMarkerOnlyCustomerEdit) {
         $customerId = splitCustomerVehicleProfile(
             $conn,
             $vehicleId,

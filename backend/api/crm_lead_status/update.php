@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -10,7 +11,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST' && $_SERVER['REQUEST_METHOD'] !== 'PUT
     sendResponse(false, 'Method not allowed.', [], [], 405);
 }
 
-authenticate();
+$currentUser = authenticate();
 requirePermission('crm_lead_status.edit');
 
 $data = json_decode(file_get_contents('php://input'));
@@ -50,7 +51,7 @@ if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
 }
 
-$existing = $conn->prepare('SELECT status FROM crm_lead_status_master WHERE id = ? LIMIT 1');
+$existing = $conn->prepare('SELECT * FROM crm_lead_status_master WHERE id = ? LIMIT 1');
 if (!$existing) {
     $error = $conn->error;
     $conn->close();
@@ -117,6 +118,13 @@ $stmt->bind_param('sssisi', $statusName, $statusType, $color, $displayOrder, $st
 if (!$stmt->execute()) {
     $error = $stmt->error;
     $stmt->close();
+    writeChangedFields($conn, $id, 'CRM Lead Status', $existingStatus, [
+        'status_name' => $statusName,
+        'status_type' => $statusType,
+        'color' => $color,
+        'display_order' => $displayOrder,
+        'status' => $status
+    ], $currentUser);
     $conn->close();
     sendResponse(false, 'Unable to update lead status: ' . $error, [], [], 500);
 }

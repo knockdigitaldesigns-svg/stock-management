@@ -4,6 +4,7 @@ require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
 require_once '../../utils/sale_amount_device_types.php';
+require_once '../../utils/audit.php';
 
 handlePreflight();
 
@@ -12,6 +13,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 requirePermission('sale_amounts.add');
+$currentUser = authenticate();
 
 $data = json_decode(file_get_contents('php://input'));
 
@@ -131,6 +133,10 @@ try {
     $id = (int) $conn->insert_id;
     $stmt->close();
     replaceSaleAmountDeviceTypeMappings($conn, $id, $deviceTypeIds);
+    writeCreatedFields($conn, $id, 'Sale Amount', [
+        'sale_amount' => $saleAmount,
+        'status' => $status
+    ], $currentUser);
     if (!$conn->commit()) {
         throw new RuntimeException('Unable to commit sale amount save: ' . $conn->error);
     }

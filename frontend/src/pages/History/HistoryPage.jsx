@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Eye, RefreshCw, Search, RotateCcw } from 'lucide-react';
+import { Eye, RefreshCw, Search, RotateCcw, Download } from 'lucide-react';
 import api from '../../services/api';
 import Modal from '../../components/Modal/Modal';
 import Pagination from '../../components/Pagination/Pagination';
+import SearchableDropdown from '../../components/SearchableDropdown/SearchableDropdown';
 import DateInput from '../../components/DateInput';
 import { formatDateTime, formatDateValue, isDateKey } from '../../utils/date';
+import { exportToExcel, exportToPDF } from '../../utils/export';
 import './HistoryPage.css';
 
 const emptyFilters = { search: '', module: '', action: '', date_from: '', date_to: '', changed_by: '' };
@@ -13,7 +15,17 @@ const FIELD_LABELS = {
     role_id: 'Role', vehicle_no: 'Vehicle No', vehicle_type_id: 'Vehicle Type', imei_no: 'IMEI No', device_model_id: 'Device Model',
     sim_no_1: 'SIM No 1', sim_no_2: 'SIM No 2', installation_date: 'Installation Date', validity_months: 'Validity Months',
     platform_id: 'Platform', owner_id: 'Owner', owner: 'Owner', customer_id: 'Customer', customer: 'Customer', device_id: 'Device', device: 'Device', sim: 'SIM',
-    lead_closure_id: 'Lead Closure', lead_closure_by_user_id: 'Lead Closure By', installation_person_id: 'Installation Person', record_snapshot: 'Record Snapshot'
+    lead_closure_id: 'Lead Closure', lead_closure_by_user_id: 'Lead Closure By', installation_person_id: 'Installation Person', record_snapshot: 'Record Snapshot',
+    is_relay: 'Relay', is_mines: 'Mines',
+    lead_closure_by_type: 'Lead Closure By Type',
+    lead_closure_by_technician_id: 'Lead Closure Technician',
+    transaction_type: 'Transaction Type',
+    original_transaction_amount: 'Original Transaction Amount',
+    allocation_amount: 'Allocated Transaction Amount',
+    total_sale_amount: 'Total Sale Amount',
+    payment_status: 'Payment Status',
+    transaction_id: 'Transaction ID',
+    payment_mode: 'Payment Mode'
 };
 
 const fieldLabel = (field) => FIELD_LABELS[field] || String(field || '').replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
@@ -35,6 +47,9 @@ const formatStructuredDates = (value, key = '') => {
 const displayValue = (value, key = '') => {
     const parsed = parseValue(value);
     if (parsed === null) return '-';
+    if (key === 'is_relay' || key === 'is_mines') {
+        return String(parsed) === '1' || String(parsed).toLowerCase() === 'true' ? 'Yes' : 'No';
+    }
     if (typeof parsed === 'object') return JSON.stringify(formatStructuredDates(parsed, key), null, 2);
     return isDateKey(key) ? formatDateValue(parsed) : String(parsed);
 };
@@ -58,6 +73,143 @@ const changedByLabel = (group) => {
     return group.represented_by_username
         ? `${actor} (as ${group.represented_by_username})`
         : actor;
+};
+
+const splitDateTime = (value) => {
+    const formatted = formatDateTime(value);
+    if (formatted === '-') return { date: '-', time: '-' };
+    const match = String(formatted).match(/^(.+?)\s+(\d{2}:\d{2}(?::\d{2})?)$/);
+    return match
+        ? { date: match[1], time: match[2] }
+        : { date: formatted, time: '-' };
+};
+
+const MEANINGFUL_CREATE_FIELDS = {
+    Customer: ['username'],
+    Dealer: ['dealer_name'],
+    Technician: ['technician_name'],
+    User: ['employee_name', 'username', 'role_id', 'status'],
+    Role: ['role_name', 'status'],
+    Platform: ['platform_name', 'status'],
+    'Payment Mode': ['mode_name', 'status'],
+    'Device Type': ['device_type', 'status'],
+    'SIM Type': ['sim_type', 'status'],
+    'Support Ticket': ['ticket_id', 'issue', 'priority', 'status', 'assigned_to_user_id'],
+    Device: ['imei_no', 'device_model_id', 'device_condition', 'status', 'notes'],
+    SIM: ['sim_no', 'sim_type', 'status', 'notes'],
+    'Stock Allocation': ['owner_type', 'owner_id', 'allocation_type', 'software', 'allocation_date', 'payment_status', 'total_amount', 'amount_paid', 'pending_amount', 'payment_mode', 'transaction_id'],
+    'Stock Transfer': ['owner_type', 'owner_id', 'allocation_type'],
+    'Customer Payment': ['total_sale_amount', 'total_amount', 'amount_paid', 'amount_pending', 'payment_status', 'payment_mode', 'transaction_id'],
+    'Customer Vehicle Details': ['vehicle_no', 'is_relay', 'is_mines', 'vehicle_type_id', 'device_model_id', 'imei_no', 'sim_no_1', 'sim_no_2', 'validity_months'],
+    'Customer Installation': ['installation_person_type', 'installation_person_id', 'lead_closure_by_type', 'lead_closure_by_user_id', 'lead_closure_by_technician_id', 'installation_date']
+};
+
+const MEANINGFUL_EDIT_FIELDS = {
+    Customer: ['platform_id', 'username', 'primary_mobile_no', 'secondary_mobile_no', 'email', 'location', 'pincode', 'status'],
+    Dealer: ['dealer_name', 'mobile_no', 'alternate_mobile_no', 'location', 'status'],
+    Technician: ['technician_name', 'mobile_no', 'alternate_mobile_no', 'location', 'status'],
+    User: ['employee_name', 'username', 'role_id', 'status'],
+    Role: ['role_name', 'description', 'status'],
+    Platform: ['platform_name', 'status'],
+    'Payment Mode': ['mode_name', 'status'],
+    'Device Type': ['device_type', 'status'],
+    'SIM Type': ['sim_type', 'status'],
+    Courier: ['courier_to_person', 'courier_status', 'tracking_id', 'approval_status', 'delivery_recipient_name', 'delivery_mobile_no', 'delivery_address_line1', 'delivery_address_line2', 'delivery_city', 'delivery_district', 'delivery_state', 'delivery_pincode', 'payment_status', 'payment_method', 'payment_transaction_id', 'payment_amount', 'courier_date'],
+    'CRM Lead': ['lead_name', 'lead_source', 'lead_status', 'lead_stage', 'status', 'primary_mobile_no', 'location'],
+    'CRM Lead Workflow': ['lead_status', 'lead_stage', 'outcome', 'closure_status', 'status'],
+    'CRM Lead Follow-up': ['followup_status', 'followup_date', 'notes', 'status'],
+    'CRM Lead Closure': ['closure_status', 'closure_reason', 'status'],
+    'CRM Installation': ['installation_status', 'installation_date', 'technician_id', 'dealer_id', 'status'],
+    'Support Ticket': ['ticket_id', 'issue', 'priority', 'status', 'assigned_to_user_id', 'resolution_notes'],
+    Device: ['purchase_date', 'device_model_id', 'device_condition', 'imei_no', 'notes', 'status'],
+    SIM: ['sim_no', 'sim_type', 'notes', 'status'],
+    'Stock Allocation': ['owner_type', 'owner_id', 'allocation_type', 'software', 'total_amount', 'amount_paid', 'pending_amount', 'payment_status', 'payment_mode', 'transaction_id', 'notes', 'sim_status'],
+    'Stock Transfer': ['owner_type', 'owner_id', 'allocation_type'],
+    'Customer Payment': ['total_sale_amount', 'total_amount', 'amount_paid', 'amount_pending', 'payment_status', 'payment_mode', 'transaction_id', 'device_charge', 'software_charge', 'technician_charge', 'sim_charge', 'courier_charge'],
+    'Customer Vehicle Details': ['vehicle_no', 'is_relay', 'is_mines', 'vehicle_username', 'vehicle_platform_id', 'vehicle_type_id', 'device_model_id', 'imei_no', 'sim_no_1', 'sim_no_2', 'validity_months'],
+    'Customer Installation': ['installation_person_type', 'installation_person_id', 'lead_closure_by_type', 'lead_closure_by_user_id', 'lead_closure_by_technician_id', 'installation_date']
+};
+
+const isMeaningfulExportValue = (value) => {
+    if (value === null || value === undefined) return false;
+    const text = String(value).trim();
+    if (!text || text === '-' || text.toLowerCase() === 'null') return false;
+    return !/^0(?:\.0+)?$/.test(text);
+};
+
+const flattenDeleteSnapshot = (snapshot, prefix = '') => {
+    if (!snapshot) return [];
+    const parsed = typeof snapshot === 'string' ? parseValue(snapshot) : snapshot;
+    if (!parsed || typeof parsed !== 'object') return [];
+    if (Array.isArray(parsed)) {
+        return parsed.flatMap((item, index) =>
+            flattenDeleteSnapshot(item, prefix ? `${prefix} ${index + 1}` : `Record ${index + 1}`)
+        );
+    }
+    return Object.entries(parsed).flatMap(([key, value]) => {
+        if (key === 'id' || key.endsWith('_id') || key.startsWith('_')) return [];
+        const label = prefix ? `${prefix} - ${fieldLabel(key)}` : fieldLabel(key);
+        if (value && typeof value === 'object') {
+            return flattenDeleteSnapshot(value, label);
+        }
+        if (!isMeaningfulExportValue(value)) return [];
+        return [{ field: label, value: displayValue(value, key) }];
+    });
+};
+
+const extractCreateSummary = (group, records) => {
+    const module = String(group.module || '');
+    const directPriority = {
+        Customer: ['username'],
+        Dealer: ['dealer_name'],
+        Technician: ['technician_name'],
+        User: ['employee_name', 'username'],
+        Role: ['role_name'],
+        Platform: ['platform_name'],
+        'Payment Mode': ['mode_name'],
+        'Device Type': ['device_type'],
+        'SIM Type': ['sim_type'],
+        Device: ['imei_no'],
+        SIM: ['sim_no'],
+        'Support Ticket': ['ticket_id', 'issue'],
+        'Stock Allocation': ['allocation_type', 'owner', 'device', 'sim', 'payment_status'],
+        'Stock Transfer': ['allocation_type', 'owner_type', 'owner_id'],
+        Courier: ['tracking_id', 'courier_status', 'courier_to_person'],
+        'CRM Lead': ['lead_name', 'lead_name', 'lead_source']
+    }[module] || [];
+    for (const field of directPriority) {
+        const record = records.find((item) => item.field_changed === field);
+        if (record) {
+            const value = auditDisplayValue(record, 'new_display_value');
+            if (isMeaningfulExportValue(value)) return `${fieldLabel(field)}: ${value}`;
+        }
+    }
+    const snapshot = records.find((item) => item.field_changed === 'record_snapshot');
+    if (!snapshot) return '';
+    const rawSnapshot = snapshot.new_display_snapshot || parseValue(snapshot.new_value);
+    if (!rawSnapshot || typeof rawSnapshot !== 'object') return '';
+    const priorities = [
+        'dealer_name', 'technician_name', 'employee_name', 'username', 'role_name',
+        'platform_name', 'mode_name', 'device_type', 'sim_type', 'imei_no', 'sim_no',
+        'ticket_id', 'issue', 'lead_name', 'tracking_id', 'courier_status',
+        'vehicle_no', 'allocation_type', 'owner', 'device', 'sim', 'payment_status'
+    ];
+    const found = [];
+    const collect = (value) => {
+        if (!value || typeof value !== 'object') return;
+        for (const key of priorities) {
+            if (found.length >= 3) break;
+            const candidate = value[key];
+            if (isMeaningfulExportValue(candidate)) found.push(`${fieldLabel(key)}: ${candidate}`);
+        }
+        for (const nested of Object.values(value)) {
+            if (found.length >= 3) break;
+            if (Array.isArray(nested)) nested.forEach(collect);
+            else if (nested && typeof nested === 'object') collect(nested);
+        }
+    };
+    collect(rawSnapshot);
+    return found.join(' | ');
 };
 
 const snapshotRecord = (group, key) => (group.records || []).find((record) => record.field_changed === 'record_snapshot')?.[key] || null;
@@ -91,6 +243,7 @@ const HistoryPage = () => {
     const [appliedFilters, setAppliedFilters] = useState(emptyFilters);
     const [pagination, setPagination] = useState({ page: 1, page_size: 25, total: 0, total_pages: 1 });
     const [loading, setLoading] = useState(true);
+    const [exporting, setExporting] = useState(false);
     const [error, setError] = useState('');
     const [selected, setSelected] = useState(null);
 
@@ -118,13 +271,244 @@ const HistoryPage = () => {
     const applyFilters = (event) => { event.preventDefault(); setAppliedFilters(filters); loadHistory(1, filters, pagination.page_size); };
     const resetFilters = () => { setFilters(emptyFilters); setAppliedFilters(emptyFilters); loadHistory(1, emptyFilters, pagination.page_size); };
 
+    const fetchExportRows = async () => {
+        const groups = [];
+        let page = 1;
+        let totalPages = 1;
+        do {
+            const params = new URLSearchParams({ page, page_size: 100 });
+            Object.entries(appliedFilters).forEach(([key, value]) => value && params.set(key, value));
+            const response = await api.get(`/history/list.php?${params.toString()}`);
+            const data = response.data?.data || {};
+            groups.push(...(data.history || []));
+            totalPages = Number(data.pagination?.total_pages || 1);
+            page += 1;
+        } while (page <= totalPages);
+
+        const customerModules = new Set([
+            'Customer',
+            'Customer Vehicle Details',
+            'Customer Installation',
+            'Customer Payment',
+            'Customer Cash Collection'
+        ]);
+        const ignoredFields = new Set([
+            'record_snapshot',
+            'id',
+            'customer_id',
+            'vehicle_id',
+            'device_id',
+            'sim_id',
+            'sim_id_1',
+            'sim_id_2',
+            'payment_id',
+            'user_id',
+            'created_by_user_id',
+            'represented_by_user_id',
+            'closed_by_user_id',
+            'verification_submission_id',
+            'details_completed',
+            'lead_closure_id'
+        ]);
+
+        return groups.flatMap((group) => {
+            const action = String(group.action || '').toLowerCase();
+            const records = (group.records || []).filter((record) =>
+                record.field_changed !== 'record_snapshot'
+            );
+            if (action === 'create') {
+                const summary = extractCreateSummary(group, group.records || []);
+                if (!summary) return [];
+                const { date, time } = splitDateTime(group.changed_at);
+                const isCustomerChange = customerModules.has(group.module);
+                return [{
+                    Date: date,
+                    Time: time,
+                    Customer: isCustomerChange
+                        ? (group.customer_name || '-')
+                        : '-',
+                    Module: isCustomerChange ? 'Customer Details' : (group.module || '-'),
+                    Action: 'Add',
+                    Field: 'Created Record',
+                    'Old Value': '-',
+                    'New Value': summary,
+                    'Changed By': changedByLabel(group)
+                }];
+            }
+            if (action === 'delete') {
+                const snapshotRecordRow = (group.records || []).find(
+                    (record) => record.field_changed === 'record_snapshot'
+                );
+                const snapshot = snapshotRecordRow?.old_display_snapshot
+                    || snapshotRecordRow?.old_display_value
+                    || snapshotRecordRow?.old_value;
+                const deletedFields = flattenDeleteSnapshot(snapshot);
+                if (!deletedFields.length) {
+                    deletedFields.push({
+                        field: 'Record',
+                        value: `${group.module || 'Record'} deleted`
+                    });
+                }
+                const { date, time } = splitDateTime(group.changed_at);
+                const isCustomerChange = customerModules.has(group.module);
+                return deletedFields.map((item) => ({
+                    Date: date,
+                    Time: time,
+                    Customer: isCustomerChange
+                        ? (group.customer_name || '-')
+                        : '-',
+                    Module: isCustomerChange ? 'Customer Details' : (group.module || '-'),
+                    Action: 'Delete',
+                    Field: item.field,
+                    'Old Value': item.value,
+                    'New Value': '-',
+                    'Changed By': changedByLabel(group)
+                }));
+            }
+            const allowedFields = action === 'create' || action === 'delete'
+                ? MEANINGFUL_CREATE_FIELDS[group.module]
+                : MEANINGFUL_EDIT_FIELDS[group.module];
+
+            return records.flatMap((record) => {
+                const field = String(record.field_changed || '');
+                if (ignoredFields.has(field) || field.startsWith('_')) return [];
+                if (field.endsWith('_id')
+                    && ![
+                        'lead_closure_by_user_id',
+                        'lead_closure_by_technician_id',
+                        'installation_person_id',
+                        'owner_id',
+                        'assigned_to_user_id',
+                        'platform_id',
+                        'vehicle_type_id',
+                        'device_model_id',
+                        'validity_id',
+                        'sim_validity_id',
+                        'lead_closure_id'
+                    ].includes(field)) return [];
+                if (allowedFields && !allowedFields.includes(field)) return [];
+
+                const oldRaw = record.old_value === null || record.old_value === undefined
+                    ? ''
+                    : String(record.old_value);
+                const newRaw = record.new_value === null || record.new_value === undefined
+                    ? ''
+                    : String(record.new_value);
+                if (oldRaw === newRaw) return [];
+                if (field !== 'permissions'
+                    && (
+                        oldRaw.trim().startsWith('{')
+                        || oldRaw.trim().startsWith('[')
+                        || newRaw.trim().startsWith('{')
+                        || newRaw.trim().startsWith('[')
+                    )) return [];
+
+                let oldValue = auditDisplayValue(record, 'old_display_value');
+                let newValue = auditDisplayValue(record, 'new_display_value');
+                if (field === 'permissions') {
+                    let oldItems = [];
+                    let newItems = [];
+                    try { oldItems = JSON.parse(oldRaw); } catch { oldItems = oldRaw ? [oldRaw] : []; }
+                    try { newItems = JSON.parse(newRaw); } catch { newItems = newRaw ? [newRaw] : []; }
+                    if (!Array.isArray(oldItems)) oldItems = [oldItems];
+                    if (!Array.isArray(newItems)) newItems = [newItems];
+                    const removed = oldItems.filter((item) => !newItems.includes(item));
+                    const added = newItems.filter((item) => !oldItems.includes(item));
+                    oldValue = removed.length ? removed.join(', ') : '-';
+                    newValue = added.length ? added.join(', ') : '-';
+                }
+                if (!isMeaningfulExportValue(oldValue) && !isMeaningfulExportValue(newValue)) return [];
+                if (/charge|amount|pending/i.test(field)
+                    && String(oldValue).trim() === '0'
+                    && String(newValue).trim() === '0') return [];
+                if (['is_relay', 'is_mines'].includes(field)
+                    && oldValue === newValue) return [];
+
+                const { date, time } = splitDateTime(record.changed_at || group.changed_at);
+                const isCustomerAdd = action === 'create' && customerModules.has(group.module);
+                const isCustomerChange = customerModules.has(group.module);
+                const customerName = isCustomerChange
+                    ? (group.customer_name || record.customer_name || '-')
+                    : '-';
+                return [{
+                    Date: date,
+                    Time: time,
+                    Customer: customerName,
+                    Module: isCustomerChange
+                        ? 'Customer Details'
+                        : (group.module || record.module || '-'),
+                    Action: isCustomerAdd ? 'Add' : actionLabel(group.action || record.action),
+                    Field: fieldLabel(field),
+                    'Old Value': oldValue,
+                    'New Value': newValue,
+                    'Changed By': changedByLabel(group)
+                }];
+            });
+        });
+    };
+
+    const handleExport = async (fileType) => {
+        try {
+            setExporting(true);
+            const rows = await fetchExportRows();
+            if (!rows.length) {
+                setError('No history changes are available to export.');
+                return;
+            }
+            const dateRange = appliedFilters.date_from || appliedFilters.date_to
+                ? `${appliedFilters.date_from || 'Start'}_${appliedFilters.date_to || 'Today'}`
+                : formatDateValue(new Date());
+            const filename = `History_Changes_${dateRange}`;
+            const columns = [
+                { header: 'Date', key: 'Date' },
+                { header: 'Time', key: 'Time' },
+                { header: 'Customer', key: 'Customer' },
+                { header: 'Module', key: 'Module' },
+                { header: 'Action', key: 'Action' },
+                { header: 'Field', key: 'Field' },
+                { header: 'Old Value', key: 'Old Value' },
+                { header: 'New Value', key: 'New Value' },
+                { header: 'Changed By', key: 'Changed By' }
+            ];
+            if (fileType === 'pdf') {
+                exportToPDF(rows, filename, 'History Change Report', columns, {
+                    orientation: 'landscape',
+                    format: 'a3',
+                    styles: { fontSize: 7 },
+                    columnStyles: {
+                        0: { cellWidth: 24 },
+                        1: { cellWidth: 18 },
+                        2: { cellWidth: 30 },
+                        5: { cellWidth: 34 },
+                        6: { cellWidth: 70 },
+                        7: { cellWidth: 70 },
+                        8: { cellWidth: 32 }
+                    }
+                });
+            } else {
+                exportToExcel(rows, filename, 'History Changes');
+            }
+        } catch (exportError) {
+            setError(exportError.response?.data?.message || exportError.message || 'Unable to export history.');
+        } finally {
+            setExporting(false);
+        }
+    };
+
     return (
         <div className="page-container history-page">
-            <div className="page-header"><div><h2>History</h2><p className="page-subtitle">Global application audit history</p></div><button className="btn btn-outline" type="button" onClick={() => loadHistory(pagination.page, appliedFilters, pagination.page_size)} disabled={loading}><RefreshCw size={16} /> Refresh</button></div>
+            <div className="page-header">
+                <div><h2>History</h2><p className="page-subtitle">Global application audit history</p></div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                    <button className="btn btn-outline" type="button" onClick={() => handleExport('xlsx')} disabled={exporting || loading}><Download size={16} /> {exporting ? 'Exporting...' : 'Export Excel'}</button>
+                    <button className="btn btn-outline" type="button" onClick={() => handleExport('pdf')} disabled={exporting || loading}><Download size={16} /> Export PDF</button>
+                    <button className="btn btn-outline" type="button" onClick={() => loadHistory(pagination.page, appliedFilters, pagination.page_size)} disabled={loading}><RefreshCw size={16} /> Refresh</button>
+                </div>
+            </div>
             {error && <div className="alert alert-danger">{error}</div>}
             <div className="card">
                 <div className="table-filter-card" style={{ border: 'none', boxShadow: 'none', padding: '20px 22px 20px 22px', borderBottom: '1px solid #e2e8f0', marginBottom: '10px' }}>
-                    <form className="table-filter-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }} onSubmit={applyFilters}>
+                    <form className="table-filter-grid history-filter-grid" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }} onSubmit={applyFilters}>
                         {/* SEARCH */}
                         <div className="filter-group">
                             <label className="filter-label">Search</label>
@@ -137,10 +521,17 @@ const HistoryPage = () => {
                         {/* MODULE */}
                         <div className="filter-group">
                             <label className="filter-label">Module</label>
-                            <select className="form-control filter-input" value={filters.module} onChange={(event) => updateFilter('module', event.target.value)} aria-label="Filter by module">
-                                <option value="">All modules</option>
-                                {modules.map((module) => <option key={module}>{module}</option>)}
-                            </select>
+                            <SearchableDropdown
+                                options={[
+                                    { value: '', label: 'All modules' },
+                                    ...modules.map((module) => ({ value: module, label: module }))
+                                ]}
+                                value={filters.module}
+                                onChange={(value) => updateFilter('module', value)}
+                                placeholder="All modules"
+                                aria-label="Filter by module"
+                                menuClassName="history-module-menu"
+                            />
                         </div>
 
                         {/* ACTION */}

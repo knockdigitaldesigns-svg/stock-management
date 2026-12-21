@@ -221,16 +221,32 @@ export const commitCustomerSubmission = async (submission, submissionId, onProgr
     for (const [vehicleIndex, vehicle] of vehicles.entries()) {
         const changed = vehicle.changed || {};
         let currentVehicleId = Number(vehicle.vehicle_record_id || vehicle.id || 0);
+        const changedFields = Array.isArray(changed.fields)
+            ? changed.fields.map((field) => String(field))
+            : [];
+        const isMarkerOnlyChange = Boolean(changed.vehicle)
+            && changedFields.length > 0
+            && changedFields.every((field) => ['is_relay', 'is_mines'].includes(field));
         const hasMissingAssetRelationship = currentVehicleId > 0 && (
             Number(vehicle.device_id || 0) <= 0 ||
-            Number(vehicle.sim_id_1 || 0) <= 0 ||
+            (String(vehicle.sim_no_1 || '').trim() !== '' && Number(vehicle.sim_id_1 || 0) <= 0) ||
             (String(vehicle.sim_no_2 || '').trim() !== '' && Number(vehicle.sim_id_2 || 0) <= 0)
         );
-        if (changed.vehicle || hasMissingAssetRelationship) {
+        if (isMarkerOnlyChange && currentVehicleId > 0) {
+            ensureSuccess(await api.put('/customers/vehicle_details/update.php', {
+                id: currentVehicleId,
+                marker_only: true,
+                is_relay: Boolean(vehicle.is_relay),
+                is_mines: Boolean(vehicle.is_mines),
+                verification_submission_id: submissionId
+            }), 'Failed to save vehicle markers.');
+        } else if (changed.vehicle || hasMissingAssetRelationship) {
             const vehiclePayload = {
                 customer_id: customerId,
                 append_vehicle: Boolean(vehicle.append_vehicle),
                 vehicle_no: vehicle.vehicle_no,
+                is_relay: Boolean(vehicle.is_relay),
+                is_mines: Boolean(vehicle.is_mines),
                 ...(Object.prototype.hasOwnProperty.call(vehicle, 'vehicle_username')
                     ? { vehicle_username: String(vehicle.vehicle_username || '').trim() }
                     : {}),

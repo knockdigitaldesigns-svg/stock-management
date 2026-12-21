@@ -4,6 +4,7 @@ require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
 require_once '../../utils/sale_amount_device_types.php';
+require_once '../../utils/audit.php';
 
 handlePreflight();
 
@@ -12,6 +13,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 requirePermission('sale_amounts.edit');
+$currentUser = authenticate();
 
 $data = json_decode(file_get_contents('php://input'));
 
@@ -136,7 +138,7 @@ $check->close();
  * Check record exists
  */
 $exists = $conn->prepare(
-    'SELECT id
+    'SELECT *
      FROM sale_amounts
      WHERE id = ?
      LIMIT 1'
@@ -145,7 +147,8 @@ $exists = $conn->prepare(
 $exists->bind_param('i', $id);
 $exists->execute();
 
-if ($exists->get_result()->num_rows === 0) {
+$oldSaleAmount = $exists->get_result()->fetch_assoc();
+if (!$oldSaleAmount) {
     $exists->close();
     $conn->close();
 
@@ -180,6 +183,10 @@ try {
     }
     $stmt->close();
     replaceSaleAmountDeviceTypeMappings($conn, $id, $deviceTypeIds);
+    writeChangedFields($conn, $id, 'Sale Amount', $oldSaleAmount, [
+        'sale_amount' => $saleAmount,
+        'status' => $status
+    ], $currentUser);
     if (!$conn->commit()) {
         throw new RuntimeException('Unable to commit sale amount update: ' . $conn->error);
     }

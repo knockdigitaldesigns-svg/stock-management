@@ -2,8 +2,10 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once '../../utils/audit.php';
 
 handlePreflight();
+$currentUser = authenticate();
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     sendResponse(false, 'Method not allowed', [], [], 405);
@@ -33,7 +35,7 @@ if ($configId > 0) {
         sendResponse(false, 'Database connection failed', [], [], 500);
     }
 
-    $existingConfigStmt = $conn->prepare('SELECT owner_type, owner_id FROM stock_alert_settings WHERE id = ? LIMIT 1');
+    $existingConfigStmt = $conn->prepare('SELECT * FROM stock_alert_settings WHERE id = ? LIMIT 1');
     $existingConfigStmt->bind_param('i', $configId);
     $existingConfigStmt->execute();
     $configRow = $existingConfigStmt->get_result()->fetch_assoc();
@@ -177,6 +179,31 @@ if (!$stmt->execute()) {
     sendResponse(false, $configId > 0 ? 'Failed to update device alert configuration.' : 'Failed to save device alert configuration.', [], [], 500);
 }
 $stmt->close();
+if ($configId > 0) {
+    writeChangedFields($conn, $configId, 'Device Alert', $configRow, [
+        'owner_type' => $ownerType,
+        'owner_id' => $ownerId,
+        'asset_type' => $assetType,
+        'device_model_id' => $deviceModelId,
+        'sim_type_id' => $simTypeId,
+        'min_count' => $minCount,
+        'minimum_device_count' => $minimumDeviceCount,
+        'minimum_sim_count' => $minimumSimCount,
+        'notes' => $notes ?: null
+    ], $currentUser);
+} else {
+    $createdId = (int) $conn->insert_id;
+    writeCreatedFields($conn, $createdId, 'Device Alert', [
+        'owner_type' => $ownerType,
+        'owner_id' => $ownerId,
+        'asset_type' => $assetType,
+        'device_model_id' => $deviceModelId,
+        'sim_type_id' => $simTypeId,
+        'minimum_device_count' => $minimumDeviceCount,
+        'minimum_sim_count' => $minimumSimCount,
+        'notes' => $notes ?: null
+    ], $currentUser);
+}
 $conn->close();
 
 sendResponse(true, $configId > 0 ? 'Alert configuration updated successfully.' : 'Alert configuration saved successfully.', []);

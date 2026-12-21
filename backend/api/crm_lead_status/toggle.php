@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -10,7 +11,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     sendResponse(false, 'Method not allowed.', [], [], 405);
 }
 
-authenticate();
+$currentUser = authenticate();
 requirePermission('crm_lead_status.activate');
 
 $data = json_decode(file_get_contents('php://input'));
@@ -32,6 +33,16 @@ if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
 }
 
+$oldStmt = $conn->prepare('SELECT * FROM crm_lead_status_master WHERE id = ? LIMIT 1');
+$oldStmt->bind_param('i', $id);
+$oldStmt->execute();
+$oldStatus = $oldStmt->get_result()->fetch_assoc();
+$oldStmt->close();
+if (!$oldStatus) {
+    $conn->close();
+    sendResponse(false, 'Lead status not found.', [], [], 404);
+}
+
 $stmt = $conn->prepare(
     'UPDATE crm_lead_status_master
      SET status = ?, updated_at = NOW()
@@ -46,6 +57,13 @@ $stmt->bind_param('si', $status, $id);
 if (!$stmt->execute()) {
     $error = $stmt->error;
     $stmt->close();
+    writeChangedFields($conn, $id, 'CRM Lead Status', $oldStatus, [
+        'status_name' => $oldStatus['status_name'],
+        'status_type' => $oldStatus['status_type'],
+        'color' => $oldStatus['color'],
+        'display_order' => $oldStatus['display_order'],
+        'status' => $status
+    ], $currentUser);
     $conn->close();
     sendResponse(false, 'Unable to update lead status: ' . $error, [], [], 500);
 }

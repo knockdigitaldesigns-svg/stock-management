@@ -144,6 +144,8 @@ try {
             cvd.verification_submission_id,
             cvd.customer_id,
             cvd.vehicle_no,
+            cvd.is_relay,
+            cvd.is_mines,
             cvd.vehicle_username,
             cvd.vehicle_platform_id,
             vp.platform_name AS vehicle_platform_name,

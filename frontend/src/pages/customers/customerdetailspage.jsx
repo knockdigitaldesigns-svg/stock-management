@@ -21,6 +21,7 @@ import DateInput from '../../components/DateInput';
 import Modal from '../../components/Modal/Modal';
 import { formatDate, getTodayDate } from '../../utils/date';
 import { fetchAllPaginatedRecords } from '../../utils/fetchAllPaginatedRecords';
+import { formatCustomerVehicleNo } from '../../utils/customerVehicle';
 
 const CUSTOMER_DETAILS_RETURN_STATE_KEY = 'customer_details_return_state';
 
@@ -549,7 +550,7 @@ const CustomerDetailsPage = () => {
                 formatInstallationDates(item.installation_dates || item.installation_date),
                 item.pincode || '',
                 item.status || 'Active',
-                vehicle.vehicle_no || '',
+                formatCustomerVehicleNo(vehicle),
                 vehicle.vehicle_type || '',
                 vehicle.device_model || '',
                 vehicle.imei_no || '',
@@ -971,7 +972,7 @@ const CustomerDetailsPage = () => {
                                                 {item.vehicles.length > 0
                                                     ? item.vehicles.map((vehicle) => (
                                                         <div key={vehicle.id} style={{ marginBottom: '6px' }}>
-                                                            <strong>{vehicle.vehicle_no || '-'}</strong>
+                                                            <strong>{formatCustomerVehicleNo(vehicle)}</strong>
                                                             <div style={{ fontSize: '12px', color: '#64748b' }}>
                                                                 {vehicle.vehicle_username || item.username || '-'}
                                                                 {' / '}

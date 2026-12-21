@@ -48,6 +48,7 @@ while ($customer = $customerResult->fetch_assoc()) {
 $summarySql = "
     SELECT
         COUNT(DISTINCT CASE WHEN lifecycle.sim_status = 'active' THEN lifecycle.sim_id END) AS active_sims,
+        COUNT(DISTINCT CASE WHEN lifecycle.sim_status = 'renewed' THEN lifecycle.sim_id END) AS renewed_sims,
         COUNT(DISTINCT CASE WHEN lifecycle.sim_status = 'safe custody' THEN lifecycle.sim_id END) AS safe_custody_sims,
         COUNT(DISTINCT CASE WHEN lifecycle.sim_status = 'expired' THEN lifecycle.sim_id END) AS expired_sims,
         COUNT(DISTINCT CASE WHEN lifecycle.sim_status IN ('deactive', 'deactivated') THEN lifecycle.sim_id END) AS deactivated_sims

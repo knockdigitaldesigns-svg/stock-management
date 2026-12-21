@@ -4,6 +4,7 @@ require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
 require_once __DIR__ . '/access.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -86,7 +87,7 @@ if (!$conn->begin_transaction()) {
 
 $activeLeadCondition = $hasSoftDeleteSchema ? ' AND deleted_at IS NULL' : '';
 $existingStmt = $conn->prepare(
-    'SELECT pipeline_id, campaign_id, assigned_user_id
+    'SELECT *
      FROM crm_leads WHERE id = ?' . $activeLeadCondition . ' LIMIT 1 FOR UPDATE'
 );
 if (!$existingStmt) {
@@ -236,6 +237,21 @@ if (!$stmt->execute()) {
 }
 
 $stmt->close();
+$leadChanges = [
+    'pipeline_id' => $pipelineId,
+    'campaign_id' => $campaignId,
+    'lead_name' => $leadName,
+    'mobile_no' => $mobile,
+    'alternate_mobile_no' => $alternateMobile ?: null,
+    'email' => $email ?: null,
+    'location' => $location,
+    'pincode' => $pincode ?: null,
+    'lead_source' => $leadSource,
+    'customer_need' => $customerNeed ?: null,
+    'priority' => $priority,
+    'remarks' => $remarks ?: null
+];
+writeChangedFields($conn, $id, 'CRM Lead', $existingLead, $leadChanges, $currentUser);
 if (!$conn->commit()) {
     $error = $conn->error;
     $conn->rollback();

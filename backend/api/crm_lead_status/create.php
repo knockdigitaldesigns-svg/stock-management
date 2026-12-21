@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -95,6 +96,13 @@ if (!$stmt->execute()) {
 
 $id = $conn->insert_id;
 $stmt->close();
+writeCreatedFields($conn, $id, 'CRM Lead Status', [
+    'status_name' => $statusName,
+    'status_type' => $statusType,
+    'color' => $color,
+    'display_order' => $displayOrder,
+    'status' => $status
+], $currentUser);
 $conn->close();
 sendResponse(true, 'Lead status created successfully.', ['id' => $id]);
 ?>

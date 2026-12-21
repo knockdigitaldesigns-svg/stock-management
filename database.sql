@@ -1129,6 +1129,8 @@ CREATE TABLE IF NOT EXISTS customer_vehicle_details (
     vehicle_id INT DEFAULT NULL,
 
     vehicle_no VARCHAR(30) NOT NULL,
+    is_relay TINYINT(1) NOT NULL DEFAULT 0,
+    is_mines TINYINT(1) NOT NULL DEFAULT 0,
     vehicle_username VARCHAR(100) DEFAULT NULL,
     vehicle_platform_id INT DEFAULT NULL,
     vehicle_type_id INT NOT NULL,
@@ -1711,6 +1713,7 @@ CREATE TABLE IF NOT EXISTS customer_renewals (
 
     sim_status ENUM(
         'Active',
+        'Renewed',
         'Deactive',
         'Expired',
         'Safe Custody'

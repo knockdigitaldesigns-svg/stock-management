@@ -4,6 +4,7 @@ require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
 require_once __DIR__ . '/access.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -53,7 +54,7 @@ if (!$conn->begin_transaction()) {
     sendResponse(false, 'Unable to begin lead archive: ' . $error, [], [], 500);
 }
 
-$leadStmt = $conn->prepare('SELECT assigned_user_id, deleted_at FROM crm_leads WHERE id = ? LIMIT 1 FOR UPDATE');
+$leadStmt = $conn->prepare('SELECT * FROM crm_leads WHERE id = ? LIMIT 1 FOR UPDATE');
 if (!$leadStmt) {
     $error = $conn->error;
     $conn->rollback();
@@ -106,6 +107,8 @@ if (!$archive->execute()) {
     sendResponse(false, 'Unable to archive lead: ' . $error, [], [], 500);
 }
 $archive->close();
+
+writeDeleteSnapshot($conn, $leadId, 'CRM Lead', $lead, $currentUser);
 
 if (!$conn->commit()) {
     $error = $conn->error;

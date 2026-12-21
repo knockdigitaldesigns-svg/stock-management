@@ -4,6 +4,7 @@ require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
 require_once __DIR__ . '/common.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -11,7 +12,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     sendResponse(false, 'Method not allowed.', [], [], 405);
 }
 
-authenticate();
+$currentUser = authenticate();
 requirePermission('crm_campaigns.edit');
 
 $data = json_decode(file_get_contents('php://input'));
@@ -68,7 +69,7 @@ if ($managerUserId !== null && !$hasManagerColumn) {
     requireCampaignManagerColumn($conn);
 }
 
-$existing = $conn->prepare('SELECT pipeline_id FROM crm_campaigns WHERE id = ? LIMIT 1');
+$existing = $conn->prepare('SELECT * FROM crm_campaigns WHERE id = ? LIMIT 1');
 if (!$existing) {
     $error = $conn->error;
     $conn->close();
@@ -184,6 +185,15 @@ if ($hasManagerColumn) {
 if (!$stmt->execute()) {
     $error = $stmt->error;
     $stmt->close();
+    writeChangedFields($conn, $id, 'CRM Campaign', $campaign, [
+        'campaign_name' => $campaignName,
+        'pipeline_id' => $pipelineId,
+        'manager_user_id' => $managerUserId,
+        'start_date' => $startDate,
+        'end_date' => $endDate ?: null,
+        'description' => $description ?: null,
+        'status' => $status
+    ], $currentUser);
     $conn->close();
     sendResponse(false, 'Unable to update campaign: ' . $error, [], [], 500);
 }

@@ -18,10 +18,13 @@ import { useAuth } from '../../context/AuthContext';
 import { showGlobalError } from '../../context/ErrorContext';
 import { useConfirmation } from '../../components/Modal/useConfirmation';import { saveCustomerDraft } from '../../utils/customerSubmission';
 import { fetchAllPaginatedRecords } from '../../utils/fetchAllPaginatedRecords';
+import { isBharatAis140Model } from '../../utils/customerVehicle';
 
 
 const initialForm = {
     vehicle_no: '',
+    is_relay: false,
+    is_mines: false,
     vehicle_username: '',
     vehicle_platform_id: '',
     vehicle_type_id: '',
@@ -161,7 +164,7 @@ const CustomerVehicleDetailsPage = () => {
         (item) => String(item.id) === String(form.device_model_id)
     );
     const isPrimarySimOptional =
-        String(selectedDeviceType?.device_type || '').trim().toLowerCase() === 'bharat101 - ais 140';
+        isBharatAis140Model(selectedDeviceType?.device_type);
 
 
     /*
@@ -644,6 +647,12 @@ const CustomerVehicleDetailsPage = () => {
                 vehicle.vehicle_no ??
                 '',
 
+            is_relay:
+                Boolean(vehicle.is_relay),
+
+            is_mines:
+                Boolean(vehicle.is_mines),
+
             vehicle_username:
                 vehicle.vehicle_username ??
                 '',
@@ -791,6 +800,12 @@ const CustomerVehicleDetailsPage = () => {
                 vehicle_no:
                     stored.step2.vehicle_no ??
                     '',
+
+                is_relay:
+                    Boolean(stored.step2.is_relay),
+
+                is_mines:
+                    Boolean(stored.step2.is_mines),
 
                 vehicle_username:
                     stored.step2.vehicle_username ??
@@ -1329,7 +1344,8 @@ const CustomerVehicleDetailsPage = () => {
 
                                 ...previous,
 
-                                device_model_id: ''
+                                device_model_id: '',
+                                is_mines: false
 
                             })
                         );
@@ -1520,7 +1536,8 @@ const CustomerVehicleDetailsPage = () => {
 
                         ...previous,
 
-                        device_model_id: ''
+                        device_model_id: '',
+                        is_mines: false
 
                     })
                 );
@@ -1554,16 +1571,16 @@ const CustomerVehicleDetailsPage = () => {
         }
 
 
-        setForm(
-            previous => ({
-
-                ...previous,
-
-                [name]:
-                    updatedValue
-
-            })
-        );
+        const selectedModel = name === 'device_model_id'
+            ? deviceTypes.find((item) => String(item.id) === String(updatedValue))
+            : null;
+        setForm((previous) => ({
+            ...previous,
+            [name]: updatedValue,
+            ...(name === 'device_model_id' && !isBharatAis140Model(selectedModel?.device_type)
+                ? { is_mines: false }
+                : {})
+        }));
 
 
         setError('');
@@ -1927,6 +1944,12 @@ const CustomerVehicleDetailsPage = () => {
 
                 vehicle_no:
                     form.vehicle_no.trim(),
+
+                is_relay:
+                    Boolean(form.is_relay),
+
+                is_mines:
+                    Boolean(form.is_mines),
 
                 vehicle_username:
                     form.vehicle_username.trim(),
@@ -2678,6 +2701,17 @@ const CustomerVehicleDetailsPage = () => {
                                     disabled={saving}
                                 />
 
+                                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
+                                    <input
+                                        type="checkbox"
+                                        name="is_relay"
+                                        checked={Boolean(form.is_relay)}
+                                        onChange={handleChange}
+                                        disabled={saving}
+                                    />
+                                    Relay
+                                </label>
+
                             </div>
 
                             {/* =================================================
@@ -3044,6 +3078,18 @@ const CustomerVehicleDetailsPage = () => {
 
                                 </select>
 
+                                {isBharatAis140Model(selectedDeviceType?.device_type) && (
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
+                                        <input
+                                            type="checkbox"
+                                            name="is_mines"
+                                            checked={Boolean(form.is_mines)}
+                                            onChange={handleChange}
+                                            disabled={saving}
+                                        />
+                                        Mines
+                                    </label>
+                                )}
 
                                 {isDeviceModelLocked && (
 

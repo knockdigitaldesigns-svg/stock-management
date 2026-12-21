@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/common.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -10,6 +11,7 @@ $data = json_decode(file_get_contents('php://input'));
 if (!is_object($data)) {
     sendResponse(false, 'Invalid renewal status payload.', [], [], 400);
 }
+$currentUser = authenticate();
 $id = isset($data->id) ? filter_var($data->id, FILTER_VALIDATE_INT) : null;
 $userId = renewalFollowupRequireStatusPermission(
     $id === null ? 'renewal_followup_statuses.add' : 'renewal_followup_statuses.edit'
@@ -39,7 +41,7 @@ if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
 }
 if ($id !== null) {
-    $existing = $conn->prepare('SELECT id FROM renewal_followup_statuses WHERE id = ? LIMIT 1');
+    $existing = $conn->prepare('SELECT * FROM renewal_followup_statuses WHERE id = ? LIMIT 1');
     if (!$existing) {
         $error = $conn->error;
         $conn->close();
@@ -52,7 +54,8 @@ if ($id !== null) {
         $conn->close();
         sendResponse(false, 'Unable to validate renewal status: ' . $error, [], [], 500);
     }
-    $exists = $existing->get_result()->num_rows > 0;
+    $oldStatus = $existing->get_result()->fetch_assoc();
+    $exists = $oldStatus !== null;
     $existing->close();
     if (!$exists) {
         $conn->close();
@@ -120,6 +123,22 @@ if (!$stmt->execute()) {
 }
 $savedId = $id ?? $conn->insert_id;
 $stmt->close();
+if ($id !== null) {
+    writeChangedFields($conn, $savedId, 'Renewal Follow-up Status', $oldStatus, [
+        'status_name' => $statusName,
+        'status_type' => $statusType,
+        'color' => $color,
+        'display_order' => $displayOrder
+    ], $currentUser);
+} else {
+    writeCreatedFields($conn, $savedId, 'Renewal Follow-up Status', [
+        'status_name' => $statusName,
+        'status_type' => $statusType,
+        'color' => $color,
+        'display_order' => $displayOrder,
+        'status' => 'Active'
+    ], $currentUser);
+}
 $conn->close();
 sendResponse(true, 'Renewal follow-up status saved successfully.', ['id' => $savedId]);
 

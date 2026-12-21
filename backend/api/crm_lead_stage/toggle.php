@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -10,7 +11,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     sendResponse(false, 'Method not allowed.', [], [], 405);
 }
 
-authenticate();
+$currentUser = authenticate();
 requirePermission('crm_lead_stage.activate');
 
 $data = json_decode(file_get_contents('php://input'));
@@ -33,7 +34,7 @@ if (!$conn) {
 }
 
 $stageStmt = $conn->prepare(
-    'SELECT stage_name FROM crm_lead_stage_master WHERE id = ? LIMIT 1'
+    'SELECT * FROM crm_lead_stage_master WHERE id = ? LIMIT 1'
 );
 if (!$stageStmt) {
     $error = $conn->error;
@@ -76,6 +77,10 @@ $stmt->bind_param('si', $status, $id);
 if (!$stmt->execute()) {
     $error = $stmt->error;
     $stmt->close();
+    writeChangedFields($conn, $id, 'CRM Lead Stage', $stageRecord, [
+        'stage_name' => $stageRecord['stage_name'],
+        'status' => $status
+    ], $currentUser);
     $conn->close();
     sendResponse(false, 'Unable to update lead stage: ' . $error, [], [], 500);
 }

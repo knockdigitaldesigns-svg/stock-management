@@ -7,6 +7,7 @@ require_once __DIR__ . '/../../utils/transaction_ids.php';
 require_once __DIR__ . '/../../utils/renewal_history.php';
 require_once __DIR__ . '/../../utils/renewal_undo.php';
 require_once __DIR__ . '/../../utils/renewal_payments.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 function ensureRenewalTables($conn) {
     $conn->query("CREATE TABLE IF NOT EXISTS renewal_settings (
@@ -43,7 +44,7 @@ function ensureRenewalTables($conn) {
         installation_date DATE NOT NULL,
         next_renewal_date DATE DEFAULT NULL,
         validity_months INT NOT NULL,
-        sim_status ENUM('Active','Deactive','Expired','Safe Custody') NOT NULL DEFAULT 'Active',
+        sim_status ENUM('Active','Renewed','Deactive','Expired','Safe Custody') NOT NULL DEFAULT 'Active',
         expired_to_safe_days INT DEFAULT NULL,
         safe_to_deactive_days INT DEFAULT NULL,
         last_renewed_date DATE DEFAULT NULL,
@@ -64,6 +65,7 @@ function ensureRenewalTables($conn) {
         CONSTRAINT fk_customer_renewal_assignee FOREIGN KEY (assigned_user_id) REFERENCES users(id) ON UPDATE CASCADE ON DELETE SET NULL,
         CONSTRAINT fk_customer_renewal_assigner FOREIGN KEY (assigned_by_user_id) REFERENCES users(id) ON UPDATE CASCADE ON DELETE SET NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+    $conn->query("ALTER TABLE customer_renewals MODIFY COLUMN sim_status ENUM('Active','Renewed','Deactive','Expired','Safe Custody') NOT NULL DEFAULT 'Active'");
 
     $vehicleColumn = $conn->query("SHOW COLUMNS FROM customer_renewals LIKE 'vehicle_id'");
     if (!$vehicleColumn) throw new RuntimeException('Unable to check renewal vehicle schema: ' . $conn->error);
@@ -390,12 +392,44 @@ function renewalListFilters($filters, $assigneeId = null) {
         $types .= 's';
     }
     if (!empty($filters['date_from'])) {
-        $where[] = 'cr.next_renewal_date >= ?';
+        $status = trim((string)($filters['status'] ?? ''));
+        if ($status === 'Renewed') {
+            $where[] = 'cr.last_renewed_date >= ?';
+        } elseif ($status === 'Expired') {
+            $where[] = 'cr.next_renewal_date >= ?';
+        } elseif ($status === 'Deactive') {
+            $where[] = 'EXISTS (
+                SELECT 1 FROM renewal_history rh
+                WHERE rh.renewal_id = cr.id
+                  AND rh.action_type = "Deactivate SIM"
+                  AND rh.action_date >= ?
+            )';
+        } elseif ($status === 'Safe Custody') {
+            $where[] = 'cr.safe_custody_date >= ?';
+        } else {
+            $where[] = 'cr.next_renewal_date >= ?';
+        }
         $params[] = $filters['date_from'];
         $types .= 's';
     }
     if (!empty($filters['date_to'])) {
-        $where[] = 'cr.next_renewal_date <= ?';
+        $status = trim((string)($filters['status'] ?? ''));
+        if ($status === 'Renewed') {
+            $where[] = 'cr.last_renewed_date <= ?';
+        } elseif ($status === 'Expired') {
+            $where[] = 'cr.next_renewal_date <= ?';
+        } elseif ($status === 'Deactive') {
+            $where[] = 'EXISTS (
+                SELECT 1 FROM renewal_history rh
+                WHERE rh.renewal_id = cr.id
+                  AND rh.action_type = "Deactivate SIM"
+                  AND rh.action_date <= ?
+            )';
+        } elseif ($status === 'Safe Custody') {
+            $where[] = 'cr.safe_custody_date <= ?';
+        } else {
+            $where[] = 'cr.next_renewal_date <= ?';
+        }
         $params[] = $filters['date_to'];
         $types .= 's';
     }
@@ -581,7 +615,7 @@ function renewalRowQuery($conn) {
         : '';
     return "SELECT cr.*, COALESCE(cr.last_renewed_date, (SELECT MAX(rh.action_date) FROM renewal_history rh WHERE rh.renewal_id = cr.id AND rh.action_type IN ('Renew SIM', 'Reactivate SIM'))) AS last_renewed_date, (SELECT MAX(rh.action_date) FROM renewal_history rh WHERE rh.renewal_id = cr.id AND rh.action_type = 'Reactivate SIM') AS reactivation_date, $undoHistorySelect COALESCE(NULLIF(TRIM(renewal_assignee.employee_name), ''), renewal_assignee.username) AS assigned_employee, c.id AS customer_record_id, c.platform_id, c.status AS customer_status, c.username, c.primary_mobile_no, c.secondary_mobile_no, c.email, c.location, c.pincode,
         p.platform_name, cv.id AS vehicle_record_id, cv.vehicle_type_id, cv.device_model_id, cv.device_id, cv.sim_id_1, cv.sim_id_2,
-        cv.vehicle_no, cv.imei_no, cv.sim_no_1, cv.sim_no_2, cv.validity_months AS vehicle_validity_months,
+        cv.vehicle_no, cv.is_relay, cv.is_mines, cv.imei_no, cv.sim_no_1, cv.sim_no_2, cv.validity_months AS vehicle_validity_months,
         (SELECT sv.id FROM sim_validities sv WHERE sv.months = cv.validity_months LIMIT 1) AS validity_id,
         COALESCE(payment_summary.total_payment_amount, 0) AS total_payment_amount,
         COALESCE(payment_summary.total_amount_paid, 0) AS total_amount_paid,
@@ -686,6 +720,7 @@ function renewalLifecycle($conn, $settings = []) {
 
         $isManualDeactivate = false;
         $isManualSafeCustody = false;
+        $isManualRenew = false;
         $manualSafeCustodyDate = null;
 
         $histStmt = $conn->prepare("SELECT action_type, action_date FROM renewal_history WHERE renewal_id = ? AND action_type IN ('Deactivate SIM', 'Safe Custody', 'Renew SIM', 'Reactivate SIM') ORDER BY id DESC LIMIT 1");
@@ -696,7 +731,9 @@ function renewalLifecycle($conn, $settings = []) {
             $histStmt->close();
 
             if ($histRes) {
-                if ($histRes['action_type'] === 'Deactivate SIM') {
+                if ($histRes['action_type'] === 'Renew SIM') {
+                    $isManualRenew = true;
+                } elseif ($histRes['action_type'] === 'Deactivate SIM') {
                     $isManualDeactivate = true;
                 } elseif ($histRes['action_type'] === 'Safe Custody') {
                     $isManualSafeCustody = true;
@@ -707,6 +744,12 @@ function renewalLifecycle($conn, $settings = []) {
 
         if ($currentStatus === 'Deactive' && $isManualDeactivate) {
             continue;
+        }
+
+        if ($currentStatus === 'Renewed') {
+            if ($today < $nextRenewalDate) {
+                continue;
+            }
         }
 
         $targetSafeDate = date('Y-m-d', strtotime($nextRenewalDate . ' +' . $expiredToSafeDays . ' days'));
@@ -743,7 +786,9 @@ function renewalLifecycle($conn, $settings = []) {
                     $calculatedStatus = 'Safe Custody';
                 }
             } else {
-                $calculatedStatus = 'Active';
+                $calculatedStatus = $isManualRenew || $currentStatus === 'Renewed'
+                    ? 'Renewed'
+                    : 'Active';
                 $newSafeCustodyDate = null;
             }
         }
