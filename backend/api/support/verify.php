@@ -13,7 +13,7 @@ ensurePermissionDefinitions(['support.add']);
 $canCreateTicket = userHasPermission($userId, 'support.add');
 $data = json_decode(file_get_contents('php://input'));
 $mobile = trim((string) ($data->mobile_no ?? ''));
-$vehicle = trim((string) ($data->vehicle_no ?? ''));
+$vehicle = strtoupper(trim((string) ($data->vehicle_no ?? '')));
 $imei = trim((string) ($data->imei_no ?? ''));
 $username = trim((string) ($data->username ?? ''));
 if ($mobile === '') sendResponse(false, 'Please enter Mobile No.', [], [], 400);
@@ -21,18 +21,31 @@ if ($vehicle === '' && $imei === '' && $username === '') sendResponse(false, 'Pl
 
 $conn = (new Database())->getConnection();
 if (!$conn) sendResponse(false, 'Database connection failed.', [], [], 500);
-$stmt = $conn->prepare("SELECT c.id, c.username, c.primary_mobile_no, c.secondary_mobile_no, p.platform_name, cv.id AS vehicle_id, cv.vehicle_no, cv.imei_no, cr.next_renewal_date FROM customers c LEFT JOIN platforms p ON p.id = c.platform_id LEFT JOIN customer_vehicle_details cv ON cv.id = (SELECT v.id FROM customer_vehicle_details v WHERE v.customer_id = c.id ORDER BY v.created_at DESC, v.id DESC LIMIT 1) LEFT JOIN customer_renewals cr ON cr.customer_id = c.id WHERE c.primary_mobile_no = ? OR c.secondary_mobile_no = ? OR LOWER(c.username) = LOWER(?) OR cv.vehicle_no = ? OR cv.imei_no = ?");
-$stmt->bind_param('sssss', $mobile, $mobile, $username, $vehicle, $imei);
+$stmt = $conn->prepare(
+    "SELECT c.id, c.username, c.primary_mobile_no, c.secondary_mobile_no,
+            p.platform_name, cv.id AS vehicle_id, cv.vehicle_no, cv.imei_no,
+            cr.next_renewal_date
+     FROM customers c
+     LEFT JOIN platforms p ON p.id = c.platform_id
+     LEFT JOIN customer_vehicle_details cv ON cv.customer_id = c.id
+     LEFT JOIN customer_renewals cr ON cr.vehicle_id = cv.id AND cr.customer_id = c.id
+     WHERE c.primary_mobile_no = ? OR c.secondary_mobile_no = ?"
+);
+$stmt->bind_param('ss', $mobile, $mobile);
 $stmt->execute();
 $result = $stmt->get_result();
 $matches = [];
-while ($row = $result->fetch_assoc()) $matches[(int) $row['id']] = $row;
+while ($row = $result->fetch_assoc()) {
+    $customerId = (int) $row['id'];
+    $vehicleId = (int) ($row['vehicle_id'] ?? 0);
+    $matches[$customerId . ':' . $vehicleId] = $row;
+}
 $stmt->close();
 
 $valid = [];
 foreach ($matches as $row) {
     $mobileMatch = $row['primary_mobile_no'] === $mobile || $row['secondary_mobile_no'] === $mobile;
-    $vehicleMatch = $vehicle === '' || $row['vehicle_no'] === $vehicle;
+    $vehicleMatch = $vehicle === '' || strtoupper(trim((string) $row['vehicle_no'])) === $vehicle;
     $imeiMatch = $imei === '' || $row['imei_no'] === $imei;
     $usernameMatch = $username === '' || strcasecmp($row['username'], $username) === 0;
     if ($mobileMatch && $vehicleMatch && $imeiMatch && $usernameMatch) $valid[] = $row;
