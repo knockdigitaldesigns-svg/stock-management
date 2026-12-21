@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once '../../utils/audit.php';
 
 handlePreflight();
 
@@ -11,6 +12,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 requirePermission('sim_validity.add');
+$currentUser = authenticate();
 
 $data = json_decode(file_get_contents('php://input'));
 
@@ -105,6 +107,10 @@ if (!$stmt->execute()) {
 $id = $conn->insert_id;
 
 $stmt->close();
+writeCreatedFields($conn, $id, 'SIM Validity', [
+    'months' => $months,
+    'status' => $status
+], $currentUser);
 $conn->close();
 
 sendResponse(

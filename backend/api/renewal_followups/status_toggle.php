@@ -1,12 +1,14 @@
 <?php
 
 require_once __DIR__ . '/common.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     sendResponse(false, 'Method not allowed.', [], [], 405);
 }
 renewalFollowupRequireStatusPermission('renewal_followup_statuses.activate');
+$currentUser = authenticate();
 $data = json_decode(file_get_contents('php://input'));
 if (!is_object($data)) {
     sendResponse(false, 'Invalid renewal status payload.', [], [], 400);
@@ -19,6 +21,23 @@ if ($id === false || $id <= 0 || !in_array($status, ['Active', 'Inactive'], true
 $conn = (new Database())->getConnection();
 if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
+}
+$oldStmt = $conn->prepare('SELECT * FROM renewal_followup_statuses WHERE id = ? LIMIT 1');
+$oldStmt->bind_param('i', $id);
+$oldStmt->execute();
+$oldStatus = $oldStmt->get_result()->fetch_assoc();
+$oldStmt->close();
+if (!$oldStatus) {
+    $writeFields = [
+        'status_name' => $oldStatus['status_name'],
+        'status_type' => $oldStatus['status_type'],
+        'color' => $oldStatus['color'],
+        'display_order' => $oldStatus['display_order'],
+        'status' => $status
+    ];
+    writeChangedFields($conn, $id, 'Renewal Follow-up Status', $oldStatus, $writeFields, $currentUser);
+    $conn->close();
+    sendResponse(false, 'Renewal follow-up status not found.', [], [], 404);
 }
 $stmt = $conn->prepare(
     'UPDATE renewal_followup_statuses SET status = ?, updated_at = NOW() WHERE id = ?'

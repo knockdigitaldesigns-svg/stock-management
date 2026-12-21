@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -80,6 +81,14 @@ if (!$stmt->execute()) {
 
 $insertedId = $conn->insert_id;
 $stmt->close();
+$conn->begin_transaction();
+writeCreatedFields($conn, $insertedId, 'CRM Pipeline', [
+    'pipeline_name' => $pipelineName,
+    'description' => $description ?: null,
+    'status' => $status,
+    'display_order' => $displayOrder
+], $currentUser);
+$conn->commit();
 $conn->close();
 
 sendResponse(true, 'Pipeline created successfully.', [

@@ -49,6 +49,11 @@ $id = isset($data->id)
 $vehicleNo = trim(
     (string) ($data->vehicle_no ?? '')
 );
+$isRelayProvided = property_exists($data, 'is_relay');
+$isRelay = (int) filter_var($data->is_relay ?? false, FILTER_VALIDATE_BOOLEAN);
+$isMinesProvided = property_exists($data, 'is_mines');
+$isMines = (int) filter_var($data->is_mines ?? false, FILTER_VALIDATE_BOOLEAN);
+$markerOnly = filter_var($data->marker_only ?? false, FILTER_VALIDATE_BOOLEAN);
 $vehicleUsernameProvided = property_exists($data, 'vehicle_username');
 $vehicleUsername = trim((string) ($data->vehicle_username ?? ''));
 $vehiclePlatformProvided = property_exists($data, 'vehicle_platform_id');
@@ -89,6 +94,67 @@ $voiceSim2 = filter_var($data->voice_sim_2 ?? false, FILTER_VALIDATE_BOOLEAN);
 
 if ($id <= 0) {
     sendResponse(false, 'Vehicle detail ID is required.', [], [], 400);
+}
+
+if ($markerOnly) {
+    $markerDb = (new Database())->getConnection();
+    if (!$markerDb) {
+        sendResponse(false, 'Database connection failed.', [], [], 500);
+    }
+    try {
+        $markerDb->begin_transaction();
+        $markerStmt = $markerDb->prepare(
+            'SELECT id, is_relay, is_mines
+             FROM customer_vehicle_details
+             WHERE id = ? LIMIT 1 FOR UPDATE'
+        );
+        if (!$markerStmt) {
+            throw new Exception('Failed to prepare vehicle marker lookup.');
+        }
+        $markerStmt->bind_param('i', $id);
+        $markerStmt->execute();
+        $oldMarker = $markerStmt->get_result()->fetch_assoc();
+        $markerStmt->close();
+        if (!$oldMarker) {
+            throw new Exception('Vehicle details not found.');
+        }
+        writeChangedFields(
+            $markerDb,
+            $id,
+            'Customer Vehicle Details',
+            $oldMarker,
+            [
+                'is_relay' => $isRelay,
+                'is_mines' => $isMines
+            ],
+            $currentUser
+        );
+        $markerUpdate = $markerDb->prepare(
+            'UPDATE customer_vehicle_details
+             SET is_relay = ?, is_mines = ?, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?'
+        );
+        if (!$markerUpdate) {
+            throw new Exception('Failed to prepare vehicle marker update.');
+        }
+        $markerUpdate->bind_param('iii', $isRelay, $isMines, $id);
+        if (!$markerUpdate->execute()) {
+            $markerUpdate->close();
+            throw new Exception('Failed to update vehicle markers.');
+        }
+        $markerUpdate->close();
+        $markerDb->commit();
+        $markerDb->close();
+        sendResponse(true, 'Vehicle markers updated successfully.', [
+            'id' => $id,
+            'is_relay' => $isRelay,
+            'is_mines' => $isMines
+        ]);
+    } catch (Throwable $markerError) {
+        $markerDb->rollback();
+        $markerDb->close();
+        sendResponse(false, $markerError->getMessage(), [], [], 400);
+    }
 }
 
 if ($vehicleNo === '') {
@@ -297,7 +363,9 @@ try {
             imei_no,
             sim_no_1,
             sim_no_2,
-            validity_months
+            validity_months,
+            is_relay,
+            is_mines
          FROM customer_vehicle_details
          WHERE id = ?
          LIMIT 1
@@ -328,6 +396,13 @@ try {
 
     $stmt->close();
 
+    if (!$isRelayProvided) {
+        $isRelay = (int) filter_var($old['is_relay'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    }
+    if (!$isMinesProvided) {
+        $isMines = (int) filter_var($old['is_mines'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    }
+
     if (!$vehicleUsernameProvided) {
         $vehicleUsername = (string) ($old['vehicle_username'] ?? '');
     }
@@ -345,6 +420,12 @@ try {
     $deviceTypeStmt->close();
     if (!$deviceType) {
         throw new Exception('Selected device model does not exist.');
+    }
+    $normalizedDeviceType = preg_replace('/[^a-z0-9]/', '', strtolower((string) $deviceType['device_type']));
+    $isMinesSupported = strpos($normalizedDeviceType, 'bharat') === 0
+        && strpos($normalizedDeviceType, 'ais140') !== false;
+    if (!$isMinesSupported) {
+        $isMines = 0;
     }
     $primarySimOptional = strtolower(trim((string) $deviceType['device_type'])) === 'bharat101 - ais 140';
     if ($simNo1 === '' && !$primarySimOptional) {
@@ -460,6 +541,8 @@ try {
 
     writeChangedFields($conn, $id, 'Customer Vehicle Details', $old, [
         'vehicle_no' => $vehicleNo,
+        'is_relay' => $isRelay,
+        'is_mines' => $isMines,
         'vehicle_username' => $vehicleUsername,
         'vehicle_platform_id' => $vehiclePlatformId,
         'vehicle_type_id' => $vehicleTypeId,
@@ -711,6 +794,8 @@ try {
             sim_id_2 = ?,
             sim_no_2 = NULLIF(?, ""),
             validity_months = ?,
+            is_relay = ?,
+            is_mines = ?,
             updated_at = CURRENT_TIMESTAMP
          WHERE id = ?'
     );
@@ -722,7 +807,7 @@ try {
     }
 
     $stmt->bind_param(
-        'sisiiisisisii',
+        'sisiiisisisiiii',
         $vehicleUsername,
         $vehiclePlatformId,
         $vehicleNo,
@@ -735,6 +820,8 @@ try {
         $newSimId2,
         $simNo2,
         $validityMonths,
+        $isRelay,
+        $isMines,
         $id
     );
 

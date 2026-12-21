@@ -4,6 +4,7 @@ require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
 require_once __DIR__ . '/common.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -170,6 +171,15 @@ if (!$stmt->execute()) {
 
 $id = $conn->insert_id;
 $stmt->close();
+writeCreatedFields($conn, $id, 'CRM Campaign', [
+    'campaign_name' => $campaignName,
+    'pipeline_id' => $pipelineId,
+    'manager_user_id' => $managerUserId,
+    'start_date' => $startDate,
+    'end_date' => $endDate ?: null,
+    'description' => $description ?: null,
+    'status' => $status
+], $currentUser);
 $conn->close();
 sendResponse(true, 'Campaign created successfully.', ['id' => $id]);
 ?>

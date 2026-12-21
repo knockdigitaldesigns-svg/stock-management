@@ -111,6 +111,7 @@ try {
             throw new RuntimeException('Unable to delete renewal.');
         }
         $deleteStmt->close();
+        writeDeleteSnapshot($conn, $renewalId, 'Renewal', $current, $token);
         approveRenewalVerificationRequest($conn, $approvalRequestId, $userId);
         $conn->commit();
         $conn->close();
@@ -138,11 +139,11 @@ try {
     $notes = trim((string)($payload['notes'] ?? '')) ?: null;
 
     if ($action === 'Deactivate SIM') {
-        if (!in_array($current['sim_status'], ['Active', 'Expired', 'Safe Custody'], true)) throw new Exception('Deactivate SIM is not available for this status.');
+        if (!in_array($current['sim_status'], ['Active', 'Renewed', 'Expired', 'Safe Custody'], true)) throw new Exception('Deactivate SIM is not available for this status.');
         if ($current['sim_status'] === 'Deactive') throw new Exception('SIM is already Deactive.');
         $newStatus = 'Deactive';
     } elseif ($action === 'Safe Custody') {
-        if (!in_array($current['sim_status'], ['Active', 'Expired'], true)) throw new Exception('Safe Custody is not available for this status.');
+        if (!in_array($current['sim_status'], ['Active', 'Renewed', 'Expired'], true)) throw new Exception('Safe Custody is not available for this status.');
         if ($current['sim_status'] === 'Safe Custody') throw new Exception('SIM is already in Safe Custody.');
         $actionDate = trim((string)($payload['action_date'] ?? ''));
         $actionDateValue = DateTimeImmutable::createFromFormat('!Y-m-d', $actionDate);
@@ -175,7 +176,7 @@ try {
         $historyActionDate = $reactivationDate;
         $newStatus = 'Active';
     } elseif ($action === 'Renew SIM') {
-        if (!in_array($current['sim_status'], ['Active', 'Expired', 'Safe Custody'], true)) throw new Exception('Renew SIM is not available for this status.');
+        if (!in_array($current['sim_status'], ['Active', 'Renewed', 'Expired', 'Safe Custody'], true)) throw new Exception('Renew SIM is not available for this status.');
         $renewalDate = (string) ($current['next_renewal_date'] ?? '');
         $actionDate = trim((string)($payload['action_date'] ?? ''));
         $actionDateValue = DateTimeImmutable::createFromFormat('!Y-m-d', $actionDate);
@@ -198,7 +199,7 @@ try {
         $newDate = renewalAddCalendarMonths($renewalDate, $newValidity);
         $lastRenewedDate = $actionDate;
         $historyActionDate = $actionDate;
-        $newStatus = 'Active';
+        $newStatus = 'Renewed';
     }
 
     if (in_array($action, ['Renew SIM', 'Reactivate SIM'], true)) {
@@ -508,6 +509,16 @@ try {
     if (!$update->execute()) {
         $error = $update->error;
         $update->close();
+        writeChangedFields($conn, $renewalId, 'Renewal', $current, [
+            'sim_status' => $newStatus,
+            'validity_months' => $newValidity,
+            'next_renewal_date' => $newDate,
+            'last_renewed_date' => $lastRenewedDate,
+            'installation_date' => $newInstallationDate,
+            'expired_to_safe_days' => $lifecycleExpiredDays,
+            'safe_to_deactive_days' => $lifecycleDeactiveDays,
+            'safe_custody_date' => $newSafeCustodyDate
+        ], $token);
         throw new Exception('Failed to update renewal: ' . $error);
     }
     $update->close();

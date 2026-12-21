@@ -654,7 +654,7 @@ $tables = [
         installation_date DATE NOT NULL,
         next_renewal_date DATE DEFAULT NULL,
         validity_months INT NOT NULL,
-        sim_status ENUM('Active','Deactive','Expired','Safe Custody') NOT NULL DEFAULT 'Active',
+        sim_status ENUM('Active','Renewed','Deactive','Expired','Safe Custody') NOT NULL DEFAULT 'Active',
         expired_to_safe_days INT DEFAULT NULL,
         safe_to_deactive_days INT DEFAULT NULL,
         last_renewed_date DATE DEFAULT NULL,
@@ -965,6 +965,8 @@ $columnChecks = [
     ['renewal_followup_statuses', 'status_type', "ALTER TABLE renewal_followup_statuses ADD COLUMN status_type ENUM('Open', 'Active', 'Resolved', 'Lost') NOT NULL DEFAULT 'Open' AFTER status_name"],
     ['renewal_followup_statuses', 'color', "ALTER TABLE renewal_followup_statuses ADD COLUMN color VARCHAR(20) NOT NULL DEFAULT '#6c757d' AFTER status_type"],
     ['customer_vehicle_details', 'vehicle_username', "ALTER TABLE customer_vehicle_details ADD COLUMN vehicle_username VARCHAR(100) DEFAULT NULL AFTER vehicle_no"],
+    ['customer_vehicle_details', 'is_relay', "ALTER TABLE customer_vehicle_details ADD COLUMN is_relay TINYINT(1) NOT NULL DEFAULT 0 AFTER vehicle_no"],
+    ['customer_vehicle_details', 'is_mines', "ALTER TABLE customer_vehicle_details ADD COLUMN is_mines TINYINT(1) NOT NULL DEFAULT 0 AFTER is_relay"],
     ['customer_vehicle_details', 'vehicle_platform_id', "ALTER TABLE customer_vehicle_details ADD COLUMN vehicle_platform_id INT DEFAULT NULL AFTER vehicle_username"],
     ['renewal_settings', 'dealer_expired_to_safe_days', "ALTER TABLE renewal_settings ADD COLUMN dealer_expired_to_safe_days INT NOT NULL DEFAULT 10"],
     ['renewal_settings', 'dealer_safe_to_deactive_days', "ALTER TABLE renewal_settings ADD COLUMN dealer_safe_to_deactive_days INT NOT NULL DEFAULT 10"],
@@ -1042,6 +1044,7 @@ if ($installationLeadClosureColumn && ($column = $installationLeadClosureColumn-
 }
 
 $conn->query("ALTER TABLE stock_allocations MODIFY COLUMN sim_status ENUM('Available', 'Active', 'Renewed', 'Deactive', 'Expired', 'Safe Custody') DEFAULT 'Available'");
+$conn->query("ALTER TABLE customer_renewals MODIFY COLUMN sim_status ENUM('Active','Renewed','Deactive','Expired','Safe Custody') NOT NULL DEFAULT 'Active'");
 $paymentModeColumnUpdated = $conn->query("ALTER TABLE stock_allocations MODIFY COLUMN payment_mode VARCHAR(100) DEFAULT NULL");
 if (!$paymentModeColumnUpdated) {
     echo "Error updating stock allocation payment modes: " . $conn->error . "\n";

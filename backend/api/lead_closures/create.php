@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once '../../utils/audit.php';
 
 handlePreflight();
 
@@ -11,6 +12,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 requirePermission('lead_closures.add');
+$currentUser = authenticate();
 
 $data = json_decode(file_get_contents('php://input'));
 
@@ -129,6 +131,12 @@ if (!$stmt->execute()) {
 $id = $conn->insert_id;
 
 $stmt->close();
+writeCreatedFields($conn, $id, 'Lead Closure', [
+    'lead_closure_name' => $name,
+    'mobile_no' => $mobile,
+    'location' => $location,
+    'status' => $status
+], $currentUser);
 $conn->close();
 
 sendResponse(

@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/common.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -129,6 +130,13 @@ if (!$stmt->execute()) {
 }
 $followupId = $conn->insert_id;
 $stmt->close();
+writeCreatedFields($conn, $followupId, 'Renewal Follow-up', [
+    'renewal_id' => $renewalId,
+    'renewal_status_id' => $statusId,
+    'remarks' => $remarks,
+    'next_followup_date' => $nullableDate,
+    'next_followup_time' => $nullableTime
+], $user);
 if (!$conn->commit()) {
     $error = $conn->error;
     $conn->rollback();

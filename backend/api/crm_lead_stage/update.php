@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -45,7 +46,7 @@ if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
 }
 
-$existing = $conn->prepare('SELECT id, stage_name, status FROM crm_lead_stage_master WHERE id = ? LIMIT 1');
+$existing = $conn->prepare('SELECT * FROM crm_lead_stage_master WHERE id = ? LIMIT 1');
 if (!$existing) {
     $error = $conn->error;
     $conn->close();
@@ -95,6 +96,12 @@ if (!$stmt->execute()) {
     $error = $stmt->error;
     $errorCode = $stmt->errno;
     $stmt->close();
+    writeChangedFields($conn, $id, 'CRM Lead Stage', $existingStage, [
+        'stage_name' => $stageName,
+        'description' => $description ?: null,
+        'display_order' => $displayOrder,
+        'status' => $status
+    ], $currentUser);
     $conn->close();
     if ($errorCode === 1062) {
         sendResponse(false, 'A lead stage with this name already exists.', [], [], 409);

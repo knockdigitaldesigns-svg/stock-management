@@ -73,6 +73,63 @@ try {
     while ($row = $result->fetch_assoc()) {
         $requestPayload = json_decode((string)$row['payload'], true);
         if (!is_array($requestPayload)) throw new RuntimeException('A saved renewal verification request could not be read.');
+        $actionType = (string)($row['action_type'] ?? '');
+        $oldStatus = (string)($row['current_sim_status'] ?? '');
+        $oldValidity = (int)($row['current_validity_months'] ?? 0);
+        $oldNextRenewal = (string)($row['current_next_renewal_date'] ?? '');
+        $oldInstallation = (string)($row['current_installation_date'] ?? '');
+        $newStatus = $oldStatus;
+        $newValidity = (int)($requestPayload['validity_months'] ?? $oldValidity);
+        $newNextRenewal = $oldNextRenewal;
+        $actionDate = trim((string)($requestPayload['action_date']
+            ?? $requestPayload['reactivation_date']
+            ?? $requestPayload['installation_date']
+            ?? ''));
+        if (in_array($actionType, ['Renew SIM', 'Reactivate SIM'], true)) {
+            $newStatus = $actionType === 'Renew SIM' ? 'Renewed' : 'Active';
+            if ($oldNextRenewal !== '' && $newValidity > 0) {
+                $newNextRenewal = renewalAddCalendarMonths($oldNextRenewal, $newValidity);
+            }
+        } elseif ($actionType === 'Deactivate SIM') {
+            $newStatus = 'Deactive';
+        } elseif ($actionType === 'Safe Custody') {
+            $newStatus = 'Safe Custody';
+        }
+        $renewalDetails = [
+            'Action' => $actionType,
+            'Old SIM Status' => $oldStatus,
+            'New SIM Status' => $newStatus,
+            'Old Validity' => $oldValidity > 0 ? $oldValidity . ' months' : '—',
+            'New Validity' => $newValidity > 0 ? $newValidity . ' months' : '—',
+            'Old Next Renewal Date' => $oldNextRenewal,
+            'New Next Renewal Date' => $newNextRenewal,
+            'Installation Date' => $oldInstallation,
+            'Action Date' => $actionDate ?: '—',
+            'Expired to Safe Custody Days' => $requestPayload['expired_to_safe_days'] ?? '—',
+            'Safe Custody to Deactive Days' => $requestPayload['safe_to_deactive_days'] ?? '—'
+        ];
+        $totalAmount = is_numeric($requestPayload['payment_amount'] ?? null)
+            ? (float)$requestPayload['payment_amount']
+            : 0;
+        $amountPaid = is_numeric($requestPayload['amount_paid'] ?? null)
+            ? (float)$requestPayload['amount_paid']
+            : 0;
+        $pendingAmount = max(0, $totalAmount - $amountPaid);
+        $paymentDetails = [
+            'Renewal Total Amount' => $totalAmount,
+            'Amount Paid' => $amountPaid,
+            'Pending Amount' => $pendingAmount,
+            'Payment Status' => (string)($requestPayload['payment_status'] ?? (
+                $pendingAmount <= 0 && $totalAmount > 0
+                    ? 'Paid'
+                    : ($amountPaid > 0 ? 'Partially Paid' : 'Not Paid')
+            )),
+            'Payment Mode' => (string)($requestPayload['payment_mode'] ?? '—'),
+            'Transaction ID' => (string)($requestPayload['transaction_id'] ?? '—'),
+            'Payment Date' => (string)($requestPayload['payment_date'] ?? '—')
+        ];
+        $requestPayload['renewal_details'] = $renewalDetails;
+        $requestPayload['payment_details'] = $paymentDetails;
         $paymentEntries = is_array($requestPayload['payment_entries'] ?? null)
             ? $requestPayload['payment_entries']
             : [];

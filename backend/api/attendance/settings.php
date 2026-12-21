@@ -2,6 +2,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once '../../utils/audit.php';
 
 handlePreflight();
 $payload = authenticate();
@@ -81,7 +82,7 @@ $actorId = (int) ($payload['user_id'] ?? 0);
 
 try {
     $conn->begin_transaction();
-    getCurrentAttendanceSettings($conn);
+    $old = getCurrentAttendanceSettings($conn);
     $new = [
         'office_start_time' => $officeStart,
         'office_end_time' => $officeEnd,
@@ -140,6 +141,7 @@ try {
         throw new RuntimeException('Unable to save attendance settings history: ' . $error);
     }
     $history->close();
+    writeChangedFields($conn, 1, 'Attendance Settings', $old, $new, $payload);
     $conn->commit();
     $conn->close();
     sendResponse(true, 'Attendance settings saved.', ['settings' => $new]);

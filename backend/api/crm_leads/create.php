@@ -4,6 +4,7 @@ require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
 require_once __DIR__ . '/access.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -271,6 +272,22 @@ if ($shouldAutoAssignToCreator) {
     }
     $assignmentStmt->close();
 }
+writeCreatedFields($conn, $id, 'CRM Lead', [
+    'lead_name' => $leadName,
+    'mobile_no' => $mobile,
+    'alternate_mobile_no' => $alternateMobile ?: null,
+    'email' => $email ?: null,
+    'location' => $location,
+    'pincode' => $pincode ?: null,
+    'lead_source' => $leadSource,
+    'customer_need' => $customerNeed ?: null,
+    'priority' => $priority,
+    'pipeline_id' => $pipelineId,
+    'campaign_id' => $campaignId,
+    'lead_status_id' => $leadStatusId,
+    'lead_stage_id' => $leadStageId,
+    'assigned_user_id' => $assignedUserId ?: null
+], $currentUser);
 if (!$conn->commit()) {
     $error = $conn->error;
     $conn->rollback();

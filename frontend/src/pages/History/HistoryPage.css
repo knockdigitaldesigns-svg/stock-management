@@ -43,6 +43,35 @@
     appearance: auto;
 }
 
+.history-page .filter-group {
+    min-width: 0;
+    width: 100%;
+}
+
+.history-page .filter-input,
+.history-page select.filter-input,
+.history-page .search-input-wrapper {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.history-page select.filter-input {
+    appearance: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.history-page .history-filter-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.history-page .history-module-menu {
+    max-width: 320px;
+}
+
 .history-filters input::placeholder {
     color: #94a3b8;
 }

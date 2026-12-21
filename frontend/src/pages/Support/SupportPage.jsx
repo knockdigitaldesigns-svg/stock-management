@@ -6,6 +6,7 @@ import { useAuth } from '../../context/AuthContext';
 import { showGlobalError } from '../../context/ErrorContext';
 import TableFilterBar from '../../components/TableFilterBar/TableFilterBar';
 import Pagination from '../../components/Pagination/Pagination';
+import WhatsAppButton from '../../components/WhatsAppButton/WhatsAppButton';
 
 const initialVerification = { mobile_no: '', vehicle_no: '', imei_no: '', username: '' };
 const statuses = ['Open', 'Assigned', 'In Progress', 'Resolved', 'Closed'];
@@ -201,7 +202,7 @@ const SupportPage = () => {
 
         {step === 2 && <div className="card"><div className="customer-section-title"><ShieldQuestion size={20} /><h3>Questions &amp; Answers</h3></div>{questions.length > 0 ? questions.map((question) => <div key={question.id} className="card" style={{ marginBottom: 10, padding: 14 }}><button type="button" className="btn btn-outline" style={{ width: '100%', justifyContent: 'space-between' }} onClick={() => setExpandedQuestion(expandedQuestion === question.id ? null : question.id)}>{question.question}{expandedQuestion === question.id ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</button>{expandedQuestion === question.id && <p style={{ margin: '12px 4px 0' }}>{question.answer}</p>}</div>) : <p>No support questions have been added yet.</p>}{canCreateTicket && <><p style={{ marginTop: 24, fontWeight: 600 }}>Still issue not clear?</p><button className="btn btn-primary" type="button" onClick={continueToTicket}>Next</button></>}</div>}
 
-        {step === 3 && canCreateTicket && <div className="card"><div className="customer-section-title"><LifeBuoy size={20} /><h3>Raise Ticket</h3></div><div className="details-grid" style={{ marginBottom: 20 }}><div><strong>Customer:</strong> {customer?.username}</div><div><strong>Mobile No:</strong> {customer?.mobile_no}</div><div><strong>IMEI No:</strong> {customer?.imei_no}</div><div><strong>Vehicle No:</strong> {customer?.vehicle_no}</div></div><form onSubmit={createTicket}><div className="form-group"><label className="form-label">Issue / Problem *</label><textarea className="form-control" rows="4" value={issue} onChange={(event) => setIssue(event.target.value)} required /></div><div className="customer-vehicle-grid"><div className="form-group"><label className="form-label">Priority</label><select className="form-control" value={priority} onChange={(event) => setPriority(event.target.value)}>{['Low', 'Medium', 'High', 'Urgent'].map((item) => <option key={item}>{item}</option>)}</select></div>{canAssignTicket && <div className="form-group"><label className="form-label">Assign Employee</label><select className="form-control" value={assignedTo} onChange={(event) => setAssignedTo(event.target.value)}><option value="">Unassigned</option>{users.map((user) => <option value={user.user_id} key={user.user_id}>{user.employee_name} ({user.username})</option>)}</select></div>}</div><button className="btn btn-primary" disabled={saving}>Create Ticket</button></form></div>}
+        {step === 3 && canCreateTicket && <div className="card"><div className="customer-section-title"><LifeBuoy size={20} /><h3>Raise Ticket</h3></div><div className="details-grid" style={{ marginBottom: 20 }}><div><strong>Customer:</strong> {customer?.username}</div><div><strong>Mobile No:</strong> {customer?.mobile_no}</div><div><strong>IMEI No:</strong> {customer?.imei_no}</div><div><strong>Vehicle No:</strong> {customer?.vehicle_no}</div></div><form onSubmit={createTicket}><div className="form-group"><label className="form-label">Issue / Problem *</label><textarea className="form-control" rows="4" value={issue} onChange={(event) => setIssue(event.target.value)} required /></div><div className="customer-vehicle-grid"><div className="form-group"><label className="form-label">Priority</label><select className="form-control" value={priority} onChange={(event) => setPriority(event.target.value)}>{['Low', 'Medium', 'High', 'Urgent'].map((item) => <option key={item}>{item}</option>)}</select></div>{canAssignTicket && <div className="form-group"><label className="form-label">Assign Employee</label><select className="form-control" value={assignedTo} onChange={(event) => setAssignedTo(event.target.value)}><option value="">Unassigned</option>{users.map((user) => <option value={user.user_id} key={user.user_id}>{user.employee_name}</option>)}</select></div>}</div><button className="btn btn-primary" disabled={saving}>Create Ticket</button></form></div>}
 
         <div className="card" style={{ marginTop: 20 }}>
             <div className="customer-section-title"><LifeBuoy size={20} /><h3>Support Task Queue</h3></div>
@@ -227,7 +228,16 @@ const SupportPage = () => {
                                     </div>
                                 </td>
                                 <td>{formatDate(ticket.created_at)}</td>
-                                <td><button className="icon-btn view" type="button" title="Update ticket" onClick={() => openTicket(ticket)}><Save size={16} /></button></td>
+                                <td>
+                                    <div style={{ display: 'flex', gap: 6 }}>
+                                        <WhatsAppButton
+                                            className="btn"
+                                            mobileNumber={ticket.mobile_no}
+                                            recordName={ticket.username}
+                                        />
+                                        <button className="icon-btn view" type="button" title="Update ticket" onClick={() => openTicket(ticket)}><Save size={16} /></button>
+                                    </div>
+                                </td>
                             </tr>
                         ))}
                     </tbody>
@@ -285,7 +295,7 @@ const SupportPage = () => {
                             <label className="form-label">Assigned Employee</label>
                             <select className="form-control" value={selectedTicket.assigned_to_user_id || ''} onChange={(event) => setSelectedTicket({ ...selectedTicket, assigned_to_user_id: event.target.value ? Number(event.target.value) : 0 })}>
                                 <option value="">Unassigned</option>
-                                {users.map((user) => <option key={user.user_id} value={user.user_id}>{user.employee_name} ({user.username})</option>)}
+                                {users.map((user) => <option key={user.user_id} value={user.user_id}>{user.employee_name}</option>)}
                             </select>
                         </div>
                         <div className="form-group">

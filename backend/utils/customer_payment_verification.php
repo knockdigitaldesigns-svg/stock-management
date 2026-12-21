@@ -308,7 +308,13 @@ function rejectCustomerPaymentVerificationApplication(
         $changedVehicle = !empty($vehicle['changed']['vehicle'])
             || (!isset($submissionData['vehicles']) && !empty($submissionData['vehicle']));
         $vehicleId = (int) ($vehicle['vehicle_record_id'] ?? $vehicle['id'] ?? 0);
-        if ($changedVehicle && $vehicleId > 0) {
+        $changedFields = is_array($vehicle['changed']['fields'] ?? null)
+            ? array_values(array_filter(array_map('strval', $vehicle['changed']['fields'])))
+            : [];
+        $isMarkerOnlyChange = $changedVehicle
+            && count($changedFields) > 0
+            && count(array_diff($changedFields, ['is_relay', 'is_mines'])) === 0;
+        if ($changedVehicle && !$isMarkerOnlyChange && $vehicleId > 0) {
             $existingVehicleEdits[] = $vehicleId;
         }
     }
@@ -345,6 +351,89 @@ function rejectCustomerPaymentVerificationApplication(
     foreach ($existingVehicleEdits as $vehicleId) {
         if (!$isCustomerVehicleAddition && !in_array($vehicleId, $ownedVehicleIds, true)) {
             throw new RuntimeException('This submission modified an existing approved vehicle. Its device and SIM history cannot be safely rolled back automatically.');
+        }
+    }
+    $vehicleMarkerSnapshot = $submissionData['_rejection_snapshot']['vehicles'] ?? null;
+    if (!is_array($vehicleMarkerSnapshot)) {
+        $vehicleMarkerSnapshot = [];
+    }
+    if (empty($vehicleMarkerSnapshot)) {
+        foreach ($vehicles as $submissionVehicle) {
+            if (!is_array($submissionVehicle)) {
+                continue;
+            }
+            $changedFields = is_array($submissionVehicle['changed']['fields'] ?? null)
+                ? array_values(array_filter(array_map('strval', $submissionVehicle['changed']['fields'])))
+                : [];
+            $vehicleId = (int) ($submissionVehicle['vehicle_record_id'] ?? $submissionVehicle['id'] ?? 0);
+            $markerOnly = !empty($submissionVehicle['changed']['vehicle'])
+                && count($changedFields) > 0
+                && count(array_diff($changedFields, ['is_relay', 'is_mines'])) === 0;
+            if (!$markerOnly || $vehicleId <= 0) {
+                continue;
+            }
+            $hasPreviousRelay = array_key_exists('previous_is_relay', $submissionVehicle);
+            $hasPreviousMines = array_key_exists('previous_is_mines', $submissionVehicle);
+            if (!$hasPreviousRelay && !$hasPreviousMines) {
+                continue;
+            }
+            $fallbackMarkers = [];
+            if ($hasPreviousRelay) {
+                $fallbackMarkers['is_relay'] = (int) filter_var($submissionVehicle['previous_is_relay'], FILTER_VALIDATE_BOOLEAN);
+            }
+            if ($hasPreviousMines) {
+                $fallbackMarkers['is_mines'] = (int) filter_var($submissionVehicle['previous_is_mines'], FILTER_VALIDATE_BOOLEAN);
+            }
+            $vehicleMarkerSnapshot[(string) $vehicleId] = $fallbackMarkers;
+        }
+    }
+    if (is_array($vehicleMarkerSnapshot)) {
+        foreach ($vehicleMarkerSnapshot as $vehicleIdValue => $markerValues) {
+            if (!is_array($markerValues)) {
+                continue;
+            }
+            $vehicleId = (int) $vehicleIdValue;
+            if ($vehicleId <= 0) {
+                continue;
+            }
+            $restoreMarkerParts = [];
+            $restoreMarkerTypes = '';
+            $restoreMarkerValues = [];
+            if (array_key_exists('is_relay', $markerValues)) {
+                $restoreMarkerParts[] = 'is_relay = ?';
+                $restoreMarkerTypes .= 'i';
+                $restoreMarkerValues[] = (int) $markerValues['is_relay'];
+            }
+            if (array_key_exists('is_mines', $markerValues)) {
+                $restoreMarkerParts[] = 'is_mines = ?';
+                $restoreMarkerTypes .= 'i';
+                $restoreMarkerValues[] = (int) $markerValues['is_mines'];
+            }
+            if (!$restoreMarkerParts) {
+                continue;
+            }
+            $restoreMarkerTypes .= 'ii';
+            $restoreMarkerValues[] = $vehicleId;
+            $restoreMarkerValues[] = $customerId;
+            $restoreSql = 'UPDATE customer_vehicle_details
+                           SET ' . implode(', ', $restoreMarkerParts) . ',
+                               updated_at = CURRENT_TIMESTAMP
+                           WHERE id = ? AND customer_id = ?';
+            $restoreMarkers = $conn->prepare($restoreSql);
+            if (!$restoreMarkers) {
+                throw new RuntimeException('Unable to prepare vehicle marker rollback.');
+            }
+            $bindings = array_merge([$restoreMarkerTypes], $restoreMarkerValues);
+            $references = [];
+            foreach ($bindings as $index => $value) {
+                $references[$index] = &$bindings[$index];
+            }
+            call_user_func_array([$restoreMarkers, 'bind_param'], $references);
+            if (!$restoreMarkers->execute()) {
+                $restoreMarkers->close();
+                throw new RuntimeException('Unable to restore vehicle marker values.');
+            }
+            $restoreMarkers->close();
         }
     }
     if (!$isCustomerVehicleAddition

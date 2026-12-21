@@ -101,7 +101,19 @@ if ($method === 'POST') {
                 throw new Exception('Provisional ticket does not match the verified customer and vehicle.');
             }
             if ($assignedTo > 0) {
-                $userStmt = $conn->prepare("SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1");
+                $userStmt = $conn->prepare(
+                    "SELECT u.id
+                     FROM users u
+                     LEFT JOIN roles r ON r.id = u.role_id
+                     WHERE u.id = ?
+                       AND LOWER(COALESCE(u.status, 'active')) = 'active'
+                       AND LOWER(COALESCE(r.status, 'active')) = 'active'
+                       AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', ''))
+                           NOT IN ('superadmin', 'admin', 'dealer', 'technician')
+                       AND NOT EXISTS (SELECT 1 FROM dealers d WHERE d.user_id = u.id)
+                       AND NOT EXISTS (SELECT 1 FROM technicians t WHERE t.user_id = u.id)
+                     LIMIT 1"
+                );
                 if (!$userStmt) throw new Exception('Unable to prepare assigned employee lookup.');
                 $userStmt->bind_param('i', $assignedTo);
                 if (!$userStmt->execute() || $userStmt->get_result()->num_rows === 0) {
@@ -142,8 +154,21 @@ if ($method === 'POST') {
         if ($customerStmt->get_result()->num_rows === 0) throw new Exception('Verified customer was not found.');
         $customerStmt->close();
         if ($assignedTo > 0) {
-            $userStmt = $conn->prepare("SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1");
-            $userStmt->bind_param('i', $assignedTo); $userStmt->execute();
+            $userStmt = $conn->prepare(
+                "SELECT u.id
+                 FROM users u
+                 LEFT JOIN roles r ON r.id = u.role_id
+                 WHERE u.id = ?
+                   AND LOWER(COALESCE(u.status, 'active')) = 'active'
+                   AND LOWER(COALESCE(r.status, 'active')) = 'active'
+                   AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', ''))
+                       NOT IN ('superadmin', 'admin', 'dealer', 'technician')
+                   AND NOT EXISTS (SELECT 1 FROM dealers d WHERE d.user_id = u.id)
+                   AND NOT EXISTS (SELECT 1 FROM technicians t WHERE t.user_id = u.id)
+                 LIMIT 1"
+            );
+            $userStmt->bind_param('i', $assignedTo);
+            $userStmt->execute();
             if ($userStmt->get_result()->num_rows === 0) throw new Exception('Employee not found.');
             $userStmt->close();
         }
@@ -156,7 +181,8 @@ if ($method === 'POST') {
         $update = $conn->prepare('UPDATE support_tickets SET ticket_id = ? WHERE id = ?');
         $update->bind_param('si', $ticketId, $id); if (!$update->execute()) throw new Exception('Ticket number generation failed.'); $update->close();
         writeCreatedFields($conn, $id, 'Support Ticket', ['ticket_id' => $ticketId, 'customer_id' => $customerId, 'issue' => $issue, 'priority' => $priority, 'assigned_to_user_id' => $assignedTo ?: null, 'status' => $status], $currentUser);
-        $conn->commit(); $conn->close();
+        $conn->commit();
+        $conn->close();
         sendResponse(true, 'Support ticket created successfully.', ['ticket_id' => $ticketId]);
     } catch (Throwable $error) { $conn->rollback(); $conn->close(); sendResponse(false, 'Ticket creation failed.', [], [], 400); }
 }
@@ -187,7 +213,28 @@ if ($newStatus === 'Closed') {
     if ($resolution === '') { $conn->rollback(); $conn->close(); sendResponse(false, 'Resolution / Closing Notes are required to close a ticket.', [], [], 400); }
 }
 if ($assignedTo > 0) {
-    $userStmt = $conn->prepare("SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1"); $userStmt->bind_param('i', $assignedTo); $userStmt->execute(); if ($userStmt->get_result()->num_rows === 0) { $userStmt->close(); $conn->rollback(); $conn->close(); sendResponse(false, 'Employee not found.', [], [], 404); } $userStmt->close();
+    $userStmt = $conn->prepare(
+        "SELECT u.id
+         FROM users u
+         LEFT JOIN roles r ON r.id = u.role_id
+         WHERE u.id = ?
+           AND LOWER(COALESCE(u.status, 'active')) = 'active'
+           AND LOWER(COALESCE(r.status, 'active')) = 'active'
+           AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', ''))
+               NOT IN ('superadmin', 'admin', 'dealer', 'technician')
+           AND NOT EXISTS (SELECT 1 FROM dealers d WHERE d.user_id = u.id)
+           AND NOT EXISTS (SELECT 1 FROM technicians t WHERE t.user_id = u.id)
+         LIMIT 1"
+    );
+    $userStmt->bind_param('i', $assignedTo);
+    $userStmt->execute();
+    if ($userStmt->get_result()->num_rows === 0) {
+        $userStmt->close();
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'Employee not found.', [], [], 404);
+    }
+    $userStmt->close();
 }
 $detailsCompleted = (int) ($old['details_completed'] ?? 1) === 1 || $issue !== 'Issue details pending after customer verification.' ? 1 : 0;
 if (!$detailsCompleted && in_array($newStatus, ['Resolved', 'Closed'], true)) {

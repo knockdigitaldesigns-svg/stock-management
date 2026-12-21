@@ -3,7 +3,7 @@ import { Check, Eye, Search, ShieldCheck, X } from 'lucide-react';
 import api from '../../services/api';
 import Modal from '../../components/Modal/Modal';
 import Pagination from '../../components/Pagination/Pagination';
-import { formatDateTime } from '../../utils/date';
+import { formatDate, formatDateTime } from '../../utils/date';
 import './RenewalActionVerificationPage.css';
 
 const STATUSES = ['Pending Verification', 'Approved', 'Rejected'];
@@ -12,7 +12,9 @@ const HIDDEN_FIELDS = new Set([
     'action_type',
     'approval_request_id',
     'payment_entries',
-    'review_payment_entries'
+    'review_payment_entries',
+    'renewal_details',
+    'payment_details'
 ]);
 const CURRENCY_FIELDS = new Set([
     'amount',
@@ -25,6 +27,19 @@ const CURRENCY_FIELDS = new Set([
     'already_allocated',
     'available_balance_now',
     'remaining_balance_after'
+]);
+const DATE_FIELDS = new Set([
+    'action_date',
+    'reactivation_date',
+    'installation_date',
+    'payment_date',
+    'renewal_date',
+    'old_next_renewal_date',
+    'new_next_renewal_date',
+    'old_renewal_date',
+    'new_renewal_date',
+    'old_installation_date',
+    'new_installation_date'
 ]);
 const TRANSACTION_TYPE_LABELS = new Map([
     ['shared_existing', 'Existing Shared Transaction'],
@@ -41,6 +56,10 @@ const labelFor = (key) => key
 const formatValue = (value, key = '') => {
     if (value === null || value === undefined || value === '') return '—';
     if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+    if (DATE_FIELDS.has(key)
+        || (key.toLowerCase().includes('date') && typeof value === 'string')) {
+        return formatDate(value);
+    }
     if (key === 'transaction_type') {
         return TRANSACTION_TYPE_LABELS.get(value) || String(value);
     }
@@ -193,7 +212,6 @@ const RenewalActionVerificationPage = () => {
     };
 
     const requestPayload = selected?.payload || {};
-    const detailEntries = Object.entries(requestPayload).filter(([key]) => !HIDDEN_FIELDS.has(key));
     const paymentEntries = requestPayload.review_payment_entries || requestPayload.payment_entries || [];
 
     return (
@@ -344,29 +362,32 @@ const RenewalActionVerificationPage = () => {
                             <div><strong>Vehicle</strong><span>{selected.vehicle_no || '—'}</span></div>
                             <div><strong>Current SIM Status</strong><span>{selected.current_sim_status || '—'}</span></div>
                             <div><strong>Current Validity</strong><span>{selected.current_validity_months ? `${selected.current_validity_months} months` : '—'}</span></div>
-                            <div><strong>Current Installation Date</strong><span>{selected.current_installation_date || '—'}</span></div>
-                            <div><strong>Current Next Renewal Date</strong><span>{selected.current_next_renewal_date || '—'}</span></div>
+                            <div><strong>Current Installation Date</strong><span>{selected.current_installation_date ? formatDate(selected.current_installation_date) : '—'}</span></div>
+                            <div><strong>Current Next Renewal Date</strong><span>{selected.current_next_renewal_date ? formatDate(selected.current_next_renewal_date) : '—'}</span></div>
                             <div><strong>Action</strong><span>{selected.action_type || 'Edit Renewal'}</span></div>
                             <div><strong>Submitted By</strong><span>{selected.submitted_by || '—'}</span></div>
                             <div><strong>Submitted At</strong><span>{formatDateTime(selected.submitted_at)}</span></div>
                             <div><strong>Status</strong><span>{selected.status}</span></div>
                             {selected.rejection_reason && <div><strong>Rejection Reason</strong><span>{selected.rejection_reason}</span></div>}
                         </div>
+                        {requestPayload.renewal_details && (
+                            <>
+                                <h3 className="renewal-verification-section-title">Renewal Details</h3>
+                                {renderStructuredValue(requestPayload.renewal_details, 'renewal_details')}
+                            </>
+                        )}
+                        {requestPayload.payment_details && (
+                            <>
+                                <h3 className="renewal-verification-section-title">Payment Details</h3>
+                                {renderStructuredValue(requestPayload.payment_details, 'payment_details')}
+                            </>
+                        )}
                         {paymentEntries.length > 0 && (
                             <>
                                 <h3 className="renewal-verification-section-title">Payment Entries</h3>
                                 {renderStructuredValue(paymentEntries, 'payment_entries')}
                             </>
                         )}
-                        <h3 className="renewal-verification-section-title">Requested values</h3>
-                        <div className="renewal-verification-values">
-                            {detailEntries.map(([key, value]) => (
-                                <div className="renewal-verification-value" key={key}>
-                                    <strong>{labelFor(key)}</strong>
-                                    {renderStructuredValue(value, key)}
-                                </div>
-                            ))}
-                        </div>
                         {rejecting && (
                             <label className="form-group renewal-verification-reason">
                                 <span className="form-label">Rejection reason *</span>

@@ -71,6 +71,19 @@ export const mergeVehicleDraft = (vehicle, draftVehicle) => {
         mergedVehicle.vehicle_payment_mode = paymentPart1.payment_mode ??
             paymentPart1.paymentMode ??
             mergedVehicle.vehicle_payment_mode;
+        mergedVehicle.vehicle_transaction_type = paymentPart1.transaction_type ??
+            paymentPart1.transactionType ??
+            mergedVehicle.vehicle_transaction_type ??
+            (mergedVehicle.vehicle_transaction_id ? 'legacy' : 'new');
+        mergedVehicle.vehicle_original_transaction_amount = paymentPart1.original_transaction_amount ??
+            paymentPart1.originalTransactionAmount ??
+            mergedVehicle.vehicle_original_transaction_amount ??
+            '';
+        mergedVehicle.vehicle_allocation_amount = paymentPart1.allocation_amount ??
+            paymentPart1.allocationAmount ??
+            paymentPart1.allocated_amount ??
+            mergedVehicle.vehicle_allocation_amount ??
+            '';
     }
 
     const paymentPart2 = draftVehicle.payment_part2;

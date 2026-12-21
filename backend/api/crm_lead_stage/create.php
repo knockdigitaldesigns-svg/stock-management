@@ -3,6 +3,7 @@
 require_once '../../config/database.php';
 require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
+require_once __DIR__ . '/../../utils/audit.php';
 
 handlePreflight();
 
@@ -66,6 +67,12 @@ if (!$stmt->execute()) {
 
 $id = $conn->insert_id;
 $stmt->close();
+writeCreatedFields($conn, $id, 'CRM Lead Stage', [
+    'stage_name' => $stageName,
+    'description' => $description ?: null,
+    'display_order' => $displayOrder,
+    'status' => $status
+], $currentUser);
 $conn->close();
 sendResponse(true, 'Lead stage created successfully.', ['id' => $id]);
 ?>
