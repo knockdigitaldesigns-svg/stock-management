@@ -39,13 +39,15 @@ const FormApprovalPage = () => {
         page: pendingPage,
         setPage: setPendingPage,
         pageSize: pendingPageSize,
-        setPageSize: setPendingPageSize
+        setPageSize: setPendingPageSize,
+        setTotalItems: setPendingServerTotal
     } = usePagination(submissions, 10, [requestLocationFilter], true);
     const {
         page: assignmentPage,
         setPage: setAssignmentPage,
         pageSize: assignmentPageSize,
-        setPageSize: setAssignmentPageSize
+        setPageSize: setAssignmentPageSize,
+        setTotalItems: setAssignmentServerTotal
     } = usePagination(assignments, 10, [], true);
 
     const loadPending = useCallback(async () => {
@@ -63,13 +65,15 @@ const FormApprovalPage = () => {
             }
             setSubmissions(response.data.data?.submissions || []);
             setLocations(response.data.data?.locations || []);
-            setPendingTotal(Number(response.data.data?.pagination?.total || 0));
+            const total = Number(response.data.data?.pagination?.total || 0);
+            setPendingTotal(total);
+            setPendingServerTotal(total);
         } catch (err) {
             setError(err.response?.data?.message || 'Unable to load pending closure forms.');
         } finally {
             setLoading(false);
         }
-    }, [pendingPage, pendingPageSize, requestLocationFilter]);
+    }, [pendingPage, pendingPageSize, requestLocationFilter, setPendingServerTotal]);
 
     const loadInstallers = useCallback(async () => {
         if (!canAssignInstallations) return;
@@ -122,11 +126,13 @@ const FormApprovalPage = () => {
                 return;
             }
             setAssignments(response.data.data?.assignments || []);
-            setAssignmentTotal(Number(response.data.data?.pagination?.total || 0));
+            const total = Number(response.data.data?.pagination?.total || 0);
+            setAssignmentTotal(total);
+            setAssignmentServerTotal(total);
         } catch (err) {
             setError(err.response?.data?.message || 'Unable to load installation assignments.');
         }
-    }, [canAssignInstallations, assignmentPage, assignmentPageSize]);
+    }, [canAssignInstallations, assignmentPage, assignmentPageSize, setAssignmentServerTotal]);
 
     useEffect(() => {
         loadPending();
