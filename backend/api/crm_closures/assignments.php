@@ -38,7 +38,7 @@ $offset = ($page - 1) * $pageSize;
 $stmt = $conn->prepare(
     "SELECT cf.id AS closure_id, cf.lead_id, cf.customer_id, cf.customer_number, cf.username,
             cf.vehicle_type, cf.vehicle_number, cf.commitment_date, cf.location,
-            cf.pincode, cf.device_type, cf.device_count, cf.amount, cf.amount_status,
+            cf.pincode, cf.device_type, cf.device_count, cf.amount, cf.amount_status, cf.amount_paid,
             cf.installation_person_type, cf.installation_person_id,
             cf.installation_person_user_id, cf.installation_assigned_at,
             cf.installation_priority, cf.installation_due_at,

@@ -41,6 +41,8 @@ const StockTransferPage = () => {
     const [searchQuery, setSearchQuery]   = useState('');
     const [searching, setSearching]       = useState(false);
     const [foundAsset, setFoundAsset]     = useState(null);
+    const [foundAssets, setFoundAssets]   = useState([]);
+    const [selectedAssetKeys, setSelectedAssetKeys] = useState([]);
 
     const [assetChecked, setAssetChecked] = useState(false);
     const [toOwnerType, setToOwnerType]   = useState('');
@@ -143,26 +145,43 @@ const StockTransferPage = () => {
     // SEARCH ASSET
     // --------------------------------------------------
     const handleSearchAsset = async () => {
-        if (!searchQuery.trim()) {
-            showGlobalError('Please enter an IMEI or SIM number to search.');
+        const queries = [...new Set(searchQuery
+            .split(/[\n,\s]+/)
+            .map((value) => value.trim())
+            .filter(Boolean))];
+        if (queries.length === 0) {
+            showGlobalError('Please enter one or more IMEI or SIM numbers to search.');
             return;
         }
         setSearching(true);
         setFoundAsset(null);
+        setFoundAssets([]);
+        setSelectedAssetKeys([]);
         setAssetChecked(false);
         setToOwnerType('');
         setToOwnerId('');
         setToOwnerList([]);
         try {
-            const res = await api.get(
-                `/stock_transfer/search_asset.php?query=${encodeURIComponent(searchQuery.trim())}`,
-                { skipGlobalError: true }
-            );
-            if (res.data?.success && res.data.data?.asset) {
-                setFoundAsset(res.data.data.asset);
-            } else {
-                showGlobalError(res.data?.message || 'Device/SIM not found.');
+            const results = await Promise.all(queries.map(async (query) => {
+                try {
+                    const res = await api.get(
+                        `/stock_transfer/search_asset.php?query=${encodeURIComponent(query)}`,
+                        { skipGlobalError: true }
+                    );
+                    return res.data?.success ? res.data.data?.asset : null;
+                } catch {
+                    return null;
+                }
+            }));
+            const assets = results.filter(Boolean);
+            if (assets.length === 0) {
+                showGlobalError('No valid allocated devices or SIMs found.');
+                return;
             }
+            setFoundAssets(assets);
+            setFoundAsset(assets[0]);
+            setSelectedAssetKeys(assets.map((asset) => `${asset.asset_type}-${asset.device_id || asset.sim_id}`));
+            setAssetChecked(true);
         } catch (err) {
             showGlobalError(
                 err.response?.data?.message || err.message || 'Device/SIM not found.'
@@ -212,12 +231,11 @@ const StockTransferPage = () => {
     // SAVE TRANSFER
     // --------------------------------------------------
     const handleSaveTransfer = async () => {
-        if (!foundAsset) {
-            showGlobalError('Please search and select an asset first.');
-            return;
-        }
-        if (!assetChecked) {
-            showGlobalError('Please select the asset checkbox to confirm the transfer.');
+        const selectedAssets = foundAssets.filter((asset) =>
+            selectedAssetKeys.includes(`${asset.asset_type}-${asset.device_id || asset.sim_id}`)
+        );
+        if (selectedAssets.length === 0) {
+            showGlobalError('Please search and select at least one asset.');
             return;
         }
         if (!toOwnerType) {
@@ -232,24 +250,29 @@ const StockTransferPage = () => {
             showGlobalError('Please select a transfer date.');
             return;
         }
-        if (foundAsset.owner_type === toOwnerType && String(foundAsset.owner_id) === String(toOwnerId)) {
-            showGlobalError('New owner must be different from the current owner.');
+        const sameOwnerAsset = selectedAssets.find((asset) =>
+            asset.owner_type === toOwnerType && String(asset.owner_id) === String(toOwnerId)
+        );
+        if (sameOwnerAsset) {
+            showGlobalError('New owner must be different from the selected assets current owner.');
             return;
         }
 
         setSaving(true);
         try {
             const payload = {
-                allocation_id:   foundAsset.allocation_id,
-                asset_type:      foundAsset.asset_type,
-                device_id:       foundAsset.device_id,
-                sim_id:          foundAsset.sim_id,
-                from_owner_type: foundAsset.owner_type,
-                from_owner_id:   foundAsset.owner_id,
                 to_owner_type:   toOwnerType,
                 to_owner_id:     parseInt(toOwnerId),
                 transfer_date:   transferDate,
-                asset_checked:   assetChecked
+                asset_checked:   true,
+                transfers: selectedAssets.map((asset) => ({
+                    allocation_id: asset.allocation_id,
+                    asset_type: asset.asset_type,
+                    device_id: asset.device_id,
+                    sim_id: asset.sim_id,
+                    from_owner_type: asset.owner_type,
+                    from_owner_id: asset.owner_id
+                }))
             };
 
             const res = await api.post('/stock_transfer/create.php', payload, { skipGlobalError: true });
@@ -275,6 +298,8 @@ const StockTransferPage = () => {
         setShowModal(true);
         setSearchQuery('');
         setFoundAsset(null);
+        setFoundAssets([]);
+        setSelectedAssetKeys([]);
         setAssetChecked(false);
         setToOwnerType('');
         setToOwnerId('');
@@ -520,7 +545,7 @@ const StockTransferPage = () => {
                             <div style={{ display: 'flex', gap: '8px' }}>
                                 <input
                                     className="form-control"
-                                    placeholder="Enter IMEI No or SIM No"
+                                    placeholder="Enter one or multiple IMEI/SIM Nos (comma or newline separated)"
                                     value={searchQuery}
                                     onChange={e => setSearchQuery(e.target.value)}
                                     onKeyDown={e => { if (e.key === 'Enter') handleSearchAsset(); }}
@@ -540,6 +565,43 @@ const StockTransferPage = () => {
                         </div>
 
                         {/* ---- SEARCH RESULT ---- */}
+                        {foundAssets.length > 1 && (
+                            <div style={{
+                                background: '#f8fafc',
+                                border: '1px solid #e2e8f0',
+                                borderRadius: '8px',
+                                padding: '12px',
+                                marginBottom: '20px'
+                            }}>
+                                <div style={{ fontWeight: 700, marginBottom: '10px', color: '#1e293b' }}>
+                                    Select Assets ({selectedAssetKeys.length} selected)
+                                </div>
+                                {foundAssets.map((asset) => {
+                                    const key = `${asset.asset_type}-${asset.device_id || asset.sim_id}`;
+                                    return (
+                                        <label key={key} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '7px 4px', cursor: 'pointer' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={selectedAssetKeys.includes(key)}
+                                                onChange={(event) => {
+                                                    setSelectedAssetKeys((current) =>
+                                                        event.target.checked
+                                                            ? [...current, key]
+                                                            : current.filter((item) => item !== key)
+                                                    );
+                                                }}
+                                                disabled={saving}
+                                            />
+                                            <span>
+                                                {asset.asset_type === 'device' ? `IMEI: ${asset.imei_no}` : `SIM: ${asset.sim_no}`}
+                                                {' - '}
+                                                {asset.owner_name}
+                                            </span>
+                                        </label>
+                                    );
+                                })}
+                            </div>
+                        )}
                         {foundAsset && (
                             <div style={{
                                 background: '#f8fafc',
@@ -673,7 +735,7 @@ const StockTransferPage = () => {
                                 type="button"
                                 className="btn btn-primary"
                                 onClick={handleSaveTransfer}
-                                disabled={saving || !foundAsset || !assetChecked}
+                                disabled={saving || foundAssets.length === 0 || selectedAssetKeys.length === 0}
                             >
                                 {saving ? 'Saving...' : 'Save Transfer'}
                             </button>

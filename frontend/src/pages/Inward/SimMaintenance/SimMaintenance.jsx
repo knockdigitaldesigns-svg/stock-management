@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../../../context/AuthContext';
-import { Plus, Upload, Eye, Trash2, Edit } from 'lucide-react';
+import { Plus, Upload, Eye, Trash2, Edit, RotateCcw } from 'lucide-react';
 import api from '../../../services/api';
 import { formatDate } from '../../../utils/date';
 import '../DeviceMaintenance/DeviceMaintenance.css';
@@ -25,12 +25,14 @@ const SimMaintenance = () => {
     const [filters, setFilters] = useState(emptyTableFilters);
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(10);
+    const [showArchivedSims, setShowArchivedSims] = useState(false);
     const [pagination, setPagination] = useState({ total: 0, page: 1, page_size: 10, total_pages: 1 });
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
     const [editingSim, setEditingSim] = useState(null);
     const [viewingSim, setViewingSim] = useState(null);
     const [deleteTarget, setDeleteTarget] = useState(null);
+    const [unarchiveTarget, setUnarchiveTarget] = useState(null);
     
 
     const fetchSims = async (targetPage = page, targetPageSize = pageSize, targetFilters = filters) => {
@@ -44,7 +46,8 @@ const SimMaintenance = () => {
                     simType: targetFilters.simType || '',
                     status: targetFilters.status || '',
                     date_from: targetFilters.date_from || '',
-                    date_to: targetFilters.date_to || ''
+                    date_to: targetFilters.date_to || '',
+                    include_archived: showArchivedSims ? '1' : '0'
                 }
             });
             if (response.data.success) {
@@ -93,10 +96,25 @@ const SimMaintenance = () => {
         }
     };
 
+    const handleUnarchiveSim = async () => {
+        if (!unarchiveTarget) return;
+        try {
+            const response = await api.post('/sims/unarchive.php', { id: unarchiveTarget.id });
+            if (response.data.success) {
+                setUnarchiveTarget(null);
+                fetchSims();
+            } else {
+                window.alert(response.data.message || 'Failed to unarchive SIM');
+            }
+        } catch (error) {
+            window.alert(error.response?.data?.message || 'Failed to unarchive SIM');
+        }
+    };
+
     useEffect(() => {
         fetchSims(page, pageSize, filters);
         // fetchValidities();
-    }, [page, pageSize, filters]);
+    }, [page, pageSize, filters, showArchivedSims]);
 
     const updateFilters = (nextFilters) => {
         setFilters(nextFilters);
@@ -105,6 +123,11 @@ const SimMaintenance = () => {
 
     const updatePageSize = (nextPageSize) => {
         setPageSize(nextPageSize);
+    };
+
+    const toggleArchivedSims = () => {
+        setShowArchivedSims((current) => !current);
+        setPage(1);
     };
 
     const getStatusBadge = (status) => {
@@ -124,6 +147,11 @@ const SimMaintenance = () => {
                     <p className="page-subtitle">Receive, track, and manage SIM inventory.</p>
                 </div>
                 <div className="header-actions">
+                    {canDeleteSims && (
+                        <button className="btn btn-outline" type="button" onClick={toggleArchivedSims}>
+                            {showArchivedSims ? 'Hide Archived' : 'Show Archived'}
+                        </button>
+                    )}
                     {hasPermission('sims.add') && (
                         <>
                             <button className="btn btn-outline" onClick={() => setIsExcelModalOpen(true)}>
@@ -184,12 +212,17 @@ const SimMaintenance = () => {
                                         <td>{formatDate(sim.purchase_date)}</td>
                                         <td className="truncate-cell" title={sim.sim_no}>{sim.sim_no}</td>
                                         <td>{sim.sim_type || '-'}</td>
-                                        <td>{getStatusBadge(sim.status)}</td>
+                                        <td>{sim.deleted_at ? <span className="badge badge-secondary">Archived</span> : getStatusBadge(sim.status)}</td>
                                         <td>
                                             <div className="action-buttons">
                                                 <button className="icon-btn view" type="button" aria-label="View SIM" title="View" onClick={() => setViewingSim(sim)}><Eye size={16} /></button>
-                                                {canEditSims && <button className="icon-btn edit" type="button" aria-label="Edit SIM" onClick={() => setEditingSim(sim)}><Edit size={16} /></button>}
-                                                {canDeleteSims && <button className="icon-btn delete" type="button" aria-label="Delete SIM" onClick={() => setDeleteTarget(sim)}><Trash2 size={16} /></button>}
+                                                {sim.deleted_at && canDeleteSims && (
+                                                    <button className="icon-btn edit" type="button" aria-label="Unarchive SIM" title="Unarchive" onClick={() => setUnarchiveTarget(sim)}>
+                                                        <RotateCcw size={16} />
+                                                    </button>
+                                                )}
+                                                {canEditSims && !sim.deleted_at && <button className="icon-btn edit" type="button" aria-label="Edit SIM" onClick={() => setEditingSim(sim)}><Edit size={16} /></button>}
+                                                {canDeleteSims && !sim.deleted_at && <button className="icon-btn delete" type="button" aria-label="Delete SIM" onClick={() => setDeleteTarget(sim)}><Trash2 size={16} /></button>}
                                             </div>
                                         </td>
                                     </tr>
@@ -261,6 +294,23 @@ const SimMaintenance = () => {
                             This SIM is referenced by allocations, activations, payment or renewal history, transfers, courier requests, or customer vehicles. It will be archived so history is preserved and it cannot be allocated again.
                         </p>
                     )}
+                </Modal>
+            )}
+
+            {unarchiveTarget && canDeleteSims && (
+                <Modal
+                    isOpen={Boolean(unarchiveTarget)}
+                    onClose={() => setUnarchiveTarget(null)}
+                    title="Unarchive SIM"
+                    maxWidth="420px"
+                    footer={
+                        <>
+                            <button type="button" className="btn btn-outline" onClick={() => setUnarchiveTarget(null)}>Cancel</button>
+                            <button type="button" className="btn btn-primary" onClick={handleUnarchiveSim}>Unarchive</button>
+                        </>
+                    }
+                >
+                    <p>Are you sure you want to unarchive SIM <strong>{unarchiveTarget.sim_no}</strong>?</p>
                 </Modal>
             )}
         </div>

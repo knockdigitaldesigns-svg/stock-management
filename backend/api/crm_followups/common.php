@@ -120,6 +120,12 @@ function crmFollowupsReplacePendingSchedule($conn, $leadId, $dateValue, $timeVal
 }
 
 function crmClosureRequireWorkflowSchema($conn) {
+    $closureAmountPaid = $conn->query("SHOW COLUMNS FROM crm_lead_closure_forms LIKE 'amount_paid'");
+    if ($closureAmountPaid && $closureAmountPaid->num_rows === 0) {
+        if (!$conn->query("ALTER TABLE crm_lead_closure_forms ADD COLUMN amount_paid DECIMAL(12,2) NOT NULL DEFAULT 0.00 AFTER amount_status")) {
+            sendResponse(false, 'Unable to prepare CRM closure payment status schema: ' . $conn->error, [], [], 500);
+        }
+    }
     $requirements = [
         'crm_leads' => ['closure_reason'],
         'crm_lead_followups' => ['closure_reason', 'completed_at'],

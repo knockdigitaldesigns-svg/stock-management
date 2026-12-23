@@ -94,7 +94,7 @@ $sql =
             cf.customer_id, cf.platform_id, cf.customer_number, cf.username,
             cf.vehicle_type, cf.vehicle_number, cf.commitment_date,
             cf.location AS closure_location, cf.pincode AS closure_pincode,
-            cf.device_type, cf.device_count, cf.amount, cf.amount_status, cf.app_name,
+            cf.device_type, cf.device_count, cf.amount, cf.amount_status, cf.amount_paid, cf.app_name,
             COALESCE(NULLIF(u.employee_name, ''), u.username, 'Unassigned') AS assigned_employee
      FROM crm_leads l
      INNER JOIN crm_lead_status_master s ON s.id = l.lead_status_id

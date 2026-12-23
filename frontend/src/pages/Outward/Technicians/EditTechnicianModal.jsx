@@ -35,6 +35,7 @@ const EditTechnicianModal = ({ technician, onClose, onSuccess }) => {
     const [allocatedStock, setAllocatedStock] = useState({ devices: [], sims: [] });
     const [stockSummary, setStockSummary] = useState({ total_device: 0, used_device: 0, available_device: 0, total_sim: 0, used_sim: 0, available_sim: 0 });
     const [stockLoading, setStockLoading] = useState(true);
+    const hasAllocatedStock = (Number(stockSummary.available_device || 0) + Number(stockSummary.available_sim || 0)) > 0;
 
     const triggerError = (msg) => {
         setError(msg);
@@ -218,8 +219,13 @@ const EditTechnicianModal = ({ technician, onClose, onSuccess }) => {
                     <label className="form-label">Status *</label>
                     <select className="form-control" value={formData.status} onChange={(event) => setFormData((prev) => ({ ...prev, status: event.target.value }))} required>
                         <option value="active">Active</option>
-                        <option value="inactive">Inactive</option>
+                        <option value="inactive" disabled={hasAllocatedStock}>Inactive</option>
                     </select>
+                    {hasAllocatedStock && formData.status === 'active' && (
+                        <small style={{ color: '#dc2626', display: 'block', marginTop: 6 }}>
+                            Technician cannot be inactive while available devices or SIMs are assigned.
+                        </small>
+                    )}
                 </div>
 
                 <hr />
