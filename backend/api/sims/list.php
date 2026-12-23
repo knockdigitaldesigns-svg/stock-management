@@ -43,7 +43,10 @@ try {
     |--------------------------------------------------------------------------
     */
     $forAllocation = isset($_GET['for_allocation']) && $_GET['for_allocation'] === '1';
-    $where = ['s.deleted_at IS NULL'];
+    $includeArchived = isset($_GET['include_archived']) && $_GET['include_archived'] === '1';
+    $where = $includeArchived
+        ? ['s.deleted_at IS NOT NULL']
+        : ['s.deleted_at IS NULL'];
     $customerId = max(0, (int) ($_GET['customer_id'] ?? 0));
     $vehicleId = max(0, (int) ($_GET['vehicle_id'] ?? 0));
 
@@ -169,6 +172,7 @@ try {
             s.sim_no,
             s.sim_type,
             s.notes,
+            s.deleted_at,
 
             EXISTS (
                 SELECT 1 FROM stock_allocations dep WHERE dep.sim_id = s.id

@@ -54,6 +54,7 @@ const EditDealerModal = ({ dealer, onClose, onSuccess, onStockUpdated }) => {
     const [credentials, setCredentials] = useState(null);
     const [allocatedStock, setAllocatedStock] = useState({ devices: [], sims: [] });
     const [stockSummary, setStockSummary] = useState({ total_device: 0, used_device: 0, available_device: 0, total_sim: 0, used_sim: 0, available_sim: 0 });
+    const hasAvailableStock = (Number(stockSummary.available_device || 0) + Number(stockSummary.available_sim || 0)) > 0;
     const [stockLoading, setStockLoading] = useState(true);
     const [deleteTarget, setDeleteTarget] = useState(null);
     const [deleting, setDeleting] = useState(false);
@@ -297,8 +298,13 @@ const EditDealerModal = ({ dealer, onClose, onSuccess, onStockUpdated }) => {
                     <label className="form-label">Status *</label>
                     <select className="form-control" value={formData.status} onChange={(event) => setFormData((prev) => ({ ...prev, status: event.target.value }))} required>
                         <option value="active">Active</option>
-                        <option value="inactive">Inactive</option>
+                        <option value="inactive" disabled={hasAvailableStock}>Inactive</option>
                     </select>
+                    {hasAvailableStock && formData.status === 'active' && (
+                        <small style={{ color: '#dc2626', display: 'block', marginTop: 6 }}>
+                            Dealer cannot be inactive while available devices or SIMs are assigned.
+                        </small>
+                    )}
                 </div>
 
                 <div className="form-group" style={{ position: 'relative' }}>

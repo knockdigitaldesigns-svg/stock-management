@@ -222,11 +222,12 @@ const FormApprovalPage = () => {
         const selection = assignmentSelections[`reassign-${assignment.closure_id}`] || {};
         const currentPerson = `${assignment.installation_person_type}:${assignment.installation_person_id}`;
         const selectedPerson = selection.person || currentPerson;
+        const isUnassigned = selectedPerson === '__unassigned__';
         const installer = installers.find(
             (item) => `${item.person_type}:${item.person_id}` === selectedPerson
         );
         const isSameAssignee = selectedPerson === currentPerson;
-        if (!isSameAssignee && (!installer || !installer.account_eligible || !installer.user_id)) {
+        if (!isUnassigned && !isSameAssignee && (!installer || !installer.account_eligible || !installer.user_id)) {
             setError(installer?.account_issue
                 ? `${installer.person_name}: ${installer.account_issue}. Resolve the personnel-to-account link before reassignment.`
                 : 'Select an installation person with a linked, authorized login account.');
@@ -236,11 +237,17 @@ const FormApprovalPage = () => {
         const installationDueAt = selection.dueAt ?? toDateTimeLocal(assignment.installation_due_at);
         
         const confirmed = await confirm({
-            title: isSameAssignee ? 'Update Installation Priority / Deadline' : 'Reassign Installation',
-            message: `${isSameAssignee
-                ? `Update ${assignment.lead_name}'s installation details?`
-                : `Reassign ${assignment.lead_name}'s installation to ${installer.person_name} (${installer.account_name})?`} Priority: ${installationPriority}. Complete by: ${installationDueAt ? installationDueAt.replace('T', ' ') : 'No deadline set'}.`,
-            confirmLabel: isSameAssignee ? 'Save Updates' : 'Reassign & Save',
+            title: isUnassigned
+                ? 'Unassign Installation'
+                : isSameAssignee
+                    ? 'Update Installation Priority / Deadline'
+                    : 'Reassign Installation',
+            message: isUnassigned
+                ? `Unassign ${assignment.lead_name}'s installation? It will return to the pending approval queue.`
+                : `${isSameAssignee
+                    ? `Update ${assignment.lead_name}'s installation details?`
+                    : `Reassign ${assignment.lead_name}'s installation to ${installer.person_name} (${installer.account_name})?`} Priority: ${installationPriority}. Complete by: ${installationDueAt ? installationDueAt.replace('T', ' ') : 'No deadline set'}.`,
+            confirmLabel: isUnassigned ? 'Unassign' : isSameAssignee ? 'Save Updates' : 'Reassign & Save',
             confirmClassName: 'btn-primary'
         });
         if (!confirmed) return;
@@ -250,9 +257,10 @@ const FormApprovalPage = () => {
         try {
             const response = await api.post('/crm_closures/assign.php', {
                 closure_id: Number(assignment.closure_id),
-                installation_person_type: isSameAssignee ? assignment.installation_person_type : installer.person_type,
-                installation_person_id: Number(isSameAssignee ? assignment.installation_person_id : installer.person_id),
-                installation_person_user_id: Number(isSameAssignee ? assignment.installation_person_user_id : installer.user_id),
+                unassign: isUnassigned,
+                installation_person_type: isUnassigned ? '' : (isSameAssignee ? assignment.installation_person_type : installer.person_type),
+                installation_person_id: isUnassigned ? 0 : Number(isSameAssignee ? assignment.installation_person_id : installer.person_id),
+                installation_person_user_id: isUnassigned ? 0 : Number(isSameAssignee ? assignment.installation_person_user_id : installer.user_id),
                 installation_priority: installationPriority,
                 installation_due_at: installationDueAt
             });
@@ -375,7 +383,7 @@ const FormApprovalPage = () => {
                                         <small style={{ display: 'block' }}>Commitment: {formatDate(submission.commitment_date)}</small>
                                     </td>
                                     <td data-label="Vehicle">{submission.vehicle_type}<small style={{ display: 'block' }}>{submission.vehicle_number}</small></td>
-                                    <td data-label="Device / Amount">{submission.device_type} × {submission.device_count}<small style={{ display: 'block' }}>{submission.amount} ({submission.amount_status})</small></td>
+                                    <td data-label="Device / Amount">{submission.device_type} × {submission.device_count}<small style={{ display: 'block' }}>{submission.amount} ({submission.amount_status}{submission.amount_status === 'Partially Paid' && submission.amount_paid ? ` - ₹${Number(submission.amount_paid).toFixed(2)} paid` : ''})</small></td>
                                     <td data-label="Submitted">{formatDate(submission.submitted_at)}</td>
                                     <td data-label="Decision">
                                         <div className="closure-approval-actions">
@@ -516,6 +524,7 @@ const FormApprovalPage = () => {
                                         Number(item.person_id) === Number(assignment.installation_person_id)
                                     );
                                     const isSameAssignee = selectedPerson === currentPerson;
+                                    const isUnassigned = selectedPerson === '__unassigned__';
                                     return (
                                         <tr key={assignment.closure_id}>
                                             <td data-label="Customer / Lead">{assignment.customer_name}<small style={{ display: 'block' }}>{assignment.lead_name} · {assignment.primary_mobile_no}</small></td>
@@ -530,15 +539,17 @@ const FormApprovalPage = () => {
                                             </td>
                                             <td data-label="Assignment / Priority / Deadline">
                                                 <div className="closure-reassignment-controls">
-                                                    {assignment.installation_status === 'Approved' ? (
-                                                        <>
+                                                    <>
                                                             <div className="closure-installer-picker">
                                                                 <SearchableDropdown
                                                                     menuClassName="closure-installer-dropdown-menu"
-                                                                    options={visibleInstallers.map((item) => ({
-                                                                        value: `${item.person_type}:${item.person_id}`,
-                                                                        label: formatInstallerOption(item, assignment.location)
-                                                                    }))}
+                                                                        options={[
+                                                                            { value: '__unassigned__', label: 'Unassigned' },
+                                                                            ...visibleInstallers.map((item) => ({
+                                                                                value: `${item.person_type}:${item.person_id}`,
+                                                                                label: formatInstallerOption(item, assignment.location)
+                                                                            }))
+                                                                        ]}
                                                                     value={selectedPerson}
                                                                     placeholder="Search or select installer"
                                                                     aria-label={`New installer for ${assignment.lead_name}`}
@@ -561,9 +572,6 @@ const FormApprovalPage = () => {
                                                             )}
                                                             {visibleInstallers.length === 0 && <small className="closure-filter-warning">No eligible active installation personnel are available.</small>}
                                                         </>
-                                                    ) : (
-                                                        <small>Installation has started; the installer can no longer be changed.</small>
-                                                    )}
                                                     <label>Installation Priority
                                                         <select
                                                             className="form-control"
@@ -606,9 +614,11 @@ const FormApprovalPage = () => {
                                                 >
                                                     {savingId === assignment.closure_id
                                                         ? 'Saving...'
-                                                        : isSameAssignee
-                                                            ? 'Save Priority / Deadline'
-                                                            : 'Reassign & Save'}
+                                                        : isUnassigned
+                                                            ? 'Unassign'
+                                                            : isSameAssignee
+                                                                ? 'Save Priority / Deadline'
+                                                                : 'Reassign & Save'}
                                                 </button>
                                             </td>
                                         </tr>

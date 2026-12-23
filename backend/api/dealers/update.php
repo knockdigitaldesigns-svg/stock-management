@@ -88,6 +88,60 @@ $newDealer = [
 ];
 $conn->begin_transaction();
 try {
+    if ($status === 'inactive') {
+        $allocatedDeviceStmt = $conn->prepare("
+            SELECT 1
+            FROM stock_allocations sa
+            JOIN devices d ON d.id = sa.device_id
+            WHERE sa.owner_type = 'dealer'
+              AND sa.owner_id = ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM customer_vehicle_details cvd
+                  WHERE cvd.device_id = d.id
+                     OR BINARY cvd.imei_no = BINARY d.imei_no
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM stock_transactions st
+                  WHERE st.device_id = d.id
+                    AND st.transaction_type = 'USE'
+                    AND st.from_owner_type = 'dealer'
+                    AND st.from_owner_id = sa.owner_id
+              )
+            LIMIT 1
+        ");
+        $allocatedDeviceStmt->bind_param('i', $id);
+        $allocatedDeviceStmt->execute();
+        $hasAvailableDevice = $allocatedDeviceStmt->get_result()->num_rows > 0;
+        $allocatedDeviceStmt->close();
+
+        $allocatedSimStmt = $conn->prepare("
+            SELECT 1
+            FROM stock_allocations sa
+            JOIN sims s ON s.id = sa.sim_id
+            WHERE sa.owner_type = 'dealer'
+              AND sa.owner_id = ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM customer_vehicle_details cvd
+                  WHERE cvd.sim_id_1 = s.id OR cvd.sim_id_2 = s.id
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM stock_transactions st
+                  WHERE st.sim_id = s.id
+                    AND st.transaction_type = 'USE'
+                    AND st.from_owner_type = 'dealer'
+                    AND st.from_owner_id = sa.owner_id
+              )
+            LIMIT 1
+        ");
+        $allocatedSimStmt->bind_param('i', $id);
+        $allocatedSimStmt->execute();
+        $hasAvailableSim = $allocatedSimStmt->get_result()->num_rows > 0;
+        $allocatedSimStmt->close();
+
+        if ($hasAvailableDevice || $hasAvailableSim) {
+            throw new DomainException('Dealer cannot be inactive while available devices or SIMs are assigned. Used assets can remain assigned when the dealer is inactive.');
+        }
+    }
     writeChangedFields($conn, $id, 'Dealer', $oldDealer, $newDealer, $currentUser);
 
    $stmt = $conn->prepare(
@@ -100,7 +154,7 @@ try {
 );
 
 $stmt->bind_param(
-    'ssssssssssssssssdsi',
+    'sssssssssssssssdsi',
     $validData['dealer_name'],
     $validData['mobile_no'],
     $validData['alternate_mobile_no'],
@@ -151,5 +205,5 @@ $stmt->bind_param(
     $conn->rollback();
     if (isset($stmt) && $stmt) $stmt->close();
     $conn->close();
-    sendResponse(false, $e->getMessage(), [], [], 500);
+    sendResponse(false, $e->getMessage(), [], [], $e instanceof DomainException ? 400 : 500);
 }

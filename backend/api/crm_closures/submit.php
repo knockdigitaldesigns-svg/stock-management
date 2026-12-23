@@ -30,6 +30,7 @@ $deviceType = trim((string) ($data->device_type ?? ''));
 $deviceCount = filter_var($data->device_count ?? null, FILTER_VALIDATE_INT);
 $saleAmountId = filter_var($data->sale_amount_id ?? null, FILTER_VALIDATE_INT);
 $amountStatus = trim((string) ($data->amount_status ?? ''));
+$amountPaidInput = trim((string) ($data->amount_paid ?? ''));
 $appNameProvided = property_exists($data, 'app_name');
 $appName = $appNameProvided ? trim((string) $data->app_name) : null;
 
@@ -66,7 +67,7 @@ if (count(array_unique($vehicleNumbers)) !== count($vehicleNumbers)) {
     sendResponse(false, 'Each device must have a different vehicle number.', [], [], 400);
 }
 foreach ($vehicleNumbers as $number) {
-    if ($number === '' || mb_strlen($number) > 30) {
+    if ($number === '' || mb_strlen($number) > 10) {
         sendResponse(false, 'Enter one valid vehicle number per comma-separated entry.', [], [], 400);
     }
 }
@@ -74,15 +75,24 @@ $vehicleNumber = implode(',', $vehicleNumbers);
 if ($saleAmountId === false || $saleAmountId <= 0) {
     sendResponse(false, 'Select a preset price for the selected device type.', [], [], 400);
 }
-if ($amountStatus === '' || mb_strlen($amountStatus) > 50 ||
-    ($appNameProvided && mb_strlen($appName) > 100)) {
-    sendResponse(false, 'A valid amount status is required.', [], [], 400);
+if (!in_array($amountStatus, ['Paid', 'Not Paid', 'Partially Paid'], true)) {
+    sendResponse(false, 'Select a valid payment status.', [], [], 400);
+}
+if ($amountPaidInput === '' && $amountStatus !== 'Not Paid') {
+    sendResponse(false, 'Enter a valid amount paid.', [], [], 400);
 }
 
 $canViewAll = crmClosureCanViewAllLeads($userId);
 $conn = (new Database())->getConnection();
 if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
+}
+$amountPaidColumn = $conn->query("SHOW COLUMNS FROM crm_lead_closure_forms LIKE 'amount_paid'");
+if ($amountPaidColumn && $amountPaidColumn->num_rows === 0) {
+    if (!$conn->query("ALTER TABLE crm_lead_closure_forms ADD COLUMN amount_paid DECIMAL(12,2) NOT NULL DEFAULT 0.00 AFTER amount_status")) {
+        $conn->close();
+        sendResponse(false, 'Unable to prepare the CRM payment status schema.', [], [], 500);
+    }
 }
 crmClosureRequireWorkflowSchema($conn);
 requireSaleAmountDeviceTypeMappingSchema($conn);
@@ -166,6 +176,19 @@ try {
         throw new DomainException('The total sale amount exceeds the allowed limit.');
     }
     $amount = number_format($totalAmount, 2, '.', '');
+    if ($amountStatus === 'Paid') {
+        $amountPaid = $totalAmount;
+    } elseif ($amountStatus === 'Not Paid') {
+        $amountPaid = 0.0;
+    } else {
+        if (!is_numeric($amountPaidInput)) {
+            throw new DomainException('Enter a valid Amount Paid.');
+        }
+        $amountPaid = round((float) $amountPaidInput, 2);
+        if ($amountPaid <= 0 || $amountPaid >= $totalAmount) {
+            throw new DomainException('Amount Paid must be greater than zero and less than the Total Sale Amount.');
+        }
+    }
 
     $existingStmt = $conn->prepare('SELECT * FROM crm_lead_closure_forms WHERE lead_id = ? LIMIT 1 FOR UPDATE');
     if (!$existingStmt) {
@@ -202,6 +225,7 @@ try {
         'device_count' => $deviceCount,
         'amount' => $amount,
         'amount_status' => $amountStatus,
+        'amount_paid' => $amountPaid,
         'app_name' => $appName,
         'submission_status' => 'Pending Approval',
         'customer_id' => null,
@@ -213,7 +237,7 @@ try {
             "UPDATE crm_lead_closure_forms
              SET platform_id = ?, customer_number = ?, username = ?, vehicle_type = ?,
                  vehicle_number = ?, commitment_date = ?, location = ?, pincode = ?,
-                 device_type = ?, device_count = ?, amount = ?, amount_status = ?,
+                 device_type = ?, device_count = ?, amount = ?, amount_status = ?, amount_paid = ?,
                  app_name = ?, submission_status = 'Pending Approval',
                  submitted_by_user_id = ?, submitted_at = CURRENT_TIMESTAMP,
                  approved_by_user_id = NULL, approved_at = NULL, reviewed_at = NULL,
@@ -225,7 +249,7 @@ try {
         }
         $closureId = (int) $existing['id'];
         $stmt->bind_param(
-            'i' . str_repeat('s', 8) . 'idssii',
+            'i' . str_repeat('s', 8) . 'idsdsii',
             $platformId,
             $customerNumber,
             $username,
@@ -238,6 +262,7 @@ try {
             $deviceCount,
             $amount,
             $amountStatus,
+            $amountPaid,
             $appName,
             $userId,
             $closureId
@@ -248,15 +273,15 @@ try {
             "INSERT INTO crm_lead_closure_forms
                 (lead_id, platform_id, customer_number, username, vehicle_type, vehicle_number,
                  commitment_date, location, pincode, device_type, device_count,
-                 amount, amount_status, app_name, submission_status,
+                 amount, amount_status, amount_paid, app_name, submission_status,
                  submitted_by_user_id, submitted_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Approval', ?, CURRENT_TIMESTAMP)"
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Approval', ?, CURRENT_TIMESTAMP)"
         );
         if (!$stmt) {
             throw new RuntimeException('Unable to prepare closure submission: ' . $conn->error);
         }
         $stmt->bind_param(
-            'ii' . str_repeat('s', 8) . 'idssi',
+            'ii' . str_repeat('s', 8) . 'idsdsi',
             $leadId,
             $platformId,
             $customerNumber,
@@ -270,6 +295,7 @@ try {
             $deviceCount,
             $amount,
             $amountStatus,
+            $amountPaid,
             $appName,
             $userId
         );

@@ -12,166 +12,203 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 
 requirePermission('stock_transfer.add');
 $authUser = authenticate();
+$data = json_decode(file_get_contents('php://input'), true);
+if (!is_array($data)) {
+    sendResponse(false, 'Invalid stock transfer request.', [], [], 400);
+}
 
-$data = json_decode(file_get_contents('php://input'));
+$toOwnerType = isset($data['to_owner_type']) ? trim((string) $data['to_owner_type']) : '';
+$toOwnerId = isset($data['to_owner_id']) ? (int) $data['to_owner_id'] : 0;
+$transferDate = isset($data['transfer_date']) ? trim((string) $data['transfer_date']) : '';
+$assetChecked = isset($data['asset_checked']) ? (bool) $data['asset_checked'] : false;
 
-// Validate required fields
-$allocationId    = isset($data->allocation_id)    ? (int)$data->allocation_id    : 0;
-$assetType       = isset($data->asset_type)       ? trim((string)$data->asset_type)       : '';
-$deviceId        = isset($data->device_id)        ? (int)$data->device_id        : 0;
-$simId           = isset($data->sim_id)           ? (int)$data->sim_id           : 0;
-$fromOwnerType   = isset($data->from_owner_type)  ? trim((string)$data->from_owner_type)  : '';
-$fromOwnerId     = isset($data->from_owner_id)    ? (int)$data->from_owner_id    : 0;
-$toOwnerType     = isset($data->to_owner_type)    ? trim((string)$data->to_owner_type)    : '';
-$toOwnerId       = isset($data->to_owner_id)      ? (int)$data->to_owner_id      : 0;
-$transferDate    = isset($data->transfer_date)    ? trim((string)$data->transfer_date)    : '';
-$assetChecked    = isset($data->asset_checked)    ? (bool)$data->asset_checked    : false;
+if (!in_array($toOwnerType, ['dealer', 'technician'], true)) {
+    sendResponse(false, 'Invalid transfer target type.', [], [], 400);
+}
+if ($toOwnerId <= 0) {
+    sendResponse(false, 'Valid transfer target owner is required.', [], [], 400);
+}
+if ($transferDate === '') {
+    sendResponse(false, 'Transfer date is required.', [], [], 400);
+}
+if (!$assetChecked) {
+    sendResponse(false, 'Please select the assets to confirm the transfer.', [], [], 400);
+}
 
-// Basic validation
-if ($allocationId <= 0) sendResponse(false, 'Valid allocation ID is required.', [], [], 400);
-if (!in_array($assetType, ['device', 'sim'], true)) sendResponse(false, 'Invalid asset type.', [], [], 400);
-if ($assetType === 'device' && $deviceId <= 0) sendResponse(false, 'Valid device ID is required.', [], [], 400);
-if ($assetType === 'sim' && $simId <= 0) sendResponse(false, 'Valid SIM ID is required.', [], [], 400);
-if (!in_array($fromOwnerType, ['dealer', 'technician'], true)) sendResponse(false, 'Invalid from owner type.', [], [], 400);
-if ($fromOwnerId <= 0) sendResponse(false, 'Valid from owner ID is required.', [], [], 400);
-if (!in_array($toOwnerType, ['dealer', 'technician'], true)) sendResponse(false, 'Invalid to owner type.', [], [], 400);
-if ($toOwnerId <= 0) sendResponse(false, 'Valid to owner ID is required.', [], [], 400);
-if ($transferDate === '') sendResponse(false, 'Transfer date is required.', [], [], 400);
-if (!$assetChecked) sendResponse(false, 'Please select the asset checkbox to confirm the transfer.', [], [], 400);
-if ($fromOwnerType === $toOwnerType && $fromOwnerId === $toOwnerId) sendResponse(false, 'New owner must be different from the current owner.', [], [], 400);
+$transfers = is_array($data['transfers'] ?? null) ? $data['transfers'] : null;
+if ($transfers === null) {
+    $transfers = [[
+        'allocation_id' => $data['allocation_id'] ?? 0,
+        'asset_type' => $data['asset_type'] ?? '',
+        'device_id' => $data['device_id'] ?? 0,
+        'sim_id' => $data['sim_id'] ?? 0,
+        'from_owner_type' => $data['from_owner_type'] ?? '',
+        'from_owner_id' => $data['from_owner_id'] ?? 0
+    ]];
+}
+if (count($transfers) === 0) {
+    sendResponse(false, 'Please select at least one asset to transfer.', [], [], 400);
+}
 
 $db = new Database();
 $conn = $db->getConnection();
-if (!$conn) sendResponse(false, 'Database connection failed.', [], [], 500);
+if (!$conn) {
+    sendResponse(false, 'Database connection failed.', [], [], 500);
+}
 
 $conn->begin_transaction();
-
 try {
-    // 1. Verify the stock_allocation exists and belongs to the stated from-owner
-    $allocCheck = $conn->prepare("
-        SELECT sa.id, sa.owner_type, sa.owner_id, sa.device_id, sa.sim_id,
-               sa.device_amount, sa.sim_amount, sa.total_amount, sa.amount_paid,
-               sa.pending_amount, sa.payment_status, sa.payment_mode,
-               sa.allocation_type, sa.allocation_date, sa.software, sa.notes
-        FROM stock_allocations sa
-        WHERE sa.id = ? FOR UPDATE
-    ");
-    $allocCheck->bind_param('i', $allocationId);
-    $allocCheck->execute();
-    $allocRow = $allocCheck->get_result()->fetch_assoc();
-    $allocCheck->close();
-
-    if (!$allocRow) throw new Exception('Allocation record not found.');
-    if ($allocRow['owner_type'] !== $fromOwnerType || (int)$allocRow['owner_id'] !== $fromOwnerId) {
-        throw new Exception('Allocation does not match the stated current owner.');
-    }
-    writeChangedFields($conn, $allocationId, 'Stock Transfer', $allocRow, [
-        'owner_type' => $toOwnerType,
-        'owner_id' => $toOwnerId,
-        'allocation_type' => $toOwnerType
-    ], $authUser);
-
-    // 2. Verify asset status is 'allocated'
-    if ($assetType === 'device') {
-        $assetCheck = $conn->prepare("SELECT id, status FROM devices WHERE id = ? AND deleted_at IS NULL FOR UPDATE");
-        $assetCheck->bind_param('i', $deviceId);
-        $assetCheck->execute();
-        $assetRow = $assetCheck->get_result()->fetch_assoc();
-        $assetCheck->close();
-        if (!$assetRow) throw new Exception('Device not found.');
-        if (strtolower($assetRow['status']) !== 'allocated') throw new Exception('This device is not currently allocated and cannot be transferred.');
-        if ((int)$allocRow['device_id'] !== $deviceId) throw new Exception('Device does not match the allocation record.');
-    } else {
-        $assetCheck = $conn->prepare("SELECT id, status FROM sims WHERE id = ? AND deleted_at IS NULL FOR UPDATE");
-        $assetCheck->bind_param('i', $simId);
-        $assetCheck->execute();
-        $assetRow = $assetCheck->get_result()->fetch_assoc();
-        $assetCheck->close();
-        if (!$assetRow) throw new Exception('SIM not found.');
-        if (strtolower($assetRow['status']) !== 'allocated') throw new Exception('This SIM is not currently allocated and cannot be transferred.');
-        if ((int)$allocRow['sim_id'] !== $simId) throw new Exception('SIM does not match the allocation record.');
-    }
-
-    // 3. Verify to-owner exists and is eligible
     if ($toOwnerType === 'dealer') {
-        $ownerCheck = $conn->prepare("SELECT id, dealer_name, installation_status FROM dealers WHERE id = ?");
-        $ownerCheck->bind_param('i', $toOwnerId);
-        $ownerCheck->execute();
-        $ownerRow = $ownerCheck->get_result()->fetch_assoc();
-        $ownerCheck->close();
-        if (!$ownerRow) throw new Exception('Target dealer not found.');
-        if ($ownerRow['installation_status'] === 'Not Willing') throw new Exception('Cannot transfer to a Not Willing dealer.');
-        $toOwnerName = $ownerRow['dealer_name'];
+        $ownerStmt = $conn->prepare('SELECT id, dealer_name, installation_status FROM dealers WHERE id = ?');
     } else {
-        $ownerCheck = $conn->prepare("SELECT id, technician_name FROM technicians WHERE id = ?");
-        $ownerCheck->bind_param('i', $toOwnerId);
-        $ownerCheck->execute();
-        $ownerRow = $ownerCheck->get_result()->fetch_assoc();
-        $ownerCheck->close();
-        if (!$ownerRow) throw new Exception('Target technician not found.');
-        $toOwnerName = $ownerRow['technician_name'];
+        $ownerStmt = $conn->prepare('SELECT id, technician_name AS dealer_name, NULL AS installation_status FROM technicians WHERE id = ?');
     }
-
-    // Get from-owner name for history
-    if ($fromOwnerType === 'dealer') {
-        $fnStmt = $conn->prepare("SELECT dealer_name FROM dealers WHERE id = ?");
-    } else {
-        $fnStmt = $conn->prepare("SELECT technician_name AS dealer_name FROM technicians WHERE id = ?");
+    $ownerStmt->bind_param('i', $toOwnerId);
+    $ownerStmt->execute();
+    $ownerRow = $ownerStmt->get_result()->fetch_assoc();
+    $ownerStmt->close();
+    if (!$ownerRow) {
+        throw new Exception('Target owner not found.');
     }
-    $fnStmt->bind_param('i', $fromOwnerId);
-    $fnStmt->execute();
-    $fnRow = $fnStmt->get_result()->fetch_assoc();
-    $fnStmt->close();
-    $fromOwnerName = $fnRow['dealer_name'] ?? 'Unknown';
+    if ($toOwnerType === 'dealer' && ($ownerRow['installation_status'] ?? '') === 'Not Willing') {
+        throw new Exception('Cannot transfer to a Not Willing dealer.');
+    }
+    $toOwnerName = $ownerRow['dealer_name'];
 
-    // 4. Update stock_allocations: change owner_type and owner_id, keep everything else
-    $updAlloc = $conn->prepare("
-        UPDATE stock_allocations
-        SET owner_type = ?, owner_id = ?, allocation_type = ?, updated_at = NOW()
-        WHERE id = ?
-    ");
-    $updAlloc->bind_param('sisi', $toOwnerType, $toOwnerId, $toOwnerType, $allocationId);
-    if (!$updAlloc->execute()) throw new Exception('Failed to update allocation owner: ' . $updAlloc->error);
-    $updAlloc->close();
+    $userId = (int) ($authUser['user_id'] ?? $authUser['id'] ?? 0);
+    $transferCount = 0;
 
-    // 5. Insert into stock_transfers (transfer history)
-    $userId = (int)($authUser['user_id'] ?? $authUser['id'] ?? 0);
-    $txDeviceId = ($assetType === 'device') ? $deviceId : null;
-    $txSimId    = ($assetType === 'sim')    ? $simId    : null;
+    foreach ($transfers as $transfer) {
+        $allocationId = (int) ($transfer['allocation_id'] ?? 0);
+        $assetType = trim((string) ($transfer['asset_type'] ?? ''));
+        $deviceId = (int) ($transfer['device_id'] ?? 0);
+        $simId = (int) ($transfer['sim_id'] ?? 0);
+        $fromOwnerType = trim((string) ($transfer['from_owner_type'] ?? ''));
+        $fromOwnerId = (int) ($transfer['from_owner_id'] ?? 0);
 
-    $histStmt = $conn->prepare("
-        INSERT INTO stock_transfers
-            (allocation_id, device_id, sim_id,
-             from_owner_type, from_owner_id, from_owner_name,
-             to_owner_type, to_owner_id, to_owner_name,
-             transfer_date, transferred_by_user_id,
-             previous_status, new_status, notes, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Allocated', 'Allocated', NULL, NOW())
-    ");
-    $prevStatus = 'Allocated';
-    $newStatus  = 'Allocated';
-    $histStmt->bind_param(
-        'iiisississi',
-        $allocationId, $txDeviceId, $txSimId,
-        $fromOwnerType, $fromOwnerId, $fromOwnerName,
-        $toOwnerType, $toOwnerId, $toOwnerName,
-        $transferDate, $userId
-    );
-    if (!$histStmt->execute()) throw new Exception('Failed to record transfer history: ' . $histStmt->error);
-    $histStmt->close();
+        if ($allocationId <= 0 || !in_array($assetType, ['device', 'sim'], true)) {
+            throw new Exception('Invalid asset in the transfer list.');
+        }
+        if (!in_array($fromOwnerType, ['dealer', 'technician'], true) || $fromOwnerId <= 0) {
+            throw new Exception('Invalid current owner in the transfer list.');
+        }
+        if ($fromOwnerType === $toOwnerType && $fromOwnerId === $toOwnerId) {
+            throw new Exception('New owner must be different from the current owner.');
+        }
+
+        $allocStmt = $conn->prepare("
+            SELECT id, owner_type, owner_id, device_id, sim_id,
+                   device_amount, sim_amount, total_amount, amount_paid,
+                   pending_amount, payment_status, payment_mode,
+                   allocation_type, allocation_date, software, notes
+            FROM stock_allocations
+            WHERE id = ? FOR UPDATE
+        ");
+        $allocStmt->bind_param('i', $allocationId);
+        $allocStmt->execute();
+        $allocRow = $allocStmt->get_result()->fetch_assoc();
+        $allocStmt->close();
+        if (!$allocRow) {
+            throw new Exception('Allocation record not found.');
+        }
+        if ($allocRow['owner_type'] !== $fromOwnerType || (int) $allocRow['owner_id'] !== $fromOwnerId) {
+            throw new Exception('Allocation does not match the stated current owner.');
+        }
+
+        if ($assetType === 'device') {
+            if ($deviceId <= 0 || (int) $allocRow['device_id'] !== $deviceId) {
+                throw new Exception('Device does not match the allocation record.');
+            }
+            $assetStmt = $conn->prepare('SELECT id, status FROM devices WHERE id = ? AND deleted_at IS NULL FOR UPDATE');
+            $assetStmt->bind_param('i', $deviceId);
+            $assetStmt->execute();
+            $assetRow = $assetStmt->get_result()->fetch_assoc();
+            $assetStmt->close();
+            $txDeviceId = $deviceId;
+            $txSimId = null;
+        } else {
+            if ($simId <= 0 || (int) $allocRow['sim_id'] !== $simId) {
+                throw new Exception('SIM does not match the allocation record.');
+            }
+            $assetStmt = $conn->prepare('SELECT id, status FROM sims WHERE id = ? AND deleted_at IS NULL FOR UPDATE');
+            $assetStmt->bind_param('i', $simId);
+            $assetStmt->execute();
+            $assetRow = $assetStmt->get_result()->fetch_assoc();
+            $assetStmt->close();
+            $txDeviceId = null;
+            $txSimId = $simId;
+        }
+        if (!$assetRow || strtolower((string) $assetRow['status']) !== 'allocated') {
+            throw new Exception('One selected asset is not currently allocated and cannot be transferred.');
+        }
+
+        writeChangedFields($conn, $allocationId, 'Stock Transfer', $allocRow, [
+            'owner_type' => $toOwnerType,
+            'owner_id' => $toOwnerId,
+            'allocation_type' => $toOwnerType
+        ], $authUser);
+
+        $updateStmt = $conn->prepare("
+            UPDATE stock_allocations
+            SET owner_type = ?, owner_id = ?, allocation_type = ?, updated_at = NOW()
+            WHERE id = ?
+        ");
+        $updateStmt->bind_param('sisi', $toOwnerType, $toOwnerId, $toOwnerType, $allocationId);
+        if (!$updateStmt->execute()) {
+            throw new Exception('Failed to update allocation owner: ' . $updateStmt->error);
+        }
+        $updateStmt->close();
+
+        if ($fromOwnerType === 'dealer') {
+            $fromStmt = $conn->prepare('SELECT dealer_name FROM dealers WHERE id = ?');
+        } else {
+            $fromStmt = $conn->prepare('SELECT technician_name AS dealer_name FROM technicians WHERE id = ?');
+        }
+        $fromStmt->bind_param('i', $fromOwnerId);
+        $fromStmt->execute();
+        $fromRow = $fromStmt->get_result()->fetch_assoc();
+        $fromStmt->close();
+        $fromOwnerName = $fromRow['dealer_name'] ?? 'Unknown';
+
+        $historyStmt = $conn->prepare("
+            INSERT INTO stock_transfers
+                (allocation_id, device_id, sim_id,
+                 from_owner_type, from_owner_id, from_owner_name,
+                 to_owner_type, to_owner_id, to_owner_name,
+                 transfer_date, transferred_by_user_id,
+                 previous_status, new_status, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Allocated', 'Allocated', NULL, NOW())
+        ");
+        $historyStmt->bind_param(
+            'iiisississi',
+            $allocationId,
+            $txDeviceId,
+            $txSimId,
+            $fromOwnerType,
+            $fromOwnerId,
+            $fromOwnerName,
+            $toOwnerType,
+            $toOwnerId,
+            $toOwnerName,
+            $transferDate,
+            $userId
+        );
+        if (!$historyStmt->execute()) {
+            throw new Exception('Failed to record transfer history: ' . $historyStmt->error);
+        }
+        $historyStmt->close();
+        $transferCount++;
+    }
 
     $conn->commit();
     $conn->close();
-
-    sendResponse(true, 'Stock transferred successfully.', [
-        'from_owner' => $fromOwnerName,
-        'to_owner'   => $toOwnerName,
-        'asset_type' => $assetType
+    sendResponse(true, $transferCount === 1 ? 'Stock transferred successfully.' : "{$transferCount} stock transfers completed successfully.", [
+        'transfer_count' => $transferCount,
+        'to_owner' => $toOwnerName
     ]);
-
-} catch (Exception $e) {
+} catch (Throwable $error) {
     $conn->rollback();
     $conn->close();
-    sendResponse(false, $e->getMessage(), [], [], 400);
+    sendResponse(false, $error->getMessage(), [], [], 400);
 }
 ?>

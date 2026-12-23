@@ -240,6 +240,7 @@ function crmClosureSnapshot(array $data): array {
         'device_count' => (int) ($data['device_count'] ?? 0),
         'amount' => $data['amount'] ?? null,
         'amount_status' => $data['amount_status'] ?? null,
+        'amount_paid' => $data['amount_paid'] ?? 0,
         'app_name' => $data['app_name'] ?? null,
         'submission_status' => $data['submission_status'] ?? null,
         'customer_id' => isset($data['customer_id']) ? (int) $data['customer_id'] : null,

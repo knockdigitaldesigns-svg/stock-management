@@ -378,6 +378,7 @@ CREATE TABLE IF NOT EXISTS crm_lead_closure_forms (
     device_count INT UNSIGNED NOT NULL DEFAULT 0,
     amount DECIMAL(12,2) DEFAULT NULL,
     amount_status VARCHAR(50) DEFAULT NULL,
+    amount_paid DECIMAL(12,2) NOT NULL DEFAULT 0.00,
     app_name VARCHAR(100) DEFAULT NULL,
     submission_status ENUM('Draft', 'Submitted', 'Pending Approval', 'Approved', 'Rejected') NOT NULL DEFAULT 'Draft',
     submitted_by_user_id INT DEFAULT NULL,

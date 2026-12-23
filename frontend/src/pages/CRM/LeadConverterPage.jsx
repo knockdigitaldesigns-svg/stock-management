@@ -22,7 +22,8 @@ const emptyForm = {
     device_count: '1',
     sale_amount_id: '',
     amount: '',
-    amount_status: ''
+    amount_status: '',
+    amount_paid: ''
 };
 const emptyCustomerLookup = { status: 'idle', username: '', usernames: [], conflict: false, message: '' };
 
@@ -110,7 +111,8 @@ const LeadConverterPage = () => {
             device_count: String(deviceCount),
             sale_amount_id: selectedPrice ? String(selectedPrice.id) : '',
             amount: selectedPrice ? String(Number(selectedPrice.amount) * deviceCount) : '',
-            amount_status: lead.amount_status || ''
+            amount_status: lead.amount_status || '',
+            amount_paid: lead.amount_paid ? String(lead.amount_paid) : ''
         });
         setCustomerLookup(emptyCustomerLookup);
         setMessage('');
@@ -386,7 +388,9 @@ const LeadConverterPage = () => {
                             <input
                                 className="form-control"
                                 required
-                                maxLength={Number(form.device_count) > 1 ? 50 : 30}
+                                maxLength={Number(form.device_count) > 1
+                                    ? Math.max(10, Number(form.device_count) * 11 - 1)
+                                    : 10}
                                 value={form.vehicle_number}
                                 onChange={(event) => setForm((old) => ({ ...old, vehicle_number: event.target.value.toUpperCase() }))}
                                 placeholder={Number(form.device_count) > 1 ? 'Example: TN83HD7365, TN92CJ3728' : ''}
@@ -485,8 +489,47 @@ const LeadConverterPage = () => {
                         </label>
                         <label className="form-group">
                             <span>Amount Status <b>*</b></span>
-                            <input className="form-control" required maxLength="50" value={form.amount_status} onChange={(event) => setForm((old) => ({ ...old, amount_status: event.target.value }))} />
+                            <select
+                                className="form-control"
+                                required
+                                value={form.amount_status}
+                                onChange={(event) => {
+                                    const amountStatus = event.target.value;
+                                    setForm((old) => ({
+                                        ...old,
+                                        amount_status: amountStatus,
+                                        amount_paid: amountStatus === 'Paid'
+                                            ? old.amount
+                                            : amountStatus === 'Not Paid'
+                                                ? '0'
+                                                : old.amount_paid
+                                    }));
+                                }}
+                            >
+                                <option value="">Select payment status</option>
+                                <option value="Paid">Paid</option>
+                                <option value="Not Paid">Not Paid</option>
+                                <option value="Partially Paid">Partially Paid</option>
+                            </select>
                         </label>
+                        {form.amount_status === 'Partially Paid' && (
+                            <label className="form-group">
+                                <span>Amount Paid <b>*</b></span>
+                                <input
+                                    className="form-control"
+                                    type="number"
+                                    min="0.01"
+                                    max={form.amount || undefined}
+                                    step="0.01"
+                                    required
+                                    value={form.amount_paid}
+                                    onChange={(event) => setForm((old) => ({
+                                        ...old,
+                                        amount_paid: event.target.value
+                                    }))}
+                                />
+                            </label>
+                        )}
                         <div className="form-actions">
                             <button type="button" className="btn btn-outline" onClick={() => setSelectedLead(null)}>Cancel</button>
                             <button type="submit" className="btn btn-primary" disabled={saving || customerLookup.conflict || customerLookup.status === 'loading' || platforms.length === 0 || !form.sale_amount_id}>

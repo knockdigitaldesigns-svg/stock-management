@@ -19,10 +19,14 @@ if (!is_object($data)) {
 }
 
 $closureId = filter_var($data->closure_id ?? null, FILTER_VALIDATE_INT);
+$unassign = filter_var($data->unassign ?? false, FILTER_VALIDATE_BOOLEAN);
 $personType = trim((string) ($data->installation_person_type ?? ''));
 $personId = filter_var($data->installation_person_id ?? null, FILTER_VALIDATE_INT);
 $personUserId = filter_var($data->installation_person_user_id ?? null, FILTER_VALIDATE_INT);
-if ($closureId === false || $closureId <= 0 || $personId === false || $personUserId === false || $personType === '') {
+if ($closureId === false || $closureId <= 0) {
+    sendResponse(false, 'Select a valid installation assignment.', [], [], 400);
+}
+if (!$unassign && ($personId === false || $personUserId === false || $personType === '')) {
     sendResponse(false, 'Select a valid installation and installer account.', [], [], 400);
 }
 
@@ -62,14 +66,12 @@ try {
     if (!$closure) {
         throw new DomainException('Active installation assignment was not found.');
     }
-    $assigneeChanged = $closure['installation_person_type'] !== $personType ||
+    $assigneeChanged = $unassign ||
+        $closure['installation_person_type'] !== $personType ||
         (int) $closure['installation_person_id'] !== (int) $personId ||
         (int) $closure['installation_person_user_id'] !== (int) $personUserId;
-    if ($assigneeChanged && $closure['submission_status'] !== 'Approved') {
-        throw new DomainException('An installation cannot be reassigned after it has started. You can still update its priority and deadline.');
-    }
 
-    if ($assigneeChanged) {
+    if ($assigneeChanged && !$unassign) {
         crmClosureValidateInstaller(
             $conn,
             $personType,
@@ -91,27 +93,45 @@ try {
     }
 
     $oldSnapshot = crmClosureSnapshot($closure);
-    $update = $assigneeChanged
+    $update = $unassign
         ? $conn->prepare(
+            "UPDATE crm_lead_closure_forms
+             SET submission_status = 'Pending Approval',
+                 installation_person_type = NULL,
+                 installation_person_id = NULL,
+                 installation_person_user_id = NULL,
+                 installation_assigned_by_user_id = NULL,
+                 installation_assigned_at = NULL,
+                 approved_by_user_id = NULL,
+                 approved_at = NULL,
+                 reviewed_by_user_id = NULL,
+                 reviewed_at = NULL,
+                 rejection_reason = NULL
+             WHERE id = ? AND submission_status IN ('Approved', 'Installation In Progress')"
+        )
+        : ($assigneeChanged
+            ? $conn->prepare(
             "UPDATE crm_lead_closure_forms
              SET installation_person_type = ?, installation_person_id = ?,
                  installation_person_user_id = ?, installation_assigned_by_user_id = ?,
                  installation_assigned_at = CURRENT_TIMESTAMP,
                  installation_priority = ?, installation_due_at = ?
-             WHERE id = ? AND submission_status = 'Approved' AND customer_id IS NULL"
+             WHERE id = ? AND submission_status IN ('Approved', 'Installation In Progress')"
         )
-        : $conn->prepare(
+            : $conn->prepare(
             "UPDATE crm_lead_closure_forms
              SET installation_priority = ?, installation_due_at = ?
              WHERE id = ? AND (
                  submission_status = 'Installation In Progress'
                  OR (submission_status = 'Approved' AND customer_id IS NULL)
              )"
-        );
+        ));
     if (!$update) {
         throw new RuntimeException('Unable to prepare installation assignment update: ' . $conn->error);
     }
-    if ($assigneeChanged) {
+    if ($unassign) {
+        $update->bind_param('i', $closureId);
+    } elseif ($assigneeChanged) {
         $priority = $schedule['priority'];
         $dueAt = $schedule['due_at'];
         $update->bind_param(
@@ -143,7 +163,14 @@ try {
     $newSnapshot = $oldSnapshot;
     $newSnapshot['installation_priority'] = $schedule['priority'];
     $newSnapshot['installation_due_at'] = $schedule['due_at'];
-    if ($assigneeChanged) {
+    if ($unassign) {
+        $newSnapshot['installation_person_type'] = null;
+        $newSnapshot['installation_person_id'] = null;
+        $newSnapshot['installation_person_user_id'] = null;
+        $newSnapshot['installation_assigned_by_user_id'] = null;
+        $newSnapshot['installation_assigned_at'] = null;
+        $newSnapshot['submission_status'] = 'Pending Approval';
+    } elseif ($assigneeChanged) {
         $newSnapshot['installation_person_type'] = $personType;
         $newSnapshot['installation_person_id'] = (int) $personId;
         $newSnapshot['installation_person_user_id'] = (int) $personUserId;
@@ -165,7 +192,9 @@ try {
     crmClosureWriteHistory(
         $conn,
         (int) $closure['lead_id'],
-        $assigneeChanged ? 'Installation Reassigned' : 'Installation Schedule Updated',
+        $unassign
+            ? 'Installation Unassigned'
+            : ($assigneeChanged ? 'Installation Reassigned' : 'Installation Schedule Updated'),
         $oldSnapshot,
         ['closure_id' => $closureId] + $newSnapshot,
         $currentUser
@@ -175,24 +204,42 @@ try {
     $deadlineText = $schedule['due_at']
         ? (new DateTimeImmutable($schedule['due_at'], new DateTimeZone('Asia/Kolkata')))->format('d M Y, h:i A')
         : 'No completion deadline set';
-    crmClosureNotify(
-        $conn,
-        $newUserId,
-        $assigneeChanged ? 'Installation assigned' : 'Installation priority/deadline updated',
-        'Installation work for ' . $closure['lead_name'] .
-            ($assigneeChanged ? ' has been assigned to you.' : ' priority/deadline has been updated.') .
-            ' Priority: ' . $schedule['priority'] . '. Complete by: ' . $deadlineText . '.',
-        'crm_installation',
-        $closureId,
-        $schedule['priority']
-    );
+    if (!$unassign) {
+        crmClosureNotify(
+            $conn,
+            $newUserId,
+            $assigneeChanged ? 'Installation assigned' : 'Installation priority/deadline updated',
+            'Installation work for ' . $closure['lead_name'] .
+                ($assigneeChanged ? ' has been assigned to you.' : ' priority/deadline has been updated.') .
+                ' Priority: ' . $schedule['priority'] . '. Complete by: ' . $deadlineText . '.',
+            'crm_installation',
+            $closureId,
+            $schedule['priority']
+        );
+    }
+    if ($unassign) {
+        $leadFollowupUserId = (int) ($closure['assigned_user_id'] ?? 0);
+        if ($leadFollowupUserId > 0) {
+            crmClosureNotify(
+                $conn,
+                $leadFollowupUserId,
+                'Installation unassigned',
+                'Installation work for ' . $closure['lead_name'] .
+                    ' has been unassigned and the conversion submission is back in Pending Approval.',
+                'crm_installation',
+                $closureId,
+                'High'
+            );
+        }
+    }
     $oldUserId = (int) ($closure['installation_person_user_id'] ?? 0);
-    if ($assigneeChanged && $oldUserId > 0 && $oldUserId !== $newUserId) {
+    if (!$unassign && $assigneeChanged && $oldUserId > 0 && $oldUserId !== $newUserId) {
         crmClosureNotify(
             $conn,
             $oldUserId,
-            'Installation reassigned',
-            'Installation work for ' . $closure['lead_name'] . ' has been reassigned.',
+            $unassign ? 'Installation unassigned' : 'Installation reassigned',
+            'Installation work for ' . $closure['lead_name'] .
+                ($unassign ? ' has been unassigned.' : ' has been reassigned.'),
             'crm_installation',
             $closureId
         );
@@ -202,9 +249,11 @@ try {
         throw new RuntimeException('Unable to commit installation assignment update: ' . $conn->error);
     }
     $conn->close();
-    sendResponse(true, $assigneeChanged
-        ? 'Installation reassigned successfully.'
-        : 'Installation priority and deadline updated successfully.');
+    sendResponse(true, $unassign
+        ? 'Installation unassigned successfully.'
+        : ($assigneeChanged
+            ? 'Installation reassigned successfully.'
+            : 'Installation priority and deadline updated successfully.'));
 } catch (DomainException $e) {
     $conn->rollback();
     $conn->close();

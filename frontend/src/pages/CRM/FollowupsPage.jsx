@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Clock3, RefreshCw, FileCheck2, Eye } from 'lucide-react';
+import { Clock3, RefreshCw, FileCheck2, Eye } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
@@ -50,7 +50,6 @@ const FollowupsPage = () => {
     const [selectedLead, setSelectedLead] = useState(null);
     const [loading, setLoading] = useState(true);
     const [filterOptionsLoading, setFilterOptionsLoading] = useState(true);
-    const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
     const [message, setMessage] = useState('');
     const {
@@ -161,28 +160,6 @@ const FollowupsPage = () => {
         setError('');
         setLoading(true);
         loadFollowups();
-    };
-
-    const completeFollowup = async (item) => {
-        if (saving) return;
-        setSaving(true);
-        setError('');
-        setMessage('');
-        try {
-            const response = await api.post('/crm_followups/complete.php', { id: Number(item.id) });
-            if (!response.data?.success) {
-                setError(response.data?.message || 'Unable to complete follow-up.');
-                return;
-            }
-            window.dispatchEvent(new Event('crm:lead-updated'));
-            setMessage(response.data.message || 'Follow-up marked completed.');
-            setLoading(true);
-            await loadFollowups();
-        } catch (err) {
-            setError(err.response?.data?.message || 'Unable to complete follow-up.');
-        } finally {
-            setSaving(false);
-        }
     };
 
     const onFollowupSaved = async (successMessage) => {
@@ -421,11 +398,6 @@ const FollowupsPage = () => {
                                                 <Link className="followup-action-btn" to="/crm/lead-converter" state={{ leadId: Number(item.lead_id) }} aria-label={`Convert ${item.lead_name}`}>
                                                     <FileCheck2 size={15} /> Convert
                                                 </Link>
-                                            )}
-                                            {!item.completed_at && canEdit && (
-                                                <button type="button" className="followup-action-icon" onClick={() => completeFollowup(item)} disabled={saving} title="Mark completed" aria-label={`Mark follow-up for ${item.lead_name} completed`}>
-                                                    <Check size={17} />
-                                                </button>
                                             )}
                                             {canView && (
                                                 <button
