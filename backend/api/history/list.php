@@ -149,9 +149,44 @@ if ($search !== '') {
 }
 foreach (['module', 'action'] as $filter) {
     if (trim((string) ($_GET[$filter] ?? '')) !== '') {
-        $where[] = "h.{$filter} = ?";
-        $params[] = trim((string) $_GET[$filter]);
-        $types .= 's';
+        $value = trim((string) $_GET[$filter]);
+        if ($filter === 'module') {
+            $moduleAliases = [
+                'Renewals' => ['Renewal'],
+                'Renewal Follow-ups' => ['Renewal Follow-up'],
+                'Renewal Statuses' => ['Renewal Follow-up Status'],
+                'Customer Details' => ['Customer', 'Customer Vehicle Details', 'Customer Installation', 'Customer Payment', 'Customer Cash Collection'],
+                'Stock Management' => ['Stock Allocation', 'Stock Allocation Payment'],
+                'Dealer' => ['Dealer'],
+                'Technician' => ['Technician'],
+                'User' => ['User'],
+                'Users' => ['User'],
+                'Roles' => ['Role', 'Role Permissions'],
+                'Settings' => ['Platform', 'Payment Mode', 'Device Type', 'Device Alert', 'Vehicle Type', 'SIM Type', 'SIM Validity', 'Sale Amount', 'Lead Closure', 'Attendance Settings'],
+                'Payment Modes' => ['Payment Mode'],
+                'Platform' => ['Platform'],
+                'Device Types' => ['Device Type'],
+                'Vehicle Types' => ['Vehicle Type'],
+                'SIM Validities' => ['SIM Validity'],
+                'Lead Closures' => ['Lead Closure'],
+                'Sale Amounts' => ['Sale Amount'],
+                'Support' => ['Support Ticket', 'Support Question'],
+                'CRM' => ['CRM Lead', 'CRM Lead Follow-up', 'CRM Lead Workflow', 'CRM Lead Closure', 'CRM Lead Status', 'CRM Lead Stage', 'CRM Pipeline', 'CRM Campaign', 'CRM Installation'],
+                'History' => ['History'],
+                'Attendance' => ['Attendance Settings']
+            ];
+            $matchedModules = $moduleAliases[$value] ?? [$value];
+            $placeholders = implode(', ', array_fill(0, count($matchedModules), '?'));
+            $where[] = "h.module IN ({$placeholders})";
+            foreach ($matchedModules as $matchedModule) {
+                $params[] = $matchedModule;
+                $types .= 's';
+            }
+        } else {
+            $where[] = "h.{$filter} = ?";
+            $params[] = $value;
+            $types .= 's';
+        }
     }
 }
 if (!empty($_GET['date_from'])) {
@@ -353,6 +388,73 @@ $history = array_values($groups);
 $modules = [];
 $moduleResult = $conn->query('SELECT DISTINCT module FROM history ORDER BY module');
 while ($moduleResult && ($row = $moduleResult->fetch_assoc())) $modules[] = $row['module'];
+$softwareModules = [
+    'Dashboard',
+    'Device Maintenance',
+    'SIM Maintenance',
+    'Inward Reports',
+    'Dealer',
+    'Dealer SIM Activation',
+    'Technician',
+    'Outward Reports',
+    'Installation Persons',
+    'Stock Management',
+    'Stock Transfer',
+    'Device Alert',
+    'Courier',
+    'Customer Details',
+    'Customer Vehicle Details',
+    'Customer Installation',
+    'Customer Payment',
+    'Customer Cash Collection',
+    'Customer Reports',
+    'Renewals',
+    'Renewal',
+    'Renewal Follow-ups',
+    'Renewal Follow-up',
+    'Renewal Follow-up Status',
+    'Renewal Statuses',
+    'SIM Lifecycle',
+    'Verification',
+    'Renewal Verification',
+    'My Verification Requests',
+    'CRM',
+    'CRM Lead',
+    'CRM Lead Follow-up',
+    'CRM Lead Workflow',
+    'CRM Lead Closure',
+    'CRM Lead Status',
+    'CRM Lead Stage',
+    'CRM Pipeline',
+    'CRM Campaign',
+    'Support',
+    'Support Ticket',
+    'Support Question',
+    'Attendance',
+    'Employee Working Reports',
+    'History',
+    'Settings',
+    'Users',
+    'Roles',
+    'Role Permissions',
+    'Payment Modes',
+    'Platform',
+    'Device Types',
+    'Vehicle Types',
+    'SIM Validities',
+    'Lead Closures',
+    'Sale Amounts',
+    'Transaction ID Lookup',
+    'Attendance Settings'
+];
+$moduleSet = [];
+foreach (array_merge($softwareModules, $modules) as $module) {
+    $module = trim((string) $module);
+    if ($module === '') continue;
+    $moduleSet[$module] = true;
+}
+ksort($moduleSet, SORT_NATURAL | SORT_FLAG_CASE);
+$modules = array_keys($moduleSet);
 $users = [];
 $userResult = $conn->query("SELECT id, username FROM users WHERE status = 'active' ORDER BY username ASC");
 while ($userResult && ($row = $userResult->fetch_assoc())) $users[] = ['id' => (int) $row['id'], 'username' => $row['username']];

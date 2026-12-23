@@ -137,7 +137,9 @@ const RenewalsPage = () => {
         payment_date: '',
         transaction_id: ''
     });
+    const [oldRenewalTransactionError, setOldRenewalTransactionError] = useState('');
     const handledResubmissionRef = useRef('');
+    const handledRenewalEditRef = useRef('');
 
     useEffect(() => {
         if (!canManageRenewalAssignments) return undefined;
@@ -321,6 +323,15 @@ const RenewalsPage = () => {
         handledResubmissionRef.current = key;
         navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
         openRenewalResubmission(resubmission);
+    }, [location.state, location.pathname, location.search, navigate]);
+
+    useEffect(() => {
+        const renewalEditId = Number(location.state?.renewalEditId || 0);
+        if (!renewalEditId) return;
+        if (handledRenewalEditRef.current === String(renewalEditId)) return;
+        handledRenewalEditRef.current = String(renewalEditId);
+        navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+        openEdit({ id: renewalEditId });
     }, [location.state, location.pathname, location.search, navigate]);
 
     useEffect(() => { load(1, filters); }, [filters.search, filters.customer_id, filters.assigned_user_id, filters.date_from, filters.date_to, filters.validity, filters.status]);
@@ -693,6 +704,7 @@ const RenewalsPage = () => {
         setPaymentEntries([]);
         setCloseOldRenewalPayment(false);
         setOldRenewalPayment({ amount_paid: '', payment_mode: '', payment_date: '', transaction_id: '' });
+        setOldRenewalTransactionError('');
     };
     const updatePaymentEntry = (index, key, value) => {
         setPaymentEntries((current) => current.map((entry, entryIndex) => {
@@ -717,8 +729,21 @@ const RenewalsPage = () => {
     const lookupSharedRenewalTransaction = async (index) => {
         const entry = paymentEntries[index];
         const transactionId = String(entry?.transaction_id || '');
-        if (entry?.transaction_type !== 'shared_existing' || !/^[0-9]{6}$/.test(transactionId)) return;
+        if (!/^[0-9]{6}$/.test(transactionId)) return;
         try {
+            if (entry?.transaction_type === 'shared_new') {
+                const response = await api.get('/renewals/check_transaction_id.php', {
+                    params: { transaction_id: transactionId }
+                });
+                const available = response.data?.data?.available !== false;
+                setPaymentEntries((current) => current.map((item, entryIndex) => (
+                    entryIndex === index
+                        ? { ...item, lookup: null, lookup_error: available ? '' : 'Transaction ID is already in use.' }
+                        : item
+                )));
+                return;
+            }
+            if (entry?.transaction_type !== 'shared_existing') return;
             const response = await api.get('/renewals/lookup_transaction.php', {
                 params: {
                     transaction_id: transactionId,
@@ -737,6 +762,23 @@ const RenewalsPage = () => {
                     ? { ...item, lookup: null, lookup_error: error.response?.data?.message || error.message || 'Unable to look up this transaction.' }
                     : item
             )));
+        }
+    };
+    const checkOldRenewalTransaction = async () => {
+        const transactionId = String(oldRenewalPayment.transaction_id || '');
+        if (!/^[0-9]{6}$/.test(transactionId)) {
+            setOldRenewalTransactionError(transactionId ? 'Transaction ID must contain exactly 6 digits.' : '');
+            return;
+        }
+        try {
+            const response = await api.get('/renewals/check_transaction_id.php', {
+                params: { transaction_id: transactionId }
+            });
+            setOldRenewalTransactionError(
+                response.data?.data?.available === false ? 'Transaction ID is already in use.' : ''
+            );
+        } catch (error) {
+            setOldRenewalTransactionError(error.response?.data?.message || 'Unable to verify this Transaction ID.');
         }
     };
     const updateDetail = (key, value) => setSelected((current) => ({ ...current, [key]: value }));
@@ -811,6 +853,10 @@ const RenewalsPage = () => {
                     }
                     if (entryAmount > originalAmount) {
                         showGlobalError(`Payment entry ${index + 1} cannot exceed the original transaction amount.`);
+                        return;
+                    }
+                    if (entry.lookup_error) {
+                        showGlobalError(entry.lookup_error);
                         return;
                     }
                 }
@@ -898,6 +944,10 @@ const RenewalsPage = () => {
     };
     const recordOldRenewalPayment = async () => {
         if (!selected) return;
+        if (oldRenewalTransactionError) {
+            showGlobalError(oldRenewalTransactionError);
+            return;
+        }
         const outstanding = Number(selected.total_amount_pending || 0);
         const amount = Number(oldRenewalPayment.amount_paid);
         if (!Number.isFinite(amount) || amount <= 0) {
@@ -1390,7 +1440,24 @@ const RenewalsPage = () => {
                     <Field label="Amount to Pay *"><input className="form-control" type="number" min="0.01" max={oldRenewalPending} step="0.01" value={oldRenewalPayment.amount_paid} onChange={(event) => setOldRenewalPayment({ ...oldRenewalPayment, amount_paid: event.target.value })} /><small>Outstanding after payment: ₹{oldRenewalRemaining.toFixed(2)}</small></Field>
                     <Field label="Payment Mode *"><select className="form-control" value={oldRenewalPayment.payment_mode} onChange={(event) => setOldRenewalPayment({ ...oldRenewalPayment, payment_mode: event.target.value })}><option value="">Select mode</option>{PAYMENT_MODES.map((mode) => <option key={mode} value={mode}>{mode}</option>)}</select></Field>
                     <Field label="Payment Date *"><DateInput className="form-control" value={oldRenewalPayment.payment_date} onChange={(value) => setOldRenewalPayment({ ...oldRenewalPayment, payment_date: value })} allowFuture /></Field>
-                    <Field label={`Transaction ID${oldRenewalPayment.payment_mode !== 'Cash' ? ' *' : ''}`}><input className="form-control" type="text" inputMode="numeric" maxLength={6} pattern="[0-9]{6}" value={oldRenewalPayment.transaction_id} onChange={(event) => setOldRenewalPayment({ ...oldRenewalPayment, transaction_id: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></Field>
+                    <Field label={`Transaction ID${oldRenewalPayment.payment_mode !== 'Cash' ? ' *' : ''}`}>
+                        <input
+                            className="form-control"
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={6}
+                            pattern="[0-9]{6}"
+                            value={oldRenewalPayment.transaction_id}
+                            onChange={(event) => {
+                                setOldRenewalPayment({ ...oldRenewalPayment, transaction_id: event.target.value.replace(/\D/g, '').slice(0, 6) });
+                                setOldRenewalTransactionError('');
+                            }}
+                            onBlur={checkOldRenewalTransaction}
+                        />
+                        {oldRenewalTransactionError && (
+                            <small style={{ color: '#dc2626' }}>{oldRenewalTransactionError}</small>
+                        )}
+                    </Field>
                     <div style={{ display: 'flex', alignItems: 'flex-end' }}><button className="btn btn-primary" type="button" disabled={saving} onClick={recordOldRenewalPayment}>{saving ? 'Submitting...' : 'Submit Old Payment for Verification'}</button></div>
                 </ModalGrid>}
             </ModalSection>
