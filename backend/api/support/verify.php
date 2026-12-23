@@ -57,7 +57,7 @@ if (count($valid) === 0) {
 }
 if (count($valid) > 1) {
     $conn->close();
-    sendResponse(false, 'Customer verification is ambiguous. Please provide one unique identifier.', [], [], 409);
+    sendResponse(false, 'This customer has multiple vehicles. Kindly add Vehicle No or IMEI No to verify.', [], [], 409);
 }
 $row = $valid[0];
 $ticket = null;

@@ -107,9 +107,8 @@ if ($method === 'POST') {
                      LEFT JOIN roles r ON r.id = u.role_id
                      WHERE u.id = ?
                        AND LOWER(COALESCE(u.status, 'active')) = 'active'
-                       AND LOWER(COALESCE(r.status, 'active')) = 'active'
                        AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', ''))
-                           NOT IN ('superadmin', 'admin', 'dealer', 'technician')
+                           NOT IN ('dealer', 'technician')
                        AND NOT EXISTS (SELECT 1 FROM dealers d WHERE d.user_id = u.id)
                        AND NOT EXISTS (SELECT 1 FROM technicians t WHERE t.user_id = u.id)
                      LIMIT 1"
@@ -160,9 +159,8 @@ if ($method === 'POST') {
                  LEFT JOIN roles r ON r.id = u.role_id
                  WHERE u.id = ?
                    AND LOWER(COALESCE(u.status, 'active')) = 'active'
-                   AND LOWER(COALESCE(r.status, 'active')) = 'active'
                    AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', ''))
-                       NOT IN ('superadmin', 'admin', 'dealer', 'technician')
+                       NOT IN ('dealer', 'technician')
                    AND NOT EXISTS (SELECT 1 FROM dealers d WHERE d.user_id = u.id)
                    AND NOT EXISTS (SELECT 1 FROM technicians t WHERE t.user_id = u.id)
                  LIMIT 1"
@@ -219,9 +217,8 @@ if ($assignedTo > 0) {
          LEFT JOIN roles r ON r.id = u.role_id
          WHERE u.id = ?
            AND LOWER(COALESCE(u.status, 'active')) = 'active'
-           AND LOWER(COALESCE(r.status, 'active')) = 'active'
            AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', ''))
-               NOT IN ('superadmin', 'admin', 'dealer', 'technician')
+               NOT IN ('dealer', 'technician')
            AND NOT EXISTS (SELECT 1 FROM dealers d WHERE d.user_id = u.id)
            AND NOT EXISTS (SELECT 1 FROM technicians t WHERE t.user_id = u.id)
          LIMIT 1"

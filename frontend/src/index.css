@@ -215,6 +215,18 @@ a {
   box-shadow: 0 0 0 3px rgba(6, 182, 212, 0.18);
 }
 
+/* Hide native number-input steppers across the whole application. */
+input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 select.form-control {
   max-width: 100%;
   text-overflow: ellipsis;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Clock3, Eye, RefreshCw, Users } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import Modal from '../../components/Modal/Modal';
 import Pagination from '../../components/Pagination/Pagination';
@@ -19,6 +19,7 @@ const emptySummary = { Today: 0, Upcoming: 0, Overdue: 0, Completed: 0 };
 
 const RenewalFollowupsPage = () => {
     const { hasPermission } = useAuth();
+    const navigate = useNavigate();
     const [renewals, setRenewals] = useState([]);
     const [statuses, setStatuses] = useState([]);
     const [search, setSearch] = useState('');
@@ -195,8 +196,15 @@ const RenewalFollowupsPage = () => {
             if (!response.data?.success) {
                 throw new Error(response.data?.message || 'Unable to save renewal follow-up.');
             }
+            const renewalId = Number(followupRenewal.renewal_id);
             setFollowupRenewal(null);
             setMessage(response.data.message || 'Renewal follow-up saved.');
+            if (isResolvedStatus) {
+                navigate('/customer-management/renewals', {
+                    state: { renewalEditId: renewalId }
+                });
+                return;
+            }
             setLoading(true);
             await loadRenewals(page);
         } catch (err) {

@@ -138,6 +138,7 @@ const RenewalsPage = () => {
         transaction_id: ''
     });
     const handledResubmissionRef = useRef('');
+    const handledRenewalEditRef = useRef('');
 
     useEffect(() => {
         if (!canManageRenewalAssignments) return undefined;
@@ -321,6 +322,15 @@ const RenewalsPage = () => {
         handledResubmissionRef.current = key;
         navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
         openRenewalResubmission(resubmission);
+    }, [location.state, location.pathname, location.search, navigate]);
+
+    useEffect(() => {
+        const renewalEditId = Number(location.state?.renewalEditId || 0);
+        if (!renewalEditId) return;
+        if (handledRenewalEditRef.current === String(renewalEditId)) return;
+        handledRenewalEditRef.current = String(renewalEditId);
+        navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+        openEdit({ id: renewalEditId });
     }, [location.state, location.pathname, location.search, navigate]);
 
     useEffect(() => { load(1, filters); }, [filters.search, filters.customer_id, filters.assigned_user_id, filters.date_from, filters.date_to, filters.validity, filters.status]);
