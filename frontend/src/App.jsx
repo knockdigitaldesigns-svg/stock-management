@@ -759,7 +759,13 @@ function App() {
                     <Route
                         path="/customer-management/renewals"
                         element={
-                            <ProtectedRoute permission="customer_renewals.view">
+                            <ProtectedRoute permission={[
+                                'customer_renewals.view',
+                                'customer_renewals.edit',
+                                'customer_renewals.renew',
+                                'renewals.view',
+                                'renewals.edit'
+                            ]}>
                                 <RenewalsPage />
                             </ProtectedRoute>
                         }

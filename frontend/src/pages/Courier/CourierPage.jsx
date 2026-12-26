@@ -46,6 +46,15 @@ const CourierPage = () => {
     const [editTarget, setEditTarget]           = useState(null);
     const [courierUpdateTarget, setCourierUpdateTarget] = useState(null);
     const [viewTarget, setViewTarget]           = useState(null);
+    const [viewMasterData, setViewMasterData] = useState({
+        platforms: [],
+        vehicleTypes: [],
+        deviceModels: [],
+        validities: [],
+        dealers: [],
+        technicians: [],
+        closureUsers: []
+    });
 
     // Confirm Action Modals
     const [approveTarget, setApproveTarget]     = useState(null);
@@ -110,6 +119,44 @@ const CourierPage = () => {
     useEffect(() => {
         fetchRequests();
     }, [fetchRequests]);
+
+    useEffect(() => {
+        if (!viewTarget?.id) return undefined;
+        let active = true;
+        const fetchViewDetails = async () => {
+            try {
+                const [requestResponse, masterResponse, closureResponse] = await Promise.all([
+                    api.get('/courier/list.php', {
+                        params: { request_id: viewTarget.id, page: 1, page_size: 1 },
+                        skipGlobalError: true
+                    }),
+                    api.get('/courier/available_stock.php', { skipGlobalError: true }),
+                    api.get('/users/list.php?scope=lead_closure_by_users', { skipGlobalError: true })
+                ]);
+                if (!active) return;
+                const exactRequest = (requestResponse.data?.data?.requests || [])
+                    .find((request) => Number(request.id) === Number(viewTarget.id));
+                if (exactRequest) setViewTarget(exactRequest);
+                const master = masterResponse.data?.data || {};
+                setViewMasterData({
+                    platforms: master.platforms || [],
+                    vehicleTypes: master.vehicle_types || [],
+                    deviceModels: master.device_models || [],
+                    validities: master.validities || [],
+                    dealers: master.dealers || [],
+                    technicians: master.technicians || []
+                });
+                setViewMasterData((current) => ({
+                    ...current,
+                    closureUsers: closureResponse.data?.data?.users || []
+                }));
+            } catch (error) {
+                console.error('Failed to fetch complete courier request details.', error);
+            }
+        };
+        fetchViewDetails();
+        return () => { active = false; };
+    }, [viewTarget?.id]);
 
     // --------------------------------------------------
     // HANDLERS FOR APPROVE, REJECT, DELETE
@@ -685,6 +732,43 @@ const CourierPage = () => {
                         const s3 = data.step3 || {};
                         const s4 = paymentData.step4 || {};
                         const s5 = paymentData.step5 || {};
+                        const hasTopLevelPaymentDetails = (
+                            viewTarget.payment_amount !== null
+                            && viewTarget.payment_amount !== undefined
+                            && viewTarget.payment_amount !== ''
+                        ) || Boolean(
+                            viewTarget.payment_method
+                            || viewTarget.payment_transaction_id
+                            || viewTarget.payment_date
+                            || viewTarget.payment_notes
+                            || (viewTarget.payment_status && viewTarget.payment_status !== 'Pending')
+                        );
+                        const workflowVehicles = Array.isArray(data.vehicles) && data.vehicles.length
+                            ? data.vehicles
+                            : (data.step2 ? [data.step2] : []);
+                        const getMasterName = (list, id, labelKey) =>
+                            list.find((item) => String(item.id) === String(id))?.[labelKey] || '-';
+                        const platformName = getMasterName(viewMasterData.platforms, s1.platform_id, 'name');
+                        const getInstallationPersonName = (vehicle) => {
+                            const installation = vehicle.installation || {};
+                            const type = installation.installation_person_type || s3.installation_person_type || '';
+                            const id = installation.installation_person_id || s3.installation_person_id;
+                            if (type === 'Technician') return getMasterName(viewMasterData.technicians, id, 'technician_name');
+                            if (['Onsite Dealer', 'Offsite Dealer'].includes(type)) return getMasterName(viewMasterData.dealers, id, 'dealer_name');
+                            return type || '-';
+                        };
+                        const getLeadClosureName = (vehicle) => {
+                            const installation = vehicle.installation || {};
+                            const type = installation.lead_closure_by_type || s3.lead_closure_by_type || 'ET Office';
+                            const id = type === 'Technician'
+                                ? (installation.lead_closure_by_technician_id || s3.lead_closure_by_technician_id)
+                                : (installation.lead_closure_by_user_id || s3.lead_closure_by_user_id);
+                            return type === 'Technician'
+                                ? getMasterName(viewMasterData.technicians, id, 'technician_name')
+                                : (viewMasterData.closureUsers.find((item) => String(item.id) === String(id))?.employee_name
+                                    || viewMasterData.closureUsers.find((item) => String(item.id) === String(id))?.username
+                                    || '-');
+                        };
 
                         return (
                             <div style={{ maxHeight: '75vh', overflowY: 'auto', paddingRight: '4px' }}>
@@ -705,19 +789,56 @@ const CourierPage = () => {
                                         <div className="col-md-6"><strong>Email:</strong> {s1.email || '-'}</div>
                                         <div className="col-md-6"><strong>Location:</strong> {s1.location || '-'}</div>
                                         <div className="col-md-6"><strong>Pincode:</strong> {s1.pincode || '-'}</div>
+                                        <div className="col-md-6"><strong>Platform:</strong> {platformName}</div>
                                     </div>
                                 </div>}
 
                                 {/* Step 2: Vehicle Details */}
-                                {hasCustomerWorkflow && (s2.vehicle_no || s2.imei_no || s2.sim_no_1) && (
+                                {hasCustomerWorkflow && workflowVehicles.length > 0 && (
                                     <div className="card p-3 mb-3 border bg-light">
                                         <h6 className="font-weight-bold text-primary mb-2">2. VEHICLE DETAILS</h6>
-                                        <div className="row g-2 small">
-                                            <div className="col-md-6"><strong>Vehicle No:</strong> {s2.vehicle_no || '-'}</div>
-                                            <div className="col-md-6"><strong>IMEI No:</strong> {s2.imei_no || '-'}</div>
-                                            <div className="col-md-6"><strong>SIM 1:</strong> {s2.sim_no_1 || '-'}</div>
-                                            <div className="col-md-6"><strong>SIM 2:</strong> {s2.sim_no_2 || '-'}</div>
-                                        </div>
+                                        {workflowVehicles.map((vehicle, index) => {
+                                            const installation = vehicle.installation || {};
+                                            const paymentPart1 = vehicle.payment_part1 || {};
+                                            const paymentPart2 = vehicle.payment_part2 || {};
+                                            const transactionEntries = Array.isArray(paymentPart1.transaction_entries)
+                                                ? paymentPart1.transaction_entries
+                                                : [];
+                                            return (
+                                                <div key={`vehicle-${index}`} className="border-bottom pb-3 mb-3">
+                                                    <strong>Vehicle {index + 1}</strong>
+                                                    <div className="row g-2 small mt-1">
+                                                        <div className="col-md-6"><strong>Vehicle No:</strong> {vehicle.vehicle_no || '-'}</div>
+                                                        <div className="col-md-6"><strong>Vehicle Type:</strong> {getMasterName(viewMasterData.vehicleTypes, vehicle.vehicle_type_id, 'name')}</div>
+                                                        <div className="col-md-6"><strong>Device Model:</strong> {getMasterName(viewMasterData.deviceModels, vehicle.device_model_id, 'name')}</div>
+                                                        <div className="col-md-6"><strong>IMEI No:</strong> {vehicle.imei_no || '-'}</div>
+                                                        <div className="col-md-6"><strong>SIM 1:</strong> {vehicle.sim_no_1 || '-'}</div>
+                                                        <div className="col-md-6"><strong>SIM 2:</strong> {vehicle.sim_no_2 || '-'}</div>
+                                                        <div className="col-md-6"><strong>Validity:</strong> {getMasterName(viewMasterData.validities, vehicle.validity_id, 'months') !== '-' ? `${getMasterName(viewMasterData.validities, vehicle.validity_id, 'months')} Months` : '-'}</div>
+                                                        <div className="col-md-6"><strong>Installation Type:</strong> {installation.installation_person_type || s3.installation_person_type || '-'}</div>
+                                                        <div className="col-md-6"><strong>Installation Person:</strong> {getInstallationPersonName(vehicle)}</div>
+                                                        <div className="col-md-6"><strong>Lead Closure By:</strong> {getLeadClosureName(vehicle)}</div>
+                                                        <div className="col-md-6"><strong>Installation Date:</strong> {(installation.installation_date || s3.installation_date) ? formatDate(installation.installation_date || s3.installation_date) : '-'}</div>
+                                                        <div className="col-md-6"><strong>Total Sale Amount:</strong> ₹{paymentPart1.total_sale_amount ?? '0.00'}</div>
+                                                        <div className="col-md-6"><strong>Total Amount:</strong> ₹{paymentPart2.total_amount ?? paymentPart1.total_sale_amount ?? '0.00'}</div>
+                                                        <div className="col-md-6"><strong>Amount Paid:</strong> ₹{paymentPart2.amount_paid ?? '0.00'}</div>
+                                                        <div className="col-md-6"><strong>Amount Pending:</strong> ₹{paymentPart2.amount_pending ?? '0.00'}</div>
+                                                        <div className="col-md-6"><strong>Payment Status:</strong> {paymentPart2.payment_status || '-'}</div>
+                                                        <div className="col-md-6"><strong>Device Charge:</strong> ₹{paymentPart2.device_charge ?? '0.00'}</div>
+                                                        <div className="col-md-6"><strong>Software Charge:</strong> ₹{paymentPart2.software_charge ?? '0.00'}</div>
+                                                        <div className="col-md-6"><strong>Technician Charge:</strong> ₹{paymentPart2.technician_charge ?? '0.00'}</div>
+                                                        <div className="col-md-6"><strong>SIM Charge:</strong> ₹{paymentPart2.sim_charge ?? '0.00'}</div>
+                                                        <div className="col-md-6"><strong>Courier Charge:</strong> ₹{paymentPart2.courier_charge ?? '0.00'}</div>
+                                                        {transactionEntries.map((entry, entryIndex) => (
+                                                            <div className="col-md-12" key={`transaction-${index}-${entryIndex}`}>
+                                                                <strong>Transaction {entryIndex + 1}:</strong>{' '}
+                                                                {entry.transaction_id || 'Cash / No Transaction ID'} · {entry.payment_mode || '-'} · ₹{entry.amount ?? '0.00'} · {entry.payment_date ? formatDate(entry.payment_date) : '-'}
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
                                     </div>
                                 )}
 
@@ -768,7 +889,7 @@ const CourierPage = () => {
                                     </div>
                                 </div>
 
-                                <div className="card p-3 mb-3 border bg-light">
+                                {hasTopLevelPaymentDetails && <div className="card p-3 mb-3 border bg-light">
                                     <h6 className="font-weight-bold text-primary mb-2">PAYMENT DETAILS</h6>
                                     <div className="row g-2 small">
                                         <div className="col-md-4"><strong>Amount:</strong> {viewTarget.payment_amount === null ? '-' : `₹${viewTarget.payment_amount}`}</div>
@@ -778,7 +899,7 @@ const CourierPage = () => {
                                         <div className="col-md-4"><strong>Payment Date:</strong> {viewTarget.payment_date ? formatDate(viewTarget.payment_date) : '-'}</div>
                                         <div className="col-md-12"><strong>Payment Notes:</strong> {viewTarget.payment_notes || '-'}</div>
                                     </div>
-                                </div>
+                                </div>}
 
                                 {/* Courier & Allocation Details */}
                                 <div className="card p-3 mb-3 border bg-light">

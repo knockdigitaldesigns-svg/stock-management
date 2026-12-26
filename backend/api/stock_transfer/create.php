@@ -59,19 +59,16 @@ if (!$conn) {
 $conn->begin_transaction();
 try {
     if ($toOwnerType === 'dealer') {
-        $ownerStmt = $conn->prepare('SELECT id, dealer_name, installation_status FROM dealers WHERE id = ?');
+        $ownerStmt = $conn->prepare("SELECT id, dealer_name, installation_status FROM dealers WHERE id = ? AND LOWER(TRIM(COALESCE(status, ''))) = 'active'");
     } else {
-        $ownerStmt = $conn->prepare('SELECT id, technician_name AS dealer_name, NULL AS installation_status FROM technicians WHERE id = ?');
+        $ownerStmt = $conn->prepare("SELECT id, technician_name AS dealer_name, NULL AS installation_status FROM technicians WHERE id = ? AND LOWER(TRIM(COALESCE(status, ''))) = 'active'");
     }
     $ownerStmt->bind_param('i', $toOwnerId);
     $ownerStmt->execute();
     $ownerRow = $ownerStmt->get_result()->fetch_assoc();
     $ownerStmt->close();
     if (!$ownerRow) {
-        throw new Exception('Target owner not found.');
-    }
-    if ($toOwnerType === 'dealer' && ($ownerRow['installation_status'] ?? '') === 'Not Willing') {
-        throw new Exception('Cannot transfer to a Not Willing dealer.');
+        throw new Exception('Target owner is inactive or not found.');
     }
     $toOwnerName = $ownerRow['dealer_name'];
 

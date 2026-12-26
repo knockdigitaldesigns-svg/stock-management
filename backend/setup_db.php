@@ -34,6 +34,7 @@ $conn->query("CREATE TABLE IF NOT EXISTS history (
     INDEX idx_history_action (action),
     INDEX idx_history_changed_at (changed_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+$conn->query("ALTER TABLE history MODIFY COLUMN action VARCHAR(100) NOT NULL");
 
 $tables = [
     "CREATE TABLE IF NOT EXISTS users (
@@ -968,6 +969,7 @@ $columnChecks = [
     ['customer_vehicle_details', 'vehicle_username', "ALTER TABLE customer_vehicle_details ADD COLUMN vehicle_username VARCHAR(100) DEFAULT NULL AFTER vehicle_no"],
     ['customer_vehicle_details', 'is_relay', "ALTER TABLE customer_vehicle_details ADD COLUMN is_relay TINYINT(1) NOT NULL DEFAULT 0 AFTER vehicle_no"],
     ['customer_vehicle_details', 'is_mines', "ALTER TABLE customer_vehicle_details ADD COLUMN is_mines TINYINT(1) NOT NULL DEFAULT 0 AFTER is_relay"],
+    ['customer_vehicle_details', 'is_ipl', "ALTER TABLE customer_vehicle_details ADD COLUMN is_ipl TINYINT(1) NOT NULL DEFAULT 0 AFTER is_mines"],
     ['customer_vehicle_details', 'vehicle_platform_id', "ALTER TABLE customer_vehicle_details ADD COLUMN vehicle_platform_id INT DEFAULT NULL AFTER vehicle_username"],
     ['renewal_settings', 'dealer_expired_to_safe_days', "ALTER TABLE renewal_settings ADD COLUMN dealer_expired_to_safe_days INT NOT NULL DEFAULT 10"],
     ['renewal_settings', 'dealer_safe_to_deactive_days', "ALTER TABLE renewal_settings ADD COLUMN dealer_safe_to_deactive_days INT NOT NULL DEFAULT 10"],
@@ -1420,6 +1422,16 @@ $conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id) SELEC
 $conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id) SELECT r.id, p.id FROM roles r JOIN permissions p ON p.permission_key = 'transaction_ids.lookup' WHERE LOWER(TRIM(r.role_name)) = 'admin'");
 $conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id) SELECT r.id, p.id FROM roles r JOIN permissions p ON p.permission_key = 'attendance.self.view' WHERE LOWER(TRIM(r.role_name)) IN ('employee', 'tl')");
 $conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id) SELECT r.id, p.id FROM roles r JOIN permissions p ON p.permission_key = 'customer_renewals.followup' WHERE LOWER(REPLACE(REPLACE(REPLACE(TRIM(r.role_name), ' ', ''), '_', ''), '-', '')) NOT IN ('dealer', 'technician')");
+$conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id)
+    SELECT r.id, p.id
+    FROM roles r
+    JOIN permissions p ON p.permission_key IN (
+        'customer_renewals.view',
+        'customer_renewals.edit',
+        'customer_renewals.renew',
+        'customer_renewals.history'
+    )
+    WHERE LOWER(REPLACE(REPLACE(REPLACE(TRIM(r.role_name), ' ', ''), '_', ''), '-', '')) IN ('employee', 'tl')");
 
 $roleCheck = $conn->query("SELECT id FROM roles WHERE role_name = 'Super Admin' LIMIT 1");
 if ($roleCheck && $roleCheck->num_rows === 0) {

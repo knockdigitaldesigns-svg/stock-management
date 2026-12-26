@@ -245,7 +245,8 @@ function submitRenewalVerificationRequest(
     int $userId,
     string $requestType,
     string $actionType,
-    array $payload
+    array $payload,
+    ?array $auditUser = null
 ): int {
     if (!in_array($requestType, ['action', 'delete', 'undo'], true)) {
         throw new InvalidArgumentException('Invalid renewal verification request type.');
@@ -257,7 +258,10 @@ function submitRenewalVerificationRequest(
 
     $conn->begin_transaction();
     try {
-        $renewalStmt = $conn->prepare('SELECT id FROM customer_renewals WHERE id = ? FOR UPDATE');
+        $renewalSql = $auditUser !== null
+            ? 'SELECT id, customer_id FROM customer_renewals WHERE id = ? FOR UPDATE'
+            : 'SELECT id FROM customer_renewals WHERE id = ? FOR UPDATE';
+        $renewalStmt = $conn->prepare($renewalSql);
         if (!$renewalStmt) {
             throw new RuntimeException('Unable to prepare renewal verification lookup.');
         }
@@ -266,9 +270,9 @@ function submitRenewalVerificationRequest(
             $renewalStmt->close();
             throw new RuntimeException('Unable to verify the renewal before submission.');
         }
-        $renewalExists = $renewalStmt->get_result()->num_rows === 1;
+        $renewal = $renewalStmt->get_result()->fetch_assoc();
         $renewalStmt->close();
-        if (!$renewalExists) {
+        if (!$renewal) {
             throw new RuntimeException('Renewal not found.');
         }
 
@@ -308,6 +312,62 @@ function submitRenewalVerificationRequest(
         }
         $requestId = (int) $insert->insert_id;
         $insert->close();
+        if ($auditUser !== null) {
+            $auditPayload = $payload;
+            $detailStmt = $conn->prepare(
+                'SELECT cr.customer_id, cr.sim_status, cr.validity_months,
+                        cr.next_renewal_date, cr.installation_date,
+                        c.username AS customer_name,
+                        cv.vehicle_no, cv.sim_no_1 AS sim_no, cv.imei_no
+                 FROM customer_renewals cr
+                 LEFT JOIN customers c ON c.id = cr.customer_id
+                 LEFT JOIN customer_vehicle_details cv
+                    ON cv.id = cr.vehicle_id AND cv.customer_id = cr.customer_id
+                 WHERE cr.id = ?
+                 LIMIT 1'
+            );
+            if (!$detailStmt) {
+                throw new RuntimeException('Unable to prepare renewal verification audit details.');
+            }
+            $detailStmt->bind_param('i', $renewalId);
+            if (!$detailStmt->execute()) {
+                $error = $detailStmt->error;
+                $detailStmt->close();
+                throw new RuntimeException('Unable to load renewal verification audit details: ' . $error);
+            }
+            $details = $detailStmt->get_result()->fetch_assoc();
+            $detailStmt->close();
+            if (!$details) {
+                throw new RuntimeException('Renewal verification audit details were not found.');
+            }
+            $auditPayload = array_merge($auditPayload, [
+                'customer_id' => (int) $details['customer_id'],
+                'customer_name' => (string) ($details['customer_name'] ?? ''),
+                'vehicle_no' => (string) ($details['vehicle_no'] ?? ''),
+                'sim_no' => (string) ($details['sim_no'] ?? ''),
+                'imei_no' => (string) ($details['imei_no'] ?? ''),
+                'current_sim_status' => (string) ($details['sim_status'] ?? ''),
+                'current_validity_months' => (int) ($details['validity_months'] ?? 0),
+                'current_next_renewal_date' => (string) ($details['next_renewal_date'] ?? ''),
+                'current_installation_date' => (string) ($details['installation_date'] ?? '')
+            ]);
+            $totalAmount = is_numeric($auditPayload['payment_amount'] ?? null)
+                ? (float) $auditPayload['payment_amount']
+                : 0;
+            $amountPaid = is_numeric($auditPayload['amount_paid'] ?? null)
+                ? (float) $auditPayload['amount_paid']
+                : 0;
+            $auditPayload['amount_pending'] = max(0, $totalAmount - $amountPaid);
+            writeAuditSnapshot(
+                $conn,
+                (int) $renewal['customer_id'],
+                'Renewal Verification',
+                'Verification Submitted',
+                null,
+                auditSanitize($auditPayload),
+                $auditUser
+            );
+        }
         $conn->commit();
         return $requestId;
     } catch (Throwable $error) {

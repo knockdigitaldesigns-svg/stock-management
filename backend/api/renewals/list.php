@@ -2,7 +2,13 @@
 require_once __DIR__ . '/common.php';
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') sendResponse(false, 'Method not allowed', [], [], 405);
-requirePermission('customer_renewals.view');
+requireAnyPermission([
+    'customer_renewals.view',
+    'customer_renewals.edit',
+    'customer_renewals.renew',
+    'renewals.view',
+    'renewals.edit'
+]);
 $conn = (new Database())->getConnection();
 if (!$conn) sendResponse(false, 'Database connection failed.', [], [], 500);
 $customerId = filter_input(INPUT_GET, 'customer_id', FILTER_VALIDATE_INT);

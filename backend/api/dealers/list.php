@@ -31,8 +31,15 @@ if (isset($_GET['for_lookup']) && $_GET['for_lookup'] === '1') {
         $search = trim((string) ($_GET['search'] ?? ''));
         $limit = min(50, max(1, (int) ($_GET['limit'] ?? 20)));
         $sql = 'SELECT id, dealer_name, status FROM dealers';
+        $where = [];
         if ($search !== '') {
-            $sql .= ' WHERE dealer_name LIKE ?';
+            $where[] = 'dealer_name LIKE ?';
+        }
+        if (isset($_GET['active_only']) && $_GET['active_only'] === '1') {
+            $where[] = "LOWER(TRIM(COALESCE(status, ''))) = 'active'";
+        }
+        if ($where) {
+            $sql .= ' WHERE ' . implode(' AND ', $where);
         }
         $sql .= ' ORDER BY dealer_name ASC, id ASC LIMIT ?';
         $stmt = $conn->prepare($sql);
@@ -61,7 +68,11 @@ if (isset($_GET['for_lookup']) && $_GET['for_lookup'] === '1') {
         sendResponse(true, 'Dealer lookup options fetched successfully.', ['dealers' => $dealers]);
     }
 
-    $result = $conn->query('SELECT id, dealer_name, status FROM dealers ORDER BY dealer_name ASC, id ASC');
+    $activeOnly = isset($_GET['active_only']) && $_GET['active_only'] === '1';
+    $activeCondition = $activeOnly
+        ? " WHERE LOWER(TRIM(COALESCE(status, ''))) = 'active'"
+        : '';
+    $result = $conn->query('SELECT id, dealer_name, status FROM dealers' . $activeCondition . ' ORDER BY dealer_name ASC, id ASC');
     if (!$result) {
         $conn->close();
         sendResponse(false, 'Failed to fetch dealer lookup options.', [], [], 500);
@@ -205,6 +216,10 @@ if (isset($_GET['for_allocation']) && $_GET['for_allocation'] === '1') {
 $whereConditions = [];
 $params = [];
 $types = '';
+
+if (isset($_GET['active_only']) && $_GET['active_only'] === '1') {
+    $whereConditions[] = "LOWER(TRIM(COALESCE(d.status, ''))) = 'active'";
+}
 
 $dealerIdInput = trim((string)($_GET['dealer_id'] ?? ''));
 if ($dealerIdInput !== '') {
@@ -549,7 +564,7 @@ $sql = "
         GROUP BY sa.owner_id
     ) renewal_summary ON renewal_summary.owner_id = d.id
     $whereClause
-    ORDER BY d.created_at DESC
+    ORDER BY d.dealer_name ASC, d.id ASC
 ";
 
 $dataParams = $params;

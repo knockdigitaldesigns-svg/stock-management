@@ -53,6 +53,8 @@ $isRelayProvided = property_exists($data, 'is_relay');
 $isRelay = (int) filter_var($data->is_relay ?? false, FILTER_VALIDATE_BOOLEAN);
 $isMinesProvided = property_exists($data, 'is_mines');
 $isMines = (int) filter_var($data->is_mines ?? false, FILTER_VALIDATE_BOOLEAN);
+$isIplProvided = property_exists($data, 'is_ipl');
+$isIpl = (int) filter_var($data->is_ipl ?? false, FILTER_VALIDATE_BOOLEAN);
 $markerOnly = filter_var($data->marker_only ?? false, FILTER_VALIDATE_BOOLEAN);
 $vehicleUsernameProvided = property_exists($data, 'vehicle_username');
 $vehicleUsername = trim((string) ($data->vehicle_username ?? ''));
@@ -104,7 +106,7 @@ if ($markerOnly) {
     try {
         $markerDb->begin_transaction();
         $markerStmt = $markerDb->prepare(
-            'SELECT id, is_relay, is_mines
+            'SELECT id, is_relay, is_mines, is_ipl
              FROM customer_vehicle_details
              WHERE id = ? LIMIT 1 FOR UPDATE'
         );
@@ -125,19 +127,20 @@ if ($markerOnly) {
             $oldMarker,
             [
                 'is_relay' => $isRelay,
-                'is_mines' => $isMines
+                'is_mines' => $isMines,
+                'is_ipl' => $isIpl
             ],
             $currentUser
         );
         $markerUpdate = $markerDb->prepare(
             'UPDATE customer_vehicle_details
-             SET is_relay = ?, is_mines = ?, updated_at = CURRENT_TIMESTAMP
+             SET is_relay = ?, is_mines = ?, is_ipl = ?, updated_at = CURRENT_TIMESTAMP
              WHERE id = ?'
         );
         if (!$markerUpdate) {
             throw new Exception('Failed to prepare vehicle marker update.');
         }
-        $markerUpdate->bind_param('iii', $isRelay, $isMines, $id);
+        $markerUpdate->bind_param('iiii', $isRelay, $isMines, $isIpl, $id);
         if (!$markerUpdate->execute()) {
             $markerUpdate->close();
             throw new Exception('Failed to update vehicle markers.');
@@ -148,7 +151,8 @@ if ($markerOnly) {
         sendResponse(true, 'Vehicle markers updated successfully.', [
             'id' => $id,
             'is_relay' => $isRelay,
-            'is_mines' => $isMines
+            'is_mines' => $isMines,
+            'is_ipl' => $isIpl
         ]);
     } catch (Throwable $markerError) {
         $markerDb->rollback();
@@ -366,6 +370,7 @@ try {
             validity_months,
             is_relay,
             is_mines
+            ,is_ipl
          FROM customer_vehicle_details
          WHERE id = ?
          LIMIT 1
@@ -401,6 +406,9 @@ try {
     }
     if (!$isMinesProvided) {
         $isMines = (int) filter_var($old['is_mines'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    }
+    if (!$isIplProvided) {
+        $isIpl = (int) filter_var($old['is_ipl'] ?? false, FILTER_VALIDATE_BOOLEAN);
     }
 
     if (!$vehicleUsernameProvided) {
@@ -796,6 +804,7 @@ try {
             validity_months = ?,
             is_relay = ?,
             is_mines = ?,
+            is_ipl = ?,
             updated_at = CURRENT_TIMESTAMP
          WHERE id = ?'
     );
@@ -807,7 +816,7 @@ try {
     }
 
     $stmt->bind_param(
-        'sisiiisisisiiii',
+        'sisiiisisisiiiii',
         $vehicleUsername,
         $vehiclePlatformId,
         $vehicleNo,
@@ -822,6 +831,7 @@ try {
         $validityMonths,
         $isRelay,
         $isMines,
+        $isIpl,
         $id
     );
 

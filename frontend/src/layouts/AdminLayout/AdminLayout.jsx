@@ -309,7 +309,11 @@ const canViewCustomerReports =
     hasPermission('customer_reports.view');
 
 const canViewCustomerRenewals =
-    hasPermission('customer_renewals.view');
+    hasPermission('customer_renewals.view')
+    || hasPermission('customer_renewals.edit')
+    || hasPermission('customer_renewals.renew')
+    || hasPermission('renewals.view')
+    || hasPermission('renewals.edit');
 const canViewRenewalFollowups =
     hasPermission('renewal_followups.view');
 const canViewRenewalStatuses =

@@ -76,7 +76,12 @@ function isCourierAis140Device(mysqli $conn, int $deviceModelId): bool
     return isCourierAis140DeviceModel($deviceModel);
 }
 
-function validateCourierPaymentWorkflow($requestData, string $recipientType, ?mysqli $conn = null): void
+function validateCourierPaymentWorkflow(
+    $requestData,
+    string $recipientType,
+    ?mysqli $conn = null,
+    bool $allowAutoIdentifiers = false
+): void
 {
     if (!is_array($requestData)) {
         return;
@@ -105,13 +110,20 @@ function validateCourierPaymentWorkflow($requestData, string $recipientType, ?my
             if (!is_array($vehicle)) {
                 throw new InvalidArgumentException('Vehicle ' . ($vehicleIndex + 1) . ' details are invalid.');
             }
-            foreach (['vehicle_no', 'vehicle_type_id', 'device_model_id', 'imei_no', 'validity_id'] as $requiredField) {
+            $requiredFields = ['vehicle_no', 'vehicle_type_id', 'device_model_id', 'validity_id'];
+            if (!$allowAutoIdentifiers) {
+                $requiredFields[] = 'imei_no';
+            }
+            foreach ($requiredFields as $requiredField) {
                 if (trim((string)($vehicle[$requiredField] ?? '')) === '') {
-                    throw new InvalidArgumentException('Complete the required details for Vehicle ' . ($vehicleIndex + 1) . '.');
+                    throw new InvalidArgumentException(
+                        'Complete the required details for Vehicle ' . ($vehicleIndex + 1)
+                        . ' (' . str_replace('_', ' ', $requiredField) . ').'
+                    );
                 }
             }
             $simNo1 = trim((string) ($vehicle['sim_no_1'] ?? ''));
-            if ($simNo1 === '') {
+            if ($simNo1 === '' && !$allowAutoIdentifiers) {
                 $deviceModelId = (int) ($vehicle['device_model_id'] ?? 0);
                 if (!$conn || $deviceModelId <= 0 || !isCourierAis140Device($conn, $deviceModelId)) {
                     throw new InvalidArgumentException('SIM No 1 is required for Vehicle ' . ($vehicleIndex + 1) . '.');
@@ -122,12 +134,12 @@ function validateCourierPaymentWorkflow($requestData, string $recipientType, ?my
                     throw new InvalidArgumentException('Select valid vehicle, device and SIM validity options for Vehicle ' . ($vehicleIndex + 1) . '.');
                 }
             }
-            if (!preg_match('/^\d{15}$/', trim((string)$vehicle['imei_no']))) {
+            if (!$allowAutoIdentifiers && !preg_match('/^\d{15}$/', trim((string)$vehicle['imei_no']))) {
                 throw new InvalidArgumentException('Vehicle ' . ($vehicleIndex + 1) . ' IMEI must contain exactly 15 digits.');
             }
             foreach (['sim_no_1', 'sim_no_2'] as $simField) {
                 $simNumber = trim((string)($vehicle[$simField] ?? ''));
-                if ($simNumber !== '' && !preg_match('/^(?:\d{10}|\d{13})$/', $simNumber)) {
+                if (!$allowAutoIdentifiers && $simNumber !== '' && !preg_match('/^(?:\d{10}|\d{13})$/', $simNumber)) {
                     throw new InvalidArgumentException('Vehicle ' . ($vehicleIndex + 1) . ' ' . strtoupper(str_replace('_', ' ', $simField)) . ' must contain 10 or 13 digits.');
                 }
             }

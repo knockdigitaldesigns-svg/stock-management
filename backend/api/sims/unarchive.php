@@ -61,7 +61,7 @@ try {
     $newSim = $sim;
     $newSim['deleted_at'] = null;
 
-    writeChangedFields($conn, $id, 'SIM', $sim, $newSim, $currentUser);
+    writeAuditSnapshot($conn, $id, 'SIM', 'Unarchive', $sim, $newSim, $currentUser);
 
     $updateStmt = $conn->prepare(
         'UPDATE sims SET deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NOT NULL'

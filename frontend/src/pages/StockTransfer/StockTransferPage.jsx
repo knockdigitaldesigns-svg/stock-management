@@ -200,19 +200,17 @@ const StockTransferPage = () => {
         setToOwnerId('');
         try {
             if (type === 'technician') {
-                const list = await api.get('/technicians/list.php?for_lookup=1', { skipGlobalError: true })
+                const list = await api.get('/technicians/list.php?for_lookup=1&active_only=1', { skipGlobalError: true })
                     .then((res) => res.data?.data?.technicians || []);
                 setToOwnerList(list.map(t => ({ id: t.id, name: t.technician_name })));
             } else {
                 const list = await fetchAllPaginatedRecords(
-                    '/dealers/list.php?installation_status=Onsite,Offsite',
+                    '/dealers/list.php?active_only=1',
                     'dealers',
                     { skipGlobalError: true }
                 );
                 setToOwnerList(
-                    list
-                        .filter(d => d.installation_status !== 'Not Willing')
-                        .map(d => ({ id: d.id, name: d.dealer_name }))
+                    list.map(d => ({ id: d.id, name: d.dealer_name }))
                 );
             }
         } catch (err) {

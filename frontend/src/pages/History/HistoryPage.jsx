@@ -10,6 +10,11 @@ import { exportToExcel, exportToPDF } from '../../utils/export';
 import './HistoryPage.css';
 
 const emptyFilters = { search: '', module: '', action: '', date_from: '', date_to: '', changed_by: '' };
+const DEFAULT_ACTIONS = [
+    'Renewed', 'Assigned', 'Transferred', 'Added', 'Edited', 'Deleted', 'Archived', 'Unarchived',
+    'Deactivated', 'Reactivated', 'Safe Custody', 'Payment Added', 'Approved', 'Rejected',
+    'Settlement', 'Reset Password', 'Deactivate Login', 'View Password', 'Verification Submitted'
+];
 const FIELD_LABELS = {
     mobile_no: 'Mobile No', employee_name: 'Employee Name', primary_mobile_no: 'Primary Mobile No', secondary_mobile_no: 'Secondary Mobile No',
     role_id: 'Role', vehicle_no: 'Vehicle No', vehicle_type_id: 'Vehicle Type', imei_no: 'IMEI No', device_model_id: 'Device Model',
@@ -25,11 +30,89 @@ const FIELD_LABELS = {
     total_sale_amount: 'Total Sale Amount',
     payment_status: 'Payment Status',
     transaction_id: 'Transaction ID',
-    payment_mode: 'Payment Mode'
+    payment_mode: 'Payment Mode',
+    payment_amount: 'Total Amount',
+    sim_no: 'SIM No',
+    imei_no: 'IMEI No',
+    customer_name: 'Customer',
+    vehicle_no: 'Vehicle',
+    current_sim_status: 'Current SIM Status',
+    current_validity_months: 'Current Validity',
+    current_next_renewal_date: 'Current Next Renewal Date',
+    current_installation_date: 'Current Installation Date',
+    renewal_id: 'Renewal ID',
+    action_type: 'Action Type',
+    validity_months: 'Validity Months',
+    action_date: 'Action Date',
+    reactivation_date: 'Reactivation Date',
+    payment_entries: 'Payment Entries',
+    review_payment_entries: 'Review Payment Entries'
+};
+const formatFullPayloadForExport = (payload) => {
+    if (!payload || typeof payload !== 'object') return String(payload || '-');
+    return Object.entries(payload).map(([key, value]) => {
+        const label = fieldLabel(key);
+        if (value && typeof value === 'object') {
+            return `${label}:\n${JSON.stringify(formatStructuredDates(value, key), null, 2)}`;
+        }
+        return `${label}: ${displayValue(value, key)}`;
+    }).join('\n');
 };
 
 const fieldLabel = (field) => FIELD_LABELS[field] || String(field || '').replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
-const actionLabel = (action) => action === 'Create' ? 'Add' : action;
+const actionLabel = (action) => ({
+    Create: 'Added',
+    Edit: 'Edited',
+    Delete: 'Deleted',
+    Assign: 'Assigned',
+    Transfer: 'Transferred',
+    'Renew SIM': 'Renewed',
+    'Deactivate SIM': 'Deactivated',
+    'Reactivate SIM': 'Reactivated',
+    Archive: 'Archived',
+    Unarchive: 'Unarchived',
+    'Payment Added': 'Payment Added',
+    'Renewal Payment': 'Payment Added',
+    Settlement: 'Settlement',
+    'Reset Password': 'Reset Password',
+    'Deactivate Login': 'Deactivated Login',
+    'View Password': 'Viewed Password',
+    'Safe Custody': 'Safe Custody',
+    Approved: 'Approved',
+    Rejected: 'Rejected',
+    'Verification Submitted': 'Verification Submitted'
+}[action] || action);
+const inferredGroupAction = (group) => {
+    if (group?.action) return group.action;
+    const records = group?.records || [];
+    const snapshot = records.find((record) => record.field_changed === 'record_snapshot');
+    const parseSnapshot = (value) => {
+        if (!value) return {};
+        try { return typeof value === 'string' ? (JSON.parse(value) || {}) : value; }
+        catch { return {}; }
+    };
+    const oldSnapshot = parseSnapshot(snapshot?.old_display_snapshot || snapshot?.old_value);
+    const newSnapshot = parseSnapshot(snapshot?.new_display_snapshot || snapshot?.new_value);
+    if (Object.prototype.hasOwnProperty.call(oldSnapshot, 'assigned_user_id')
+        || Object.prototype.hasOwnProperty.call(newSnapshot, 'assigned_user_id')) {
+        return oldSnapshot.assigned_user_id == null && newSnapshot.assigned_user_id != null
+            ? 'Assign'
+            : 'Transfer';
+    }
+    const oldStatus = String(oldSnapshot.sim_status || '');
+    const newStatus = String(newSnapshot.sim_status || '');
+    if (oldStatus !== newStatus) {
+        if (newStatus === 'Renewed') return 'Renew SIM';
+        if (newStatus === 'Deactive') return 'Deactivate SIM';
+        if (oldStatus === 'Deactive' && newStatus === 'Active') return 'Reactivate SIM';
+        if (newStatus === 'Safe Custody') return 'Safe Custody';
+    }
+    if (oldSnapshot.next_renewal_date !== newSnapshot.next_renewal_date) return 'Renew SIM';
+    if (String(oldSnapshot.amount_paid ?? '') !== String(newSnapshot.amount_paid ?? '')
+        || String(oldSnapshot.payment_mode ?? '') !== String(newSnapshot.payment_mode ?? '')
+        || String(oldSnapshot.payment_date ?? '') !== String(newSnapshot.payment_date ?? '')) return 'Renewal Payment';
+    return 'Edit';
+};
 const parseValue = (value) => {
     if (value === null || value === undefined || value === '') return null;
     try { return JSON.parse(value); } catch { return value; }
@@ -62,9 +145,10 @@ const arrayValue = (value) => {
     return Array.isArray(parsed) ? parsed : [];
 };
 const summary = (group) => {
+    if (group.action === 'Verification Submitted') return 'Full renewal verification request submitted';
     if (group.action === 'Delete') return `${group.module} record deleted`;
     if (group.action === 'Create') return `New ${group.module.toLowerCase()} created`;
-    if (group.module === 'Role Permissions') return 'Permissions updated';
+    if (group.module === 'Roles & Permissions') return 'Permissions updated';
     const fields = (group.records || []).map((record) => fieldLabel(record.field_changed));
     return `${fields.slice(0, 2).join(', ')}${fields.length > 2 ? ` +${fields.length - 2} more` : ''} changed`;
 };
@@ -213,8 +297,39 @@ const extractCreateSummary = (group, records) => {
 };
 
 const snapshotRecord = (group, key) => (group.records || []).find((record) => record.field_changed === 'record_snapshot')?.[key] || null;
+const normalizeSnapshot = (snapshot) => {
+    let normalized = snapshot;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (typeof normalized === 'string') {
+            const parsed = parseValue(normalized);
+            if (parsed === normalized) break;
+            normalized = parsed;
+            continue;
+        }
+        if (Array.isArray(normalized)
+            && normalized.every((item) => typeof item === 'string' || typeof item === 'number')) {
+            const parsed = parseValue(normalized.join(''));
+            if (parsed && typeof parsed === 'object') {
+                normalized = parsed;
+                continue;
+            }
+        }
+        if (normalized && typeof normalized === 'object') {
+            const keys = Object.keys(normalized);
+            if (keys.length > 0 && keys.every((key) => /^\d+$/.test(key))) {
+                const parsed = parseValue(Object.values(normalized).join(''));
+                if (parsed && typeof parsed === 'object') {
+                    normalized = parsed;
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    return normalized;
+};
 const snapshotSections = (snapshot) => {
-    if (typeof snapshot === 'string') snapshot = parseValue(snapshot);
+    snapshot = normalizeSnapshot(snapshot);
     if (!snapshot || typeof snapshot !== 'object') return [];
     const labels = {
         customer: 'Customer Details', customers: 'Customer Details', vehicle: 'Vehicle Details', vehicles: 'Vehicle Details',
@@ -223,21 +338,45 @@ const snapshotSections = (snapshot) => {
     };
     const hasSections = Object.keys(snapshot).some((key) => labels[key]);
     if (!hasSections) return [{ label: 'Customer Details', rows: [snapshot] }];
-    return Object.entries(snapshot).map(([section, value]) => ({
-        label: labels[section] || fieldLabel(section),
-        rows: Array.isArray(value) ? value : [value]
-    }));
+    return Object.entries(snapshot).map(([section, value]) => {
+        const rows = Array.isArray(value)
+            ? value
+            : value && typeof value === 'object'
+                ? [value]
+                : [{ [section]: value }];
+        return {
+            label: labels[section] || fieldLabel(section),
+            rows
+        };
+    });
 };
 const SnapshotView = ({ snapshot, title }) => {
-    if (typeof snapshot === 'string') snapshot = parseValue(snapshot);
+    snapshot = normalizeSnapshot(snapshot);
     const sections = snapshotSections(snapshot);
     if (!sections.length) return null;
     return <div className="history-snapshot"><h4>{title}</h4>{sections.map((section) => <section key={section.label}><h5>{section.label}</h5>{section.rows.map((row, index) => <dl key={`${section.label}-${index}`}>{Object.entries(row || {}).filter(([key]) => key !== 'id').map(([key, value]) => <div key={key}><dt>{fieldLabel(key)}</dt><dd>{displayValue(value, key)}</dd></div>)}</dl>)}</section>)}</div>;
+};
+const snapshotForRecord = (group, displayKey) => {
+    const record = (group.records || []).find((item) => item.field_changed === 'record_snapshot');
+    if (!record) return null;
+    const displaySnapshot = normalizeSnapshot(record[displayKey]);
+    const displayKeys = displaySnapshot && typeof displaySnapshot === 'object'
+        ? Object.keys(displaySnapshot)
+        : [];
+    if (displayKeys.length > 0 && displayKeys.some((key) => !/^\\d+$/.test(key))) {
+        return displaySnapshot;
+    }
+    const rawKey = displayKey === 'old_display_snapshot' ? 'old_value' : 'new_value';
+    const rawSnapshot = normalizeSnapshot(record[rawKey]);
+    return rawSnapshot && typeof rawSnapshot === 'object'
+        ? cleanSnapshot(rawSnapshot)
+        : null;
 };
 
 const HistoryPage = () => {
     const [history, setHistory] = useState([]);
     const [modules, setModules] = useState([]);
+    const [actions, setActions] = useState(DEFAULT_ACTIONS);
     const [users, setUsers] = useState([]);
     const [filters, setFilters] = useState(emptyFilters);
     const [appliedFilters, setAppliedFilters] = useState(emptyFilters);
@@ -256,6 +395,9 @@ const HistoryPage = () => {
             const data = response.data?.data || {};
             setHistory(data.history || []);
             setModules(data.modules || []);
+            setActions(Array.from(new Set([...DEFAULT_ACTIONS, ...(data.actions || [])])).sort(
+                (first, second) => first.localeCompare(second)
+            ));
             setUsers(data.users || []);
             setPagination(data.pagination || { page, page_size: pageSize, total: 0, total_pages: 1 });
             setError('');
@@ -290,7 +432,13 @@ const HistoryPage = () => {
             'Customer Vehicle Details',
             'Customer Installation',
             'Customer Payment',
-            'Customer Cash Collection'
+            'Customer Cash Collection',
+            'Customer Details'
+        ]);
+        const renewalModules = new Set([
+            'Renewals',
+            'Renewal Follow-ups',
+            'Renewal Statuses'
         ]);
         const ignoredFields = new Set([
             'record_snapshot',
@@ -328,10 +476,8 @@ const HistoryPage = () => {
                         ? (group.customer_name || '-')
                         : '-',
                     Module: isCustomerChange ? 'Customer Details' : (group.module || '-'),
-                    Action: 'Add',
-                    Field: 'Created Record',
-                    'Old Value': '-',
-                    'New Value': summary,
+                    Action: 'Added',
+                    Changes: `Created Record: ${summary}`,
                     'Changed By': changedByLabel(group)
                 }];
             }
@@ -351,25 +497,90 @@ const HistoryPage = () => {
                 }
                 const { date, time } = splitDateTime(group.changed_at);
                 const isCustomerChange = customerModules.has(group.module);
-                return deletedFields.map((item) => ({
+                return [{
                     Date: date,
                     Time: time,
                     Customer: isCustomerChange
                         ? (group.customer_name || '-')
                         : '-',
                     Module: isCustomerChange ? 'Customer Details' : (group.module || '-'),
-                    Action: 'Delete',
-                    Field: item.field,
-                    'Old Value': item.value,
-                    'New Value': '-',
+                    Action: 'Deleted',
+                    Changes: deletedFields.map((item) => `${item.field}: ${item.value} -> -`).join('\n'),
                     'Changed By': changedByLabel(group)
-                }));
+                }];
             }
-            const allowedFields = action === 'create' || action === 'delete'
-                ? MEANINGFUL_CREATE_FIELDS[group.module]
-                : MEANINGFUL_EDIT_FIELDS[group.module];
-
-            return records.flatMap((record) => {
+            if (action === 'verification submitted') {
+                const snapshotRecordRow = (group.records || []).find(
+                    (record) => record.field_changed === 'record_snapshot'
+                );
+                const payload = snapshotRecordRow?.new_value
+                    ? parseValue(snapshotRecordRow.new_value)
+                    : null;
+                if (!payload || typeof payload !== 'object') return [];
+                const { date, time } = splitDateTime(group.changed_at);
+                return [{
+                    Date: date,
+                    Time: time,
+                    Customer: group.customer_name || '-',
+                    Module: 'Renewal Verification',
+                    Action: 'Verification Submitted',
+                    Changes: formatFullPayloadForExport(payload),
+                    'Changed By': changedByLabel(group)
+                }];
+            }
+            if (action === 'assign' || action === 'transfer') {
+                const snapshotRecordRow = (group.records || []).find(
+                    (record) => record.field_changed === 'record_snapshot'
+                );
+                const oldSnapshot = snapshotRecordRow?.old_display_snapshot
+                    || parseValue(snapshotRecordRow?.old_value)
+                    || {};
+                const newSnapshot = snapshotRecordRow?.new_display_snapshot
+                    || parseValue(snapshotRecordRow?.new_value)
+                    || {};
+                const oldAssignee = oldSnapshot.assigned_user
+                    ?? oldSnapshot.assigned_user_id
+                    ?? '-';
+                const newAssignee = newSnapshot.assigned_user
+                    ?? newSnapshot.assigned_user_id
+                    ?? '-';
+                const { date, time } = splitDateTime(group.changed_at);
+                return [{
+                    Date: date,
+                    Time: time,
+                    Customer: group.customer_name || '-',
+                    Module: group.module || '-',
+                    Action: actionLabel(group.action || 'Edit'),
+                    Changes: `Assigned User: ${oldAssignee} -> ${newAssignee}`,
+                    'Changed By': changedByLabel(group)
+                }];
+            }
+            const allowedFields = MEANINGFUL_EDIT_FIELDS[group.module];
+            const snapshotRecordRow = (group.records || []).find(
+                (record) => record.field_changed === 'record_snapshot'
+            );
+            let snapshotDetails = snapshotRecordRow
+                ? normalizeSnapshot(snapshotRecordRow.new_display_snapshot)
+                    || normalizeSnapshot(snapshotRecordRow.new_value)
+                    || {}
+                : {};
+            const snapshotDetailsKeys = snapshotDetails && typeof snapshotDetails === 'object'
+                ? Object.keys(snapshotDetails)
+                : [];
+            if (snapshotDetailsKeys.length > 0 && snapshotDetailsKeys.every((key) => /^\d+$/.test(key))) {
+                const parsed = parseValue(Object.values(snapshotDetails).join(''));
+                if (parsed && typeof parsed === 'object') {
+                    snapshotDetails = parsed;
+                }
+            }
+            const snapshotChangeDetails = [
+                ['Vehicle No', snapshotDetails.vehicle_no],
+                ['IMEI No', snapshotDetails.imei_no],
+                ['SIM No', snapshotDetails.sim_no_1],
+                ['SIM No 2', snapshotDetails.sim_no_2]
+            ].filter(([, value]) => isMeaningfulExportValue(value))
+                .map(([label, value]) => `${label}: ${displayValue(value, label)}`);
+            const changes = records.flatMap((record) => {
                 const field = String(record.field_changed || '');
                 if (ignoredFields.has(field) || field.startsWith('_')) return [];
                 if (field.endsWith('_id')
@@ -421,29 +632,32 @@ const HistoryPage = () => {
                 if (/charge|amount|pending/i.test(field)
                     && String(oldValue).trim() === '0'
                     && String(newValue).trim() === '0') return [];
-                if (['is_relay', 'is_mines'].includes(field)
+                if (['is_relay', 'is_mines', 'is_ipl'].includes(field)
                     && oldValue === newValue) return [];
 
-                const { date, time } = splitDateTime(record.changed_at || group.changed_at);
-                const isCustomerAdd = action === 'create' && customerModules.has(group.module);
-                const isCustomerChange = customerModules.has(group.module);
-                const customerName = isCustomerChange
-                    ? (group.customer_name || record.customer_name || '-')
-                    : '-';
-                return [{
-                    Date: date,
-                    Time: time,
-                    Customer: customerName,
-                    Module: isCustomerChange
-                        ? 'Customer Details'
-                        : (group.module || record.module || '-'),
-                    Action: isCustomerAdd ? 'Add' : actionLabel(group.action || record.action),
-                    Field: fieldLabel(field),
-                    'Old Value': oldValue,
-                    'New Value': newValue,
-                    'Changed By': changedByLabel(group)
-                }];
+                return [`${fieldLabel(field)}: ${oldValue} -> ${newValue}`];
             });
+            const allChanges = [...snapshotChangeDetails, ...changes];
+            if (!allChanges.length) return [];
+            const { date, time } = splitDateTime(group.changed_at);
+            const isCustomerChange = customerModules.has(group.module)
+                || renewalModules.has(group.module);
+            const customerName = isCustomerChange
+                ? (group.customer_name || '-')
+                : '-';
+            return [{
+                Date: date,
+                Time: time,
+                Customer: customerName,
+                Module: renewalModules.has(group.module)
+                    ? group.module
+                    : customerModules.has(group.module)
+                        ? 'Customer Details'
+                        : (group.module || '-'),
+                Action: actionLabel(group.action || 'Edit'),
+                Changes: allChanges.join('\n'),
+                'Changed By': changedByLabel(group)
+            }];
         });
     };
 
@@ -465,9 +679,7 @@ const HistoryPage = () => {
                 { header: 'Customer', key: 'Customer' },
                 { header: 'Module', key: 'Module' },
                 { header: 'Action', key: 'Action' },
-                { header: 'Field', key: 'Field' },
-                { header: 'Old Value', key: 'Old Value' },
-                { header: 'New Value', key: 'New Value' },
+                { header: 'Changes', key: 'Changes' },
                 { header: 'Changed By', key: 'Changed By' }
             ];
             if (fileType === 'pdf') {
@@ -479,10 +691,8 @@ const HistoryPage = () => {
                         0: { cellWidth: 24 },
                         1: { cellWidth: 18 },
                         2: { cellWidth: 30 },
-                        5: { cellWidth: 34 },
-                        6: { cellWidth: 70 },
-                        7: { cellWidth: 70 },
-                        8: { cellWidth: 32 }
+                        5: { cellWidth: 220 },
+                        6: { cellWidth: 32 }
                     }
                 });
             } else {
@@ -537,12 +747,16 @@ const HistoryPage = () => {
                         {/* ACTION */}
                         <div className="filter-group">
                             <label className="filter-label">Action</label>
-                            <select className="form-control filter-input" value={filters.action} onChange={(event) => updateFilter('action', event.target.value)} aria-label="Filter by action">
-                                <option value="">All actions</option>
-                                <option>Create</option>
-                                <option>Edit</option>
-                                <option>Delete</option>
-                            </select>
+                            <SearchableDropdown
+                                options={[
+                                    { value: '', label: 'All actions' },
+                                    ...actions.map((action) => ({ value: action, label: action }))
+                                ]}
+                                value={filters.action}
+                                onChange={(value) => updateFilter('action', value)}
+                                placeholder="All actions"
+                                aria-label="Filter by action"
+                            />
                         </div>
 
                         {/* DATE FROM */}
@@ -621,7 +835,7 @@ const HistoryPage = () => {
                                     <tr key={group.id}>
                                         <td className="history-date">{formatDateTime(group.changed_at)}</td>
                                         <td>{group.module}</td>
-                                        <td><span className={`badge badge-${String(group.action).toLowerCase()}`}>{actionLabel(group.action)}</span></td>
+                                        <td><span className={`badge badge-${String(inferredGroupAction(group)).toLowerCase()}`}>{actionLabel(inferredGroupAction(group))}</span></td>
                                         <td className="history-summary">{summary(group)}</td>
                                         <td>{changedByLabel(group)}</td>
                                         <td>
@@ -638,8 +852,8 @@ const HistoryPage = () => {
                 <Pagination currentPage={pagination.page} totalItems={pagination.total} pageSize={pagination.page_size} onPageChange={(page) => loadHistory(page)} onPageSizeChange={(size) => loadHistory(1, appliedFilters, size)} itemName="history entries" />
             </div>
             <Modal isOpen={Boolean(selected)} onClose={() => setSelected(null)} title="History Details" maxWidth="900px">
-                {selected && <div className="history-details"><div className="history-detail-meta"><div><strong>Date &amp; Time</strong><span>{formatDateTime(selected.changed_at)}</span></div><div><strong>Module</strong><span>{selected.module}</span></div><div><strong>Action</strong><span className={`badge badge-${String(selected.action).toLowerCase()}`}>{actionLabel(selected.action)}</span></div><div><strong>Changed By</strong><span>{changedByLabel(selected)}</span></div></div>
-                    {selected.action === 'Delete' ? <SnapshotView snapshot={snapshotRecord(selected, 'old_display_snapshot') || cleanSnapshot(parseValue(selected.records?.[0]?.old_value))} title="Deleted Record" /> : selected.action === 'Create' ? <SnapshotView snapshot={snapshotRecord(selected, 'new_display_snapshot') || cleanSnapshot(parseValue(selected.records?.[0]?.new_value))} title="Created Record" /> : <><SnapshotView snapshot={snapshotRecord(selected, 'old_display_snapshot')} title="Old Record" /><SnapshotView snapshot={snapshotRecord(selected, 'new_display_snapshot')} title="New Record" /><div className="history-detail-section"><h4>Changes</h4><table className="history-detail-table"><thead><tr><th>Field</th><th>Old Value</th><th>New Value</th></tr></thead><tbody>{selected.records?.filter((record) => record.field_changed !== 'record_snapshot').map((record) => { let oldValue = auditDisplayValue(record, 'old_display_value'); let newValue = auditDisplayValue(record, 'new_display_value'); if (selected.module === 'Role Permissions') { const oldItems = arrayValue(record.old_display_value); const newItems = arrayValue(record.new_display_value); const added = newItems.filter((item) => !oldItems.includes(item)); const removed = oldItems.filter((item) => !newItems.includes(item)); oldValue = removed.length ? `Permissions Removed:\n${removed.join('\n')}` : '-'; newValue = added.length ? `Permissions Added:\n${added.join('\n')}` : '-'; } return <tr key={record.id}><td>{fieldLabel(record.field_changed)}</td><td><pre>{oldValue}</pre></td><td><pre>{newValue}</pre></td></tr>; })}</tbody></table></div></>}
+                {selected && <div className="history-details"><div className="history-detail-meta"><div><strong>Date &amp; Time</strong><span>{formatDateTime(selected.changed_at)}</span></div><div><strong>Module</strong><span>{selected.module}</span></div><div><strong>Action</strong><span className={`badge badge-${String(inferredGroupAction(selected)).toLowerCase()}`}>{actionLabel(inferredGroupAction(selected))}</span></div><div><strong>Changed By</strong><span>{changedByLabel(selected)}</span></div></div>
+                    {selected.action === 'Delete' ? <SnapshotView snapshot={snapshotForRecord(selected, 'old_display_snapshot') || cleanSnapshot(parseValue(selected.records?.[0]?.old_value))} title="Deleted Record" /> : selected.action === 'Create' ? <SnapshotView snapshot={snapshotForRecord(selected, 'new_display_snapshot') || cleanSnapshot(parseValue(selected.records?.[0]?.new_value))} title="Created Record" /> : <><SnapshotView snapshot={snapshotForRecord(selected, 'old_display_snapshot')} title="Old Record" /><SnapshotView snapshot={snapshotForRecord(selected, 'new_display_snapshot')} title="New Record" /><div className="history-detail-section"><h4>Changes</h4><table className="history-detail-table"><thead><tr><th>Field</th><th>Old Value</th><th>New Value</th></tr></thead><tbody>{selected.records?.filter((record) => record.field_changed !== 'record_snapshot').map((record) => { let oldValue = auditDisplayValue(record, 'old_display_value'); let newValue = auditDisplayValue(record, 'new_display_value'); if (selected.module === 'Roles & Permissions') { const oldItems = arrayValue(record.old_display_value); const newItems = arrayValue(record.new_display_value); const added = newItems.filter((item) => !oldItems.includes(item)); const removed = oldItems.filter((item) => !newItems.includes(item)); oldValue = removed.length ? `Permissions Removed:\n${removed.join('\n')}` : '-'; newValue = added.length ? `Permissions Added:\n${added.join('\n')}` : '-'; } return <tr key={record.id}><td>{fieldLabel(record.field_changed)}</td><td><pre>{oldValue}</pre></td><td><pre>{newValue}</pre></td></tr>; })}</tbody></table></div></>}
                 </div>}
             </Modal>
         </div>
