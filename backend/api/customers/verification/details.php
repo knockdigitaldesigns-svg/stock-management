@@ -126,6 +126,7 @@ function customerVerificationLoadVehicle(
     $stmt = $conn->prepare(
         "SELECT cvd.id, cvd.customer_id, cvd.vehicle_no, cvd.vehicle_type_id,
                 vt.vehicle_type, cvd.device_model_id, dt.device_type AS device_model,
+                cvd.is_relay, cvd.is_mines, cvd.is_ipl,
                 cvd.imei_no, cvd.sim_no_1, cvd.sim_no_2, cvd.validity_months
          FROM customer_vehicle_details cvd
          LEFT JOIN vehicle_types vt ON vt.id = cvd.vehicle_type_id
@@ -790,6 +791,9 @@ foreach ($vehicles as $vehicle) {
             ?? $vehicle['vehicleId']
             ?? null,
         'vehicle_no' => $vehicle['vehicleNo'] ?? $vehicle['vehicle_number'] ?? null,
+        'is_relay' => $vehicle['isRelay'] ?? $vehicle['is_relay'] ?? null,
+        'is_mines' => $vehicle['isMines'] ?? $vehicle['is_mines'] ?? null,
+        'is_ipl' => $vehicle['isIpl'] ?? $vehicle['is_ipl'] ?? null,
         'vehicle_type_id' => $vehicle['vehicleTypeId'] ?? null,
         'vehicle_type' => $vehicle['vehicleType'] ?? null,
         'device_model_id' => $vehicle['deviceModelId'] ?? null,

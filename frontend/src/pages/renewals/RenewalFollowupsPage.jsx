@@ -18,7 +18,7 @@ const followupViews = ['Today', 'Upcoming', 'Overdue', 'Completed'];
 const emptySummary = { Today: 0, Upcoming: 0, Overdue: 0, Completed: 0 };
 
 const RenewalFollowupsPage = () => {
-    const { hasPermission } = useAuth();
+    const { hasPermission, refreshPermissions } = useAuth();
     const navigate = useNavigate();
     const [renewals, setRenewals] = useState([]);
     const [statuses, setStatuses] = useState([]);
@@ -200,8 +200,27 @@ const RenewalFollowupsPage = () => {
             setFollowupRenewal(null);
             setMessage(response.data.message || 'Renewal follow-up saved.');
             if (isResolvedStatus) {
+                try {
+                    await refreshPermissions();
+                } catch {
+                    // The renewal page will refresh permissions through AuthContext.
+                }
+                const canOpenRenewalAction = hasPermission('customer_renewals.view')
+                    || hasPermission('customer_renewals.edit')
+                    || hasPermission('customer_renewals.renew')
+                    || hasPermission('renewals.view')
+                    || hasPermission('renewals.edit');
+                if (!canOpenRenewalAction) {
+                    setMessage('Renewal follow-up resolved. This role does not have renewal edit permission.');
+                    setLoading(true);
+                    await loadRenewals(page);
+                    return;
+                }
                 navigate('/customer-management/renewals', {
-                    state: { renewalEditId: renewalId }
+                    state: {
+                        renewalEditId: renewalId,
+                        requireRenewalSubmit: true
+                    }
                 });
                 return;
             }

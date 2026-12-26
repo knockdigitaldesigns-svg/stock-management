@@ -36,6 +36,12 @@ $where = [];
 $params = [];
 $types = '';
 
+if (($requestId = filter_input(INPUT_GET, 'request_id', FILTER_VALIDATE_INT)) !== false && $requestId) {
+    $where[] = 'cr.id = ?';
+    $params[] = $requestId;
+    $types .= 'i';
+}
+
 // Search filter
 if (($search = trim((string)($_GET['search'] ?? ''))) !== '') {
     $where[] = '(

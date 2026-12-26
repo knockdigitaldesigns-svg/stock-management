@@ -84,7 +84,7 @@ try {
     writeAudit(
         $conn,
         $userId,
-        'User',
+        'Change Password',
         'View Password',
         'credential',
         null,

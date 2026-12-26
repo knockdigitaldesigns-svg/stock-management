@@ -98,7 +98,7 @@ try {
     }
     $updateStmt->close();
 
-    writeAudit($conn, $id, 'User', 'Reset Password', 'password', null, 'Password reset by Super Admin', $currentUser);
+    writeAudit($conn, $id, 'Change Password', 'Reset Password', 'password', null, 'Password reset by Super Admin', $currentUser);
     $conn->commit();
 
     $conn->close();

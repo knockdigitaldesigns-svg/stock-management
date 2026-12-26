@@ -313,7 +313,7 @@ function rejectCustomerPaymentVerificationApplication(
             : [];
         $isMarkerOnlyChange = $changedVehicle
             && count($changedFields) > 0
-            && count(array_diff($changedFields, ['is_relay', 'is_mines'])) === 0;
+            && count(array_diff($changedFields, ['is_relay', 'is_mines', 'is_ipl'])) === 0;
         if ($changedVehicle && !$isMarkerOnlyChange && $vehicleId > 0) {
             $existingVehicleEdits[] = $vehicleId;
         }
@@ -368,13 +368,14 @@ function rejectCustomerPaymentVerificationApplication(
             $vehicleId = (int) ($submissionVehicle['vehicle_record_id'] ?? $submissionVehicle['id'] ?? 0);
             $markerOnly = !empty($submissionVehicle['changed']['vehicle'])
                 && count($changedFields) > 0
-                && count(array_diff($changedFields, ['is_relay', 'is_mines'])) === 0;
+                && count(array_diff($changedFields, ['is_relay', 'is_mines', 'is_ipl'])) === 0;
             if (!$markerOnly || $vehicleId <= 0) {
                 continue;
             }
             $hasPreviousRelay = array_key_exists('previous_is_relay', $submissionVehicle);
             $hasPreviousMines = array_key_exists('previous_is_mines', $submissionVehicle);
-            if (!$hasPreviousRelay && !$hasPreviousMines) {
+            $hasPreviousIpl = array_key_exists('previous_is_ipl', $submissionVehicle);
+            if (!$hasPreviousRelay && !$hasPreviousMines && !$hasPreviousIpl) {
                 continue;
             }
             $fallbackMarkers = [];
@@ -383,6 +384,9 @@ function rejectCustomerPaymentVerificationApplication(
             }
             if ($hasPreviousMines) {
                 $fallbackMarkers['is_mines'] = (int) filter_var($submissionVehicle['previous_is_mines'], FILTER_VALIDATE_BOOLEAN);
+            }
+            if ($hasPreviousIpl) {
+                $fallbackMarkers['is_ipl'] = (int) filter_var($submissionVehicle['previous_is_ipl'], FILTER_VALIDATE_BOOLEAN);
             }
             $vehicleMarkerSnapshot[(string) $vehicleId] = $fallbackMarkers;
         }
@@ -408,6 +412,11 @@ function rejectCustomerPaymentVerificationApplication(
                 $restoreMarkerParts[] = 'is_mines = ?';
                 $restoreMarkerTypes .= 'i';
                 $restoreMarkerValues[] = (int) $markerValues['is_mines'];
+            }
+            if (array_key_exists('is_ipl', $markerValues)) {
+                $restoreMarkerParts[] = 'is_ipl = ?';
+                $restoreMarkerTypes .= 'i';
+                $restoreMarkerValues[] = (int) $markerValues['is_ipl'];
             }
             if (!$restoreMarkerParts) {
                 continue;

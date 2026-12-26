@@ -38,21 +38,20 @@ try {
     
     if ($toOwnerType !== $oldRecord['to_owner_type'] || $toOwnerId !== (int)$oldRecord['to_owner_id']) {
          if ($toOwnerType === 'dealer') {
-             $ownerCheck = $conn->prepare("SELECT dealer_name, installation_status FROM dealers WHERE id = ?");
+             $ownerCheck = $conn->prepare("SELECT dealer_name, installation_status FROM dealers WHERE id = ? AND LOWER(TRIM(COALESCE(status, ''))) = 'active'");
              $ownerCheck->bind_param('i', $toOwnerId);
              $ownerCheck->execute();
              $ownerRow = $ownerCheck->get_result()->fetch_assoc();
              $ownerCheck->close();
-             if (!$ownerRow) throw new Exception('Target dealer not found.');
-             if ($ownerRow['installation_status'] === 'Not Willing') throw new Exception('Cannot transfer to a Not Willing dealer.');
+             if (!$ownerRow) throw new Exception('Target dealer is inactive or not found.');
              $toOwnerName = $ownerRow['dealer_name'];
          } else {
-             $ownerCheck = $conn->prepare("SELECT technician_name FROM technicians WHERE id = ?");
+             $ownerCheck = $conn->prepare("SELECT technician_name FROM technicians WHERE id = ? AND LOWER(TRIM(COALESCE(status, ''))) = 'active'");
              $ownerCheck->bind_param('i', $toOwnerId);
              $ownerCheck->execute();
              $ownerRow = $ownerCheck->get_result()->fetch_assoc();
              $ownerCheck->close();
-             if (!$ownerRow) throw new Exception('Target technician not found.');
+             if (!$ownerRow) throw new Exception('Target technician is inactive or not found.');
              $toOwnerName = $ownerRow['technician_name'];
          }
          

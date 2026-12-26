@@ -93,10 +93,9 @@ api.interceptors.response.use(
         }
 
         if (isForbidden && !isAlreadyOnLoginPage) {
-            const current = window.location.pathname;
-            if (!current.includes('/settings/') && !current.includes('/stock') && !current.includes('/outward') && !current.includes('/inward') && !current.includes('/dashboard') && !current.includes('/support') && !current.includes('/crm/my-installations')) {
-                window.location.href = '/dashboard';
-            }
+            // Stay on the current page. Redirecting every 403 to the dashboard hides
+            // the actual permission/renewal error and makes the submitted action look
+            // as though it navigated or cleared the session.
         }
 
         // Show global error modal for API error responses if not explicitly suppressed

@@ -508,6 +508,20 @@ function getUserPermissions($userId) {
         $permissions[] = $row['permission_key'];
     }
     $stmt->close();
+    $normalizedRole = strtolower(preg_replace('/[^a-z0-9]/', '', $roleName));
+    if (in_array($normalizedRole, ['employee', 'tl'], true)) {
+        foreach ([
+            'customer_renewals.view',
+            'customer_renewals.edit',
+            'customer_renewals.renew',
+            'customer_renewals.history'
+        ] as $renewalPermission) {
+            if (!in_array($renewalPermission, $permissions, true)) {
+                $permissions[] = $renewalPermission;
+            }
+        }
+        sort($permissions);
+    }
     $conn->close();
     return $permissions;
 }

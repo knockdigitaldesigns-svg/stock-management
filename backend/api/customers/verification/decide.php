@@ -55,7 +55,7 @@ try {
             : [];
         if (!empty($submissionVehicle['changed']['vehicle'])
             && count($changedFields) > 0
-            && count(array_diff($changedFields, ['is_relay', 'is_mines'])) === 0) {
+            && count(array_diff($changedFields, ['is_relay', 'is_mines', 'is_ipl'])) === 0) {
             $isMarkerOnlyCustomerEdit = true;
             break;
         }
@@ -166,12 +166,12 @@ try {
                 $vehicleId = (int) ($submissionVehicle['vehicle_record_id'] ?? $submissionVehicle['id'] ?? 0);
                 $markerOnly = !empty($submissionVehicle['changed']['vehicle'])
                     && count($changedFields) > 0
-                    && count(array_diff($changedFields, ['is_relay', 'is_mines'])) === 0;
+                    && count(array_diff($changedFields, ['is_relay', 'is_mines', 'is_ipl'])) === 0;
                 if (!$markerOnly || $vehicleId <= 0) {
                     continue;
                 }
                 $vehicleSnapshotStmt = $conn->prepare(
-                    'SELECT id, is_relay, is_mines
+                    'SELECT id, is_relay, is_mines, is_ipl
                      FROM customer_vehicle_details
                      WHERE id = ? AND customer_id = ? FOR UPDATE'
                 );
@@ -188,7 +188,8 @@ try {
                 if ($vehicleMarker) {
                     $vehicleMarkerSnapshot[(string) $vehicleId] = [
                         'is_relay' => (int) ($vehicleMarker['is_relay'] ?? 0),
-                        'is_mines' => (int) ($vehicleMarker['is_mines'] ?? 0)
+                        'is_mines' => (int) ($vehicleMarker['is_mines'] ?? 0),
+                        'is_ipl' => (int) ($vehicleMarker['is_ipl'] ?? 0)
                     ];
                 }
             }

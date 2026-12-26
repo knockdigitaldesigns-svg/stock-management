@@ -72,6 +72,7 @@ const changedVehicleFieldCategories = {
         'vehicle_no',
         'is_relay',
         'is_mines',
+        'is_ipl',
         'vehicle_username',
         'vehicle_platform_id',
         'vehicle_type_id',
@@ -171,6 +172,8 @@ const hasCompletedPaymentPart2 = (vehicle) => {
         && Math.abs(chargeTotal - totalSaleAmount) <= 0.005
         && Math.abs(totalAmount - totalSaleAmount) <= 0.005;
 };
+
+const isEnabledFlag = (value) => value === true || value === 1 || value === '1' || String(value).toLowerCase() === 'true';
 
 const getInstallationPersonMismatchMessage = (vehicle) => {
     const deviceOwner = vehicle.device_owner_type && vehicle.device_owner_id
@@ -552,9 +555,15 @@ const CustomerViewPage = () => {
                 const savedVehicle = resumedVehicles.find(
                     (item) => Number(item.vehicle_record_id || item.id) === Number(vehicle.id)
                 );
+                const mergedVehicle = mergeVehicleDraft(vehicle, savedVehicle);
                 return {
-                    ...mergeVehicleDraft(vehicle, savedVehicle),
-                    id: vehicle.id
+                    ...mergedVehicle,
+                    id: vehicle.id,
+                    // The persisted vehicle record is authoritative unless this is
+                    // an explicitly changed vehicle correction draft.
+                    is_ipl: savedVehicle?.changed?.vehicle
+                        ? savedVehicle.is_ipl
+                        : vehicle.is_ipl
                 };
             });
             const verificationRequestVehicles = hydratedVehicles.filter(
@@ -803,7 +812,9 @@ const CustomerViewPage = () => {
                             new_sim_no_1: resumedReplacement.new_sim_no_1 || '',
                             installation_person_type: resumedReplacement.installation_person_type || '',
                             installation_person_id: String(resumedReplacement.installation_person_id || ''),
+                            lead_closure_by_type: resumedReplacement.lead_closure_by_type || 'ET Office',
                             lead_closure_by_user_id: String(resumedReplacement.lead_closure_by_user_id || ''),
+                            lead_closure_by_technician_id: String(resumedReplacement.lead_closure_by_technician_id || ''),
                             installation_date: resumedReplacement.installation_date || '',
                             replacement_validity_id: String(resumedReplacement.validity_id || ''),
                             replacement_total_amount: resumedReplacement.replacement_total_amount ?? '',
@@ -980,6 +991,9 @@ const CustomerViewPage = () => {
                 }
                 if (field === 'is_mines' && nextVehicle.previous_is_mines === undefined) {
                     nextVehicle.previous_is_mines = Boolean(vehicle.is_mines);
+                }
+                if (field === 'is_ipl' && nextVehicle.previous_is_ipl === undefined) {
+                    nextVehicle.previous_is_ipl = Boolean(vehicle.is_ipl);
                 }
                 return nextVehicle;
             })
@@ -2106,9 +2120,11 @@ const CustomerViewPage = () => {
                 return false;
             }
             if (requiresReactivation) {
+                const leadClosureByType = replacementForm.lead_closure_by_type || 'ET Office';
                 if (!replacementForm.installation_person_type
                     || (replacementForm.installation_person_type !== 'Direct' && !replacementForm.installation_person_id)
-                    || !replacementForm.lead_closure_by_user_id
+                    || (leadClosureByType === 'ET Office' && !replacementForm.lead_closure_by_user_id)
+                    || (leadClosureByType === 'Technician' && !replacementForm.lead_closure_by_technician_id)
                     || !installationDate
                     || installationDate > today
                     || !replacementForm.replacement_validity_id) {
@@ -2173,7 +2189,13 @@ const CustomerViewPage = () => {
                     new_sim_no_1: String(replacementForm.new_sim_no_1 || '').trim(),
                     installation_person_type: requiresReactivation ? replacementForm.installation_person_type : '',
                     installation_person_id: requiresReactivation ? Number(replacementForm.installation_person_id || 0) : 0,
+                    lead_closure_by_type: requiresReactivation
+                        ? (replacementForm.lead_closure_by_type || 'ET Office')
+                        : 'ET Office',
                     lead_closure_by_user_id: requiresReactivation ? Number(replacementForm.lead_closure_by_user_id || 0) : 0,
+                    lead_closure_by_technician_id: requiresReactivation
+                        ? Number(replacementForm.lead_closure_by_technician_id || 0)
+                        : 0,
                     installation_date: requiresReactivation ? replacementForm.installation_date : '',
                     validity_id: requiresReactivation ? Number(replacementForm.replacement_validity_id || 0) : 0,
                     replacement_total_amount: replacementTotalAmount,
@@ -2247,6 +2269,7 @@ const CustomerViewPage = () => {
                         vehicle_no: vehicle.vehicle_no,
                         is_relay: Boolean(vehicle.is_relay),
                         is_mines: Boolean(vehicle.is_mines),
+                        is_ipl: isEnabledFlag(vehicle.is_ipl),
                         vehicle_username: String(vehicle.vehicle_username || '').trim(),
                         vehicle_platform_id: Number(vehicle.vehicle_platform_id || 0) || null,
                         vehicle_type_id: Number(vehicle.vehicle_type_id),
@@ -2334,6 +2357,7 @@ const CustomerViewPage = () => {
                         vehicle_no: vehicle.vehicle_no,
                         is_relay: Boolean(vehicle.is_relay),
                         is_mines: Boolean(vehicle.is_mines),
+                        is_ipl: isEnabledFlag(vehicle.is_ipl),
                         vehicle_type_id: vehicle.vehicle_type_id,
                         imei_no: vehicle.imei_no,
                         sim_no_1: vehicle.sim_no_1,
@@ -3050,7 +3074,18 @@ const CustomerViewPage = () => {
                                                 </label>
                                             </div>
                                         )}
-                                        <EditField label="IMEI No" value={vehicle.imei_no} onChange={(value) => updateVehicleField(vehicle.id, 'imei_no', value)} inputMode="numeric" maxLength={15} disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)} {...fieldPresentation('imei_no', activeStepErrors, vehicle.id)} />
+                                        <div>
+                                            <EditField label="IMEI No" value={vehicle.imei_no} onChange={(value) => updateVehicleField(vehicle.id, 'imei_no', value)} inputMode="numeric" maxLength={15} disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)} {...fieldPresentation('imei_no', activeStepErrors, vehicle.id)} />
+                                            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={isEnabledFlag(vehicle.is_ipl)}
+                                                    onChange={(event) => updateVehicleField(vehicle.id, 'is_ipl', event.target.checked)}
+                                                    disabled={saving || Boolean(replacementForms[vehicle.id]?.replacement_type)}
+                                                />
+                                                IPL
+                                            </label>
+                                        </div>
                                         <EditField label="SIM No 1" value={vehicle.sim_no_1} onChange={(value) => updateVehicleField(vehicle.id, 'sim_no_1', value)} inputMode="numeric" maxLength={13} disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)} {...fieldPresentation('sim_no_1', activeStepErrors, vehicle.id)} />
                                         <EditField label="SIM No 2" value={vehicle.sim_no_2} onChange={(value) => updateVehicleField(vehicle.id, 'sim_no_2', value)} inputMode="numeric" maxLength={13} disabled={Boolean(replacementForms[vehicle.id]?.replacement_type)} {...fieldPresentation('sim_no_2', activeStepErrors, vehicle.id)} />
                                         <EditSelect
@@ -3204,14 +3239,44 @@ const CustomerViewPage = () => {
                                                             getLabel={(option) => option.dealer_name}
                                                         />
                                                     ) : null}
-                                                    <EditSelect
-                                                        label="Lead Closure By"
-                                                        value={replacementForms[vehicle.id].lead_closure_by_user_id || ''}
-                                                        onChange={(value) => updateReplacementField(vehicle.id, 'lead_closure_by_user_id', value)}
-                                                        options={masterData.closureUsers}
-                                                        getValue={(option) => option.id}
-                                                        getLabel={(option) => option.employee_name || option.username}
-                                                    />
+                                                    <div style={{ marginBottom: '12px' }}>
+                                                        <strong>Lead Closure By</strong>
+                                                        <div style={{ display: 'flex', gap: '16px', margin: '8px 0' }}>
+                                                            {['ET Office', 'Technician'].map((leadClosureType) => (
+                                                                <label key={leadClosureType} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={(replacementForms[vehicle.id].lead_closure_by_type || 'ET Office') === leadClosureType}
+                                                                        onChange={() => {
+                                                                            updateReplacementField(vehicle.id, 'lead_closure_by_type', leadClosureType);
+                                                                            updateReplacementField(vehicle.id, 'lead_closure_by_user_id', '');
+                                                                            updateReplacementField(vehicle.id, 'lead_closure_by_technician_id', '');
+                                                                        }}
+                                                                    />
+                                                                    {leadClosureType}
+                                                                </label>
+                                                            ))}
+                                                        </div>
+                                                        {(replacementForms[vehicle.id].lead_closure_by_type || 'ET Office') === 'Technician' ? (
+                                                            <EditSelect
+                                                                label="Closure Technician"
+                                                                value={replacementForms[vehicle.id].lead_closure_by_technician_id || ''}
+                                                                onChange={(value) => updateReplacementField(vehicle.id, 'lead_closure_by_technician_id', value)}
+                                                                options={masterData.technicians}
+                                                                getValue={(option) => option.id}
+                                                                getLabel={(option) => option.technician_name}
+                                                            />
+                                                        ) : (
+                                                            <EditSelect
+                                                                label="Closure User"
+                                                                value={replacementForms[vehicle.id].lead_closure_by_user_id || ''}
+                                                                onChange={(value) => updateReplacementField(vehicle.id, 'lead_closure_by_user_id', value)}
+                                                                options={masterData.closureUsers}
+                                                                getValue={(option) => option.id}
+                                                                getLabel={(option) => option.employee_name || option.username}
+                                                            />
+                                                        )}
+                                                    </div>
                                                     <EditField
                                                         label="Installation Date"
                                                         value={replacementForms[vehicle.id].installation_date || ''}

@@ -25,6 +25,7 @@ const initialForm = {
     vehicle_no: '',
     is_relay: false,
     is_mines: false,
+    is_ipl: false,
     vehicle_username: '',
     vehicle_platform_id: '',
     vehicle_type_id: '',
@@ -653,6 +654,9 @@ const CustomerVehicleDetailsPage = () => {
             is_mines:
                 Boolean(vehicle.is_mines),
 
+            is_ipl:
+                Boolean(vehicle.is_ipl),
+
             vehicle_username:
                 vehicle.vehicle_username ??
                 '',
@@ -806,6 +810,9 @@ const CustomerVehicleDetailsPage = () => {
 
                 is_mines:
                     Boolean(stored.step2.is_mines),
+
+                is_ipl:
+                    Boolean(stored.step2.is_ipl),
 
                 vehicle_username:
                     stored.step2.vehicle_username ??
@@ -1951,6 +1958,9 @@ const CustomerVehicleDetailsPage = () => {
                 is_mines:
                     Boolean(form.is_mines),
 
+                is_ipl:
+                    Boolean(form.is_ipl),
+
                 vehicle_username:
                     form.vehicle_username.trim(),
 
@@ -2914,6 +2924,17 @@ const CustomerVehicleDetailsPage = () => {
                                     </small>
 
                                 )}
+
+                                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
+                                    <input
+                                        type="checkbox"
+                                        name="is_ipl"
+                                        checked={Boolean(form.is_ipl)}
+                                        onChange={handleChange}
+                                        disabled={saving}
+                                    />
+                                    IPL
+                                </label>
 
 
                             </div>

@@ -459,7 +459,18 @@ const buildPermissionMatrix = (definitions = [], assigned = []) => {
         const permissionKeys = {};
 
         Object.entries(supportedActions).forEach(([action, keys]) => {
-            const dbKey = keys.find((k) => defKeys.has(k));
+            const preferredRenewalKey = modConfig.name === 'Renewals'
+                ? {
+                    view: 'customer_renewals.view',
+                    edit: 'customer_renewals.edit',
+                    delete: 'renewals.delete',
+                    renew: 'customer_renewals.renew',
+                    history: 'customer_renewals.history'
+                }[action]
+                : null;
+            const dbKey = preferredRenewalKey && defKeys.has(preferredRenewalKey)
+                ? preferredRenewalKey
+                : keys.find((k) => defKeys.has(k));
             permissionKeys[action] = dbKey || keys[0];
         });
 

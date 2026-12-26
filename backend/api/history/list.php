@@ -49,7 +49,8 @@ function historyDisplayValue($value, string $field, array $lookups, ?string $own
     if ($field === 'lead_closure_id') return $lookups['lead_closures'][$raw] ?? $raw;
     if ($field === 'lead_closure_by_user_id') return $lookups['users'][$raw] ?? $raw;
     if ($field === 'lead_closure_by_technician_id') return $lookups['technicians'][$raw] ?? $raw;
-    if (in_array($field, ['is_relay', 'is_mines'], true)) {
+    if (in_array($field, ['assigned_user_id', 'assigned_by_user_id'], true)) return $lookups['users'][$raw] ?? $raw;
+    if (in_array($field, ['is_relay', 'is_mines', 'is_ipl'], true)) {
         return in_array($raw, ['1', 'true', 'yes'], true) ? 'Yes' : 'No';
     }
     if ($field === 'customer_id') return $lookups['customers'][$raw] ?? $raw;
@@ -100,6 +101,8 @@ function historyDisplaySnapshot(array $snapshot, array $lookups): array
                 'lead_closure_id' => 'lead_closure',
                 'lead_closure_by_user_id' => 'lead_closure_by_user',
                 'lead_closure_by_technician_id' => 'lead_closure_by_technician',
+                'assigned_user_id' => 'assigned_user',
+                'assigned_by_user_id' => 'assigned_by',
                 'customer_id' => 'customer',
                 'device_id' => 'device',
                 'sim_id' => 'sim',
@@ -147,33 +150,76 @@ if ($search !== '') {
     array_push($params, $like, $like, $like, $like, $like, $like, $like);
     $types .= 'sssssss';
 }
+$actionAliases = [
+    'Added' => ['Create'],
+    'Edited' => ['Edit'],
+    'Deleted' => ['Delete'],
+    'Assigned' => ['Assign', 'Assigned'],
+    'Transferred' => ['Transfer', 'Transferred'],
+    'Renewed' => ['Renew SIM', 'Renewed'],
+    'Deactivated' => ['Deactivate SIM', 'Deactivated'],
+    'Reactivated' => ['Reactivate SIM', 'Reactivated'],
+    'Archived' => ['Archive', 'Archived'],
+    'Unarchived' => ['Unarchive', 'Unarchived'],
+    'Safe Custody' => ['Safe Custody'],
+    'Payment Added' => ['Payment Added', 'Renewal Payment'],
+    'Approved' => ['Approved', 'Admin Approved', 'Admin Approved — Awaiting Delivery', 'Admin Approved (New Customer Created)', 'Verification Approved — Courier Assets Allocated'],
+    'Rejected' => ['Rejected', 'Admin Reject', 'Admin Rejected Courier Edit', 'Approved Courier Edit Rejected', 'Verification Rejected'],
+    'Reset Password' => ['Reset Password'],
+    'Deactivate Login' => ['Deactivate Login'],
+    'View Password' => ['View Password'],
+    'Settlement' => ['Settlement']
+];
 foreach (['module', 'action'] as $filter) {
     if (trim((string) ($_GET[$filter] ?? '')) !== '') {
         $value = trim((string) $_GET[$filter]);
         if ($filter === 'module') {
             $moduleAliases = [
-                'Renewals' => ['Renewal'],
-                'Renewal Follow-ups' => ['Renewal Follow-up'],
-                'Renewal Statuses' => ['Renewal Follow-up Status'],
-                'Customer Details' => ['Customer', 'Customer Vehicle Details', 'Customer Installation', 'Customer Payment', 'Customer Cash Collection'],
-                'Stock Management' => ['Stock Allocation', 'Stock Allocation Payment'],
+                'Device Maintenance' => ['Device Maintenance', 'Device'],
+                'SIM Maintenance' => ['SIM Maintenance', 'SIM', 'Stock Allocation SIM Lifecycle'],
+                'Inward Reports' => ['Inward Reports'],
                 'Dealer' => ['Dealer'],
+                'Dealer SIM Activation' => ['Dealer SIM Activation'],
                 'Technician' => ['Technician'],
-                'User' => ['User'],
-                'Users' => ['User'],
-                'Roles' => ['Role', 'Role Permissions'],
-                'Settings' => ['Platform', 'Payment Mode', 'Device Type', 'Device Alert', 'Vehicle Type', 'SIM Type', 'SIM Validity', 'Sale Amount', 'Lead Closure', 'Attendance Settings'],
-                'Payment Modes' => ['Payment Mode'],
-                'Platform' => ['Platform'],
-                'Device Types' => ['Device Type'],
-                'Vehicle Types' => ['Vehicle Type'],
-                'SIM Validities' => ['SIM Validity'],
-                'Lead Closures' => ['Lead Closure'],
-                'Sale Amounts' => ['Sale Amount'],
-                'Support' => ['Support Ticket', 'Support Question'],
-                'CRM' => ['CRM Lead', 'CRM Lead Follow-up', 'CRM Lead Workflow', 'CRM Lead Closure', 'CRM Lead Status', 'CRM Lead Stage', 'CRM Pipeline', 'CRM Campaign', 'CRM Installation'],
+                'Outward Reports' => ['Outward Reports'],
+                'Installation Persons' => ['Installation Persons'],
+                'Stock Management' => ['Stock Management', 'Stock Allocation', 'Stock Allocation Payment'],
+                'Stock Transfer' => ['Stock Transfer'],
+                'Device Alert' => ['Device Alert'],
+                'Courier' => ['Courier'],
+                'Customer Details' => ['Customer Details', 'Customer', 'Customer Vehicle Details', 'Customer Installation', 'Customer Payment', 'Customer Cash Collection', 'Customer Reports'],
+                'Renewals' => ['Renewals', 'Renewal'],
+                'Renewal Follow-ups' => ['Renewal Follow-ups', 'Renewal Follow-up'],
+                'Renewal Statuses' => ['Renewal Statuses', 'Renewal Follow-up Status'],
+                'SIM Lifecycle' => ['SIM Lifecycle'],
+                'Verification' => ['Verification'],
+                'Renewal Verification' => ['Renewal Verification'],
+                'My Verification Requests' => ['My Verification Requests'],
+                'Pipeline Management' => ['Pipeline Management', 'CRM Pipeline'],
+                'Campaign Management' => ['Campaign Management', 'CRM Campaign'],
+                'Lead Status Master' => ['Lead Status Master', 'CRM Lead Status'],
+                'Lead Stage Master' => ['Lead Stage Master', 'CRM Lead Stage'],
+                'All Leads' => ['All Leads', 'CRM Lead', 'CRM Lead Workflow'],
+                'My Leads' => ['My Leads'],
+                'Lead Distribution' => ['Lead Distribution'],
+                'Follow-ups' => ['Follow-ups', 'CRM Lead Follow-up'],
+                'Lead Converter' => ['Lead Converter'],
+                'Form Approval' => ['Form Approval', 'CRM Lead Closure'],
+                'My Installation' => ['My Installation', 'CRM Installation'],
                 'History' => ['History'],
-                'Attendance' => ['Attendance Settings']
+                'Support' => ['Support', 'Support Ticket', 'Support Question'],
+                'Attendance' => ['Attendance', 'Attendance Settings'],
+                'Employee Working Reports' => ['Employee Working Reports'],
+                'Payment Modes' => ['Payment Modes', 'Payment Mode'],
+                'Device Types' => ['Device Types', 'Device Type'],
+                'Vehicle Types' => ['Vehicle Types', 'Vehicle Type'],
+                'Lead Closure' => ['Lead Closure'],
+                'Sale Amount' => ['Sale Amount', 'Sale Amounts'],
+                'SIM Validity' => ['SIM Validity', 'SIM Validities'],
+                'Roles & Permissions' => ['Roles & Permissions', 'Role', 'Role Permissions', 'Roles'],
+                'Add User' => ['Add User', 'User', 'Users'],
+                'Transaction ID Lookup' => ['Transaction ID Lookup'],
+                'Change Password' => ['Change Password']
             ];
             $matchedModules = $moduleAliases[$value] ?? [$value];
             $placeholders = implode(', ', array_fill(0, count($matchedModules), '?'));
@@ -183,9 +229,13 @@ foreach (['module', 'action'] as $filter) {
                 $types .= 's';
             }
         } else {
-            $where[] = "h.{$filter} = ?";
-            $params[] = $value;
-            $types .= 's';
+            $matchedActions = $actionAliases[$value] ?? [$value];
+            $placeholders = implode(', ', array_fill(0, count($matchedActions), '?'));
+            $where[] = "h.action IN ({$placeholders})";
+            foreach ($matchedActions as $matchedAction) {
+                $params[] = $matchedAction;
+                $types .= 's';
+            }
         }
     }
 }
@@ -403,48 +453,40 @@ $softwareModules = [
     'Device Alert',
     'Courier',
     'Customer Details',
-    'Customer Vehicle Details',
-    'Customer Installation',
-    'Customer Payment',
-    'Customer Cash Collection',
-    'Customer Reports',
     'Renewals',
-    'Renewal',
     'Renewal Follow-ups',
-    'Renewal Follow-up',
-    'Renewal Follow-up Status',
     'Renewal Statuses',
     'SIM Lifecycle',
     'Verification',
     'Renewal Verification',
     'My Verification Requests',
+    'Pipeline Management',
+    'Campaign Management',
+    'Lead Status Master',
+    'Lead Stage Master',
+    'All Leads',
+    'My Leads',
+    'Lead Distribution',
+    'Follow-ups',
+    'Lead Converter',
+    'Form Approval',
+    'My Installation',
     'CRM',
-    'CRM Lead',
-    'CRM Lead Follow-up',
-    'CRM Lead Workflow',
-    'CRM Lead Closure',
-    'CRM Lead Status',
-    'CRM Lead Stage',
-    'CRM Pipeline',
-    'CRM Campaign',
     'Support',
-    'Support Ticket',
-    'Support Question',
     'Attendance',
     'Employee Working Reports',
     'History',
     'Settings',
-    'Users',
-    'Roles',
-    'Role Permissions',
     'Payment Modes',
-    'Platform',
     'Device Types',
     'Vehicle Types',
-    'SIM Validities',
-    'Lead Closures',
-    'Sale Amounts',
+    'Lead Closure',
+    'Sale Amount',
+    'SIM Validity',
+    'Roles & Permissions',
+    'Add User',
     'Transaction ID Lookup',
+    'Change Password',
     'Attendance Settings'
 ];
 $moduleSet = [];
@@ -458,6 +500,23 @@ $modules = array_keys($moduleSet);
 $users = [];
 $userResult = $conn->query("SELECT id, username FROM users WHERE status = 'active' ORDER BY username ASC");
 while ($userResult && ($row = $userResult->fetch_assoc())) $users[] = ['id' => (int) $row['id'], 'username' => $row['username']];
+$actions = [
+    'Renewed', 'Assigned', 'Transferred', 'Added', 'Edited', 'Deleted', 'Archived', 'Unarchived',
+    'Deactivated', 'Reactivated', 'Safe Custody', 'Payment Added', 'Approved', 'Rejected',
+    'Settlement', 'Reset Password', 'Deactivate Login', 'View Password'
+];
+$actionResult = $conn->query('SELECT DISTINCT action FROM history WHERE NULLIF(TRIM(action), "") IS NOT NULL ORDER BY action');
+$actionLabels = [
+    'Create' => 'Added', 'Edit' => 'Edited', 'Delete' => 'Deleted', 'Assign' => 'Assigned',
+    'Transfer' => 'Transferred', 'Renew SIM' => 'Renewed', 'Deactivate SIM' => 'Deactivated',
+    'Reactivate SIM' => 'Reactivated', 'Archive' => 'Archived', 'Unarchive' => 'Unarchived'
+];
+while ($actionResult && ($row = $actionResult->fetch_assoc())) {
+    $action = trim((string) $row['action']);
+    $label = $actionLabels[$action] ?? $action;
+    if (!in_array($label, $actions, true)) $actions[] = $label;
+}
+sort($actions, SORT_NATURAL | SORT_FLAG_CASE);
 $conn->close();
 
 sendResponse(true, 'History fetched successfully.', [
@@ -469,6 +528,7 @@ sendResponse(true, 'History fetched successfully.', [
         'total_pages' => $totalPages
     ],
     'modules' => $modules,
+    'actions' => $actions,
     'users' => $users
 ]);
 ?>

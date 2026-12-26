@@ -43,6 +43,7 @@ export const AuthProvider = ({ children }) => {
         const saved = localStorage.getItem('permissions');
         return saved ? JSON.parse(saved) : [];
     });
+    const [permissionsLoaded, setPermissionsLoaded] = useState(false);
     const lastActivityRef = useRef(0);
     const lastActivityWriteRef = useRef(0);
     const lastActivitySyncRef = useRef(0);
@@ -80,6 +81,7 @@ export const AuthProvider = ({ children }) => {
                 }
                 if (active && requestRevision === authContextRevisionRef.current) {
                     setPermissions(permissionList);
+                    setPermissionsLoaded(true);
                     const serverUser = response.data?.data?.user;
                     if (serverUser && typeof serverUser === 'object') {
                         setUser((current) => ({
@@ -91,6 +93,10 @@ export const AuthProvider = ({ children }) => {
                 }
             } catch (error) {
                 console.error('Unable to refresh authenticated user permissions.', error);
+                if (active && requestRevision === authContextRevisionRef.current) {
+                    setPermissions([]);
+                    setPermissionsLoaded(true);
+                }
             }
         };
 
@@ -106,28 +112,37 @@ export const AuthProvider = ({ children }) => {
         localStorage.setItem(ACTIVITY_STORAGE_KEY, String(Date.now()));
         setUser(userData);
         setPermissions(permissionList);
+        setPermissionsLoaded(true);
     };
 
     const updatePermissions = useCallback((permissionList) => {
         setPermissions(Array.isArray(permissionList) ? permissionList : []);
+        setPermissionsLoaded(true);
     }, []);
 
     const refreshPermissions = useCallback(async () => {
-        const response = await api.get('/auth/permissions.php');
-        const permissionList = response.data?.data?.permissions;
-        if (!Array.isArray(permissionList)) {
-            throw new Error('Unable to refresh user permissions.');
+        try {
+            const response = await api.get('/auth/permissions.php');
+            const permissionList = response.data?.data?.permissions;
+            if (!Array.isArray(permissionList)) {
+                throw new Error('Unable to refresh user permissions.');
+            }
+            setPermissions(permissionList);
+            setPermissionsLoaded(true);
+            const serverUser = response.data?.data?.user;
+            if (serverUser && typeof serverUser === 'object') {
+                setUser((current) => ({
+                    ...serverUser,
+                    inactivity_timeout_seconds: current?.inactivity_timeout_seconds
+                        ?? serverUser.inactivity_timeout_seconds
+                }));
+            }
+            return permissionList;
+        } catch (error) {
+            setPermissions([]);
+            setPermissionsLoaded(true);
+            throw error;
         }
-        setPermissions(permissionList);
-        const serverUser = response.data?.data?.user;
-        if (serverUser && typeof serverUser === 'object') {
-            setUser((current) => ({
-                ...serverUser,
-                inactivity_timeout_seconds: current?.inactivity_timeout_seconds
-                    ?? serverUser.inactivity_timeout_seconds
-            }));
-        }
-        return permissionList;
     }, []);
 
     const applyAccountResponse = useCallback((data) => {
@@ -144,6 +159,7 @@ export const AuthProvider = ({ children }) => {
         localStorage.setItem('permissions', JSON.stringify(data.permissions));
         setUser(nextUser);
         setPermissions(data.permissions);
+        setPermissionsLoaded(true);
         return data;
     }, [user?.inactivity_timeout_seconds]);
 
@@ -189,6 +205,7 @@ export const AuthProvider = ({ children }) => {
         }));
         setUser(null);
         setPermissions([]);
+        setPermissionsLoaded(false);
         localStorage.removeItem('token');
         localStorage.removeItem('user');
         localStorage.removeItem('permissions');
@@ -424,6 +441,9 @@ export const AuthProvider = ({ children }) => {
         if (String(roleName).trim().toLowerCase().replace(/[^a-z0-9]/g, '') === 'superadmin') {
             return true;
         }
+        if (!permissionsLoaded) {
+            return false;
+        }
 
         const requested = String(permissionKey).trim();
         const allowed = Array.isArray(permissions) ? permissions.map((item) => String(item).trim()) : [];
@@ -445,7 +465,7 @@ export const AuthProvider = ({ children }) => {
         const pluralModule = module.endsWith('s') ? module : `${module}s`;
 
         return allowed.includes(`${singularModule}.${action}`) || allowed.includes(`${pluralModule}.${action}`);
-    }, [permissions, user]);
+    }, [permissions, permissionsLoaded, user]);
 
     const isAuthenticated = Boolean(user && localStorage.getItem('token'));
     const isImpersonating = user?.impersonation?.active === true;
@@ -453,6 +473,7 @@ export const AuthProvider = ({ children }) => {
     const value = useMemo(() => ({
         user,
         permissions,
+        permissionsLoaded,
         isAuthenticated,
         isImpersonating,
         login,
@@ -467,6 +488,7 @@ export const AuthProvider = ({ children }) => {
     }), [
         user,
         permissions,
+        permissionsLoaded,
         isAuthenticated,
         isImpersonating,
         switchAccount,

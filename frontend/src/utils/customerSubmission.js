@@ -226,7 +226,7 @@ export const commitCustomerSubmission = async (submission, submissionId, onProgr
             : [];
         const isMarkerOnlyChange = Boolean(changed.vehicle)
             && changedFields.length > 0
-            && changedFields.every((field) => ['is_relay', 'is_mines'].includes(field));
+            && changedFields.every((field) => ['is_relay', 'is_mines', 'is_ipl'].includes(field));
         const hasMissingAssetRelationship = currentVehicleId > 0 && (
             Number(vehicle.device_id || 0) <= 0 ||
             (String(vehicle.sim_no_1 || '').trim() !== '' && Number(vehicle.sim_id_1 || 0) <= 0) ||
@@ -238,6 +238,7 @@ export const commitCustomerSubmission = async (submission, submissionId, onProgr
                 marker_only: true,
                 is_relay: Boolean(vehicle.is_relay),
                 is_mines: Boolean(vehicle.is_mines),
+                is_ipl: Boolean(vehicle.is_ipl),
                 verification_submission_id: submissionId
             }), 'Failed to save vehicle markers.');
         } else if (changed.vehicle || hasMissingAssetRelationship) {
@@ -247,6 +248,7 @@ export const commitCustomerSubmission = async (submission, submissionId, onProgr
                 vehicle_no: vehicle.vehicle_no,
                 is_relay: Boolean(vehicle.is_relay),
                 is_mines: Boolean(vehicle.is_mines),
+                is_ipl: Boolean(vehicle.is_ipl),
                 ...(Object.prototype.hasOwnProperty.call(vehicle, 'vehicle_username')
                     ? { vehicle_username: String(vehicle.vehicle_username || '').trim() }
                     : {}),
