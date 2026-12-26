@@ -291,7 +291,7 @@ const HistoryPage = () => {
             'Customer Installation',
             'Customer Payment',
             'Customer Cash Collection'
-        ]);
+        ]); 
         const ignoredFields = new Set([
             'record_snapshot',
             'id',
