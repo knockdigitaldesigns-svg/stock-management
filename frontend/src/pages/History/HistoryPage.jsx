@@ -432,8 +432,14 @@ const HistoryPage = () => {
             'Customer Vehicle Details',
             'Customer Installation',
             'Customer Payment',
-            'Customer Cash Collection'
-        ]); 
+            'Customer Cash Collection',
+            'Customer Details'
+        ]);
+        const renewalModules = new Set([
+            'Renewals',
+            'Renewal Follow-ups',
+            'Renewal Statuses'
+        ]);
         const ignoredFields = new Set([
             'record_snapshot',
             'id',
