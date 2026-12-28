@@ -52,6 +52,8 @@ $isRelayProvided = property_exists($data, 'is_relay');
 $isRelay = (int) filter_var($data->is_relay ?? false, FILTER_VALIDATE_BOOLEAN);
 $isMinesProvided = property_exists($data, 'is_mines');
 $isMines = (int) filter_var($data->is_mines ?? false, FILTER_VALIDATE_BOOLEAN);
+$isIplProvided = property_exists($data, 'is_ipl');
+$isIpl = (int) filter_var($data->is_ipl ?? false, FILTER_VALIDATE_BOOLEAN);
 $vehicleUsernameProvided = property_exists($data, 'vehicle_username');
 $vehicleUsername = trim((string) ($data->vehicle_username ?? ''));
 $vehiclePlatformProvided = property_exists($data, 'vehicle_platform_id');
@@ -301,6 +303,9 @@ try {
     }
     if ($existingRow && !$isMinesProvided) {
         $isMines = (int) filter_var($existingRow['is_mines'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    }
+    if ($existingRow && !$isIplProvided) {
+        $isIpl = (int) filter_var($existingRow['is_ipl'] ?? false, FILTER_VALIDATE_BOOLEAN);
     }
     $existingVehicleId = (int) ($existingRow['id'] ?? 0);
     if (!$vehicleUsernameProvided) {
@@ -803,6 +808,7 @@ try {
             'vehicle_no' => $vehicleNo,
             'is_relay' => $isRelay,
             'is_mines' => $isMines,
+            'is_ipl' => $isIpl,
             'vehicle_type_id' => $vehicleTypeId, 'device_id' => $deviceId,
             'device_model_id' => $deviceModelId, 'imei_no' => $imeiNo, 'sim_id_1' => $simId1,
             'sim_no_1' => $cleanSimNo1, 'sim_id_2' => $simId2, 'sim_no_2' => $cleanSimNo2,
@@ -824,6 +830,7 @@ try {
                  validity_months = ?,
                  is_relay = ?,
                  is_mines = ?,
+                 is_ipl = ?,
                  updated_at = CURRENT_TIMESTAMP
              WHERE id = ?'
         );
@@ -831,7 +838,7 @@ try {
             throw new Exception('Failed to prepare update customer vehicle details query.');
         }
         $stmt->bind_param(
-            'sisiiisisisiiii',
+            'sisiiisisisiiiii',
             $vehicleUsername,
             $vehiclePlatformId,
             $vehicleNo,
@@ -846,6 +853,7 @@ try {
             $validityMonths,
             $isRelay,
             $isMines,
+            $isIpl,
             $vehicleDetailsId
         );
         if (!$stmt->execute()) {
@@ -872,15 +880,16 @@ try {
                 validity_months,
                 is_relay,
                 is_mines,
+                is_ipl,
                 verification_submission_id
             )
-            VALUES (?, NULLIF(?, ""), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0))'
+            VALUES (?, NULLIF(?, ""), NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0))'
         );
         if (!$stmt) {
             throw new Exception('Failed to prepare customer vehicle insert.');
         }
         $stmt->bind_param(
-            'isisiiisisisiiii',
+            'isisiiisisisiiiii',
             $customerId,
             $vehicleUsername,
             $vehiclePlatformId,
@@ -896,6 +905,7 @@ try {
             $validityMonths,
             $isRelay,
             $isMines,
+            $isIpl,
             $verificationSubmissionId
         );
         if (!$stmt->execute()) {
@@ -926,6 +936,7 @@ try {
             'vehicle_no' => $vehicleNo, 'vehicle_type_id' => $vehicleTypeId,
             'is_relay' => $isRelay,
             'is_mines' => $isMines,
+            'is_ipl' => $isIpl,
             'device_id' => $deviceId, 'device_model_id' => $deviceModelId, 'imei_no' => $imeiNo,
             'sim_id_1' => $simId1, 'sim_no_1' => $cleanSimNo1, 'sim_id_2' => $simId2,
             'sim_no_2' => $cleanSimNo2, 'validity_months' => $validityMonths

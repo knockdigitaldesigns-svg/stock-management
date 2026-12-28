@@ -94,7 +94,7 @@ $customerIdSql = "
         SELECT customer_id,
                SUM(COALESCE(total_amount, 0)) AS total_amount,
                SUM(COALESCE(amount_paid, 0)) AS amount_paid,
-               SUM(COALESCE(amount_pending, 0)) AS amount_pending
+               SUM(GREATEST(0, COALESCE(total_amount, 0) - COALESCE(amount_paid, 0))) AS amount_pending
         FROM customer_payments
         GROUP BY customer_id
     ) cpa ON cpa.customer_id = c.id
@@ -178,6 +178,7 @@ $sql = "
         cv.vehicle_no,
         cv.is_relay,
         cv.is_mines,
+        cv.is_ipl,
         cv.vehicle_username,
         cv.vehicle_platform_id,
         vp.platform_name AS vehicle_platform_name,
@@ -284,7 +285,7 @@ $sql = "
             SUM(COALESCE(total_sale_amount, 0)) AS total_sale_amount,
             SUM(COALESCE(total_amount, 0)) AS total_amount,
             SUM(COALESCE(amount_paid, 0)) AS amount_paid,
-            SUM(COALESCE(amount_pending, 0)) AS amount_pending
+            SUM(GREATEST(0, COALESCE(total_amount, 0) - COALESCE(amount_paid, 0))) AS amount_pending
         FROM customer_payments
         GROUP BY customer_id
     ) cpa
@@ -372,6 +373,7 @@ while ($row = $result->fetch_assoc()) {
             'vehicle_no' => $row['vehicle_no'],
             'is_relay' => (bool) $row['is_relay'],
             'is_mines' => (bool) $row['is_mines'],
+            'is_ipl' => (bool) $row['is_ipl'],
             'vehicle_username' => $row['vehicle_username'],
             'vehicle_platform_id' => $row['vehicle_platform_id'] !== null
                 ? (int) $row['vehicle_platform_id']

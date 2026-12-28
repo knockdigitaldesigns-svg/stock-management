@@ -22,9 +22,16 @@ if (isset($_GET['for_lookup']) && $_GET['for_lookup'] === '1') {
     if (isset($_GET['search']) || isset($_GET['limit'])) {
         $search = trim((string) ($_GET['search'] ?? ''));
         $limit = min(50, max(1, (int) ($_GET['limit'] ?? 20)));
-        $sql = 'SELECT id, technician_name FROM technicians';
+        $sql = 'SELECT id, technician_name, status FROM technicians';
+        $where = [];
         if ($search !== '') {
-            $sql .= ' WHERE technician_name LIKE ?';
+            $where[] = 'technician_name LIKE ?';
+        }
+        if (isset($_GET['active_only']) && $_GET['active_only'] === '1') {
+            $where[] = "LOWER(TRIM(COALESCE(status, ''))) = 'active'";
+        }
+        if ($where) {
+            $sql .= ' WHERE ' . implode(' AND ', $where);
         }
         $sql .= ' ORDER BY technician_name ASC, id ASC LIMIT ?';
         $stmt = $conn->prepare($sql);
@@ -53,7 +60,11 @@ if (isset($_GET['for_lookup']) && $_GET['for_lookup'] === '1') {
         sendResponse(true, 'Technician lookup options fetched successfully.', ['technicians' => $technicians]);
     }
 
-    $result = $conn->query('SELECT id, technician_name FROM technicians ORDER BY technician_name ASC, id ASC');
+    $activeOnly = isset($_GET['active_only']) && $_GET['active_only'] === '1';
+    $activeCondition = $activeOnly
+        ? " WHERE LOWER(TRIM(COALESCE(status, ''))) = 'active'"
+        : '';
+    $result = $conn->query('SELECT id, technician_name, status FROM technicians' . $activeCondition . ' ORDER BY technician_name ASC, id ASC');
     if (!$result) {
         $conn->close();
         sendResponse(false, 'Failed to fetch technician lookup options.', [], [], 500);
@@ -236,7 +247,7 @@ $sql = "
     FROM technicians t
 ";
 $sql .= $where ? ' WHERE ' . implode(' AND ', $where) : '';
-$sql .= ' ORDER BY t.created_at DESC, t.id DESC';
+$sql .= ' ORDER BY t.technician_name ASC, t.id ASC';
 $dataParams = $params;
 $dataTypes = $types;
 if ($paginated) {

@@ -56,7 +56,12 @@ function getLeadDistributionEmployees($conn) {
                 COALESCE(NULLIF(r.role_name, ''), u.role) AS role_name
          FROM users u
          LEFT JOIN roles r ON r.id = u.role_id
-         WHERE LOWER(COALESCE(u.status, 'active')) = 'active'
+         WHERE LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', ''))
+               NOT IN ('dealer', 'technician')
+           AND NOT EXISTS (SELECT 1 FROM dealers d WHERE d.user_id = u.id)
+           AND NOT EXISTS (SELECT 1 FROM technicians t WHERE t.user_id = u.id)
+           AND LOWER(COALESCE(u.status, 'active')) = 'active'
+           AND LOWER(COALESCE(r.status, 'active')) = 'active'
          ORDER BY employee_name ASC, role_name ASC, u.id ASC"
     );
     if (!$stmt) {

@@ -63,18 +63,34 @@ try {
         sendResponse(true, 'Enter a customer search.', ['customers' => []]);
     }
 
-    $like = '%' . $search . '%';
-    $customerStmt = $conn->prepare(
-        'SELECT id, platform_id, username, primary_mobile_no AS mobile_no,
-                secondary_mobile_no, email, location, pincode, status
-         FROM customers
-         WHERE primary_mobile_no LIKE ?
-            OR secondary_mobile_no LIKE ?
-            OR username LIKE ?
-         ORDER BY username ASC
-         LIMIT 20'
-    );
-    $customerStmt->bind_param('sss', $like, $like, $like);
+    $isMobileSearch = preg_match('/^\d+$/', $search) === 1;
+    if ($isMobileSearch && strlen($search) !== 10) {
+        $conn->close();
+        sendResponse(true, 'Enter the full 10-digit mobile number.', ['customers' => []]);
+    }
+    if ($isMobileSearch) {
+        $customerStmt = $conn->prepare(
+            'SELECT id, platform_id, username, primary_mobile_no AS mobile_no,
+                    secondary_mobile_no, email, location, pincode, status
+             FROM customers
+             WHERE primary_mobile_no = ?
+                OR secondary_mobile_no = ?
+             ORDER BY username ASC
+             LIMIT 20'
+        );
+        $customerStmt->bind_param('ss', $search, $search);
+    } else {
+        $like = '%' . $search . '%';
+        $customerStmt = $conn->prepare(
+            'SELECT id, platform_id, username, primary_mobile_no AS mobile_no,
+                    secondary_mobile_no, email, location, pincode, status
+             FROM customers
+             WHERE username LIKE ?
+             ORDER BY username ASC
+             LIMIT 20'
+        );
+        $customerStmt->bind_param('s', $like);
+    }
     $customerStmt->execute();
     $customers = $customerStmt->get_result()->fetch_all(MYSQLI_ASSOC);
     $customerStmt->close();

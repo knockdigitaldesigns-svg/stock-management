@@ -21,7 +21,8 @@ try {
         $userId,
         'delete',
         'Delete Renewal',
-        ['renewal_id' => $renewalId, 'action_type' => 'Delete Renewal']
+        ['renewal_id' => $renewalId, 'action_type' => 'Delete Renewal'],
+        $user
     );
     $conn->close();
     sendResponse(true, 'Renewal deletion submitted for Super Admin verification.', [

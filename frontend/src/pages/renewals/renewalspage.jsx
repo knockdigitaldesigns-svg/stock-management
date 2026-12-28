@@ -23,6 +23,7 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 const STATUSES = ['Active', 'Renewed', 'Deactive', 'Expired', 'Safe Custody'];
 const EMPTY_FILTERS = { search: '', customer_id: '', assigned_user_id: '', date_from: '', date_to: '', validity: '', status: '' };
 const EMPTY_FORM = { action: '', action_date: '', reactivation_date: '', validity_months: '', payment_amount: '', amount_paid: '0', payment_status: 'Not Paid', payment_mode: '', payment_date: '', transaction_id: '', notes: '', expired_to_safe_days: '', safe_to_deactive_days: '', installation_date: '' };
+const RENEWAL_ACTION_DRAFT_KEY = 'renewalPendingActionDraft';
 
 const display = (value) => value === null || value === undefined || value === '' ? '-' : value;
 const displayVehicleNo = formatCustomerVehicleNo;
@@ -84,12 +85,14 @@ const RenewalsPage = () => {
     const { confirm, confirmationDialog } = useConfirmation();
     const location = useLocation();
     const navigate = useNavigate();
-    const { currentUser } = useAuth();
+    const { currentUser, hasPermission } = useAuth();
     const roleName = typeof currentUser?.role === 'string'
         ? currentUser.role
         : currentUser?.role?.name || currentUser?.role_name || '';
     const isSuperAdmin = String(roleName).trim().toLowerCase().replace(/[\s_-]/g, '') === 'superadmin';
     const canManageRenewalAssignments = isSuperAdmin;
+    const canEditRenewal = isSuperAdmin || hasPermission('customer_renewals.edit') || hasPermission('customer_renewals.renew');
+    const canDeleteRenewal = isSuperAdmin || hasPermission('renewals.delete');
     const exportMenuRef = useRef(null);
     const [rows, setRows] = useState([]);
     const [assignmentEmployees, setAssignmentEmployees] = useState([]);
@@ -138,8 +141,77 @@ const RenewalsPage = () => {
         transaction_id: ''
     });
     const [oldRenewalTransactionError, setOldRenewalTransactionError] = useState('');
+    const [requireRenewalSubmit, setRequireRenewalSubmit] = useState(false);
     const handledResubmissionRef = useRef('');
     const handledRenewalEditRef = useRef('');
+
+    useEffect(() => {
+        if (modal !== 'edit' || !selected) return;
+        if (!requireRenewalSubmit && !form.action && !closeOldRenewalPayment) {
+            sessionStorage.removeItem(RENEWAL_ACTION_DRAFT_KEY);
+            return;
+        }
+        const draft = {
+            renewalId: Number(selected.id || 0),
+            form,
+            paymentEntries: paymentEntries.map((entry) => ({
+                ...entry,
+                lookup: null,
+                lookup_error: ''
+            })),
+            closeOldRenewalPayment,
+            oldRenewalPayment,
+            requireRenewalSubmit
+        };
+        if (draft.renewalId > 0) {
+            sessionStorage.setItem(RENEWAL_ACTION_DRAFT_KEY, JSON.stringify(draft));
+        }
+    }, [modal, selected, form, paymentEntries, closeOldRenewalPayment, oldRenewalPayment, requireRenewalSubmit]);
+
+    useEffect(() => {
+        let active = true;
+        const restoreDraft = async () => {
+            if (!canEditRenewal) {
+                sessionStorage.removeItem(RENEWAL_ACTION_DRAFT_KEY);
+                return;
+            }
+            const rawDraft = sessionStorage.getItem(RENEWAL_ACTION_DRAFT_KEY);
+            if (!rawDraft) return;
+            let draft;
+            try {
+                draft = JSON.parse(rawDraft);
+            } catch {
+                sessionStorage.removeItem(RENEWAL_ACTION_DRAFT_KEY);
+                return;
+            }
+            if (!draft?.renewalId) return;
+            try {
+                const response = await api.get(`/renewals/view.php?renewal_id=${Number(draft.renewalId)}`);
+                if (!active) return;
+                const renewal = response.data?.data?.renewal;
+                if (!renewal) throw new Error('Renewal details were not returned.');
+                setSelected(renewal);
+                setForm({ ...EMPTY_FORM, ...(draft.form || {}) });
+                setPaymentEntries(Array.isArray(draft.paymentEntries) && draft.paymentEntries.length
+                    ? draft.paymentEntries.map((entry) => ({ ...createPaymentEntry(), ...entry }))
+                    : [createPaymentEntry()]);
+                setCloseOldRenewalPayment(Boolean(draft.closeOldRenewalPayment));
+                setRequireRenewalSubmit(Boolean(draft.requireRenewalSubmit));
+                setOldRenewalPayment({
+                    amount_paid: '',
+                    payment_mode: '',
+                    payment_date: localDateToday(),
+                    transaction_id: '',
+                    ...(draft.oldRenewalPayment || {})
+                });
+                setModal('edit');
+            } catch (error) {
+                showGlobalError(error.response?.data?.message || error.message || 'Unable to restore the pending renewal action.');
+            }
+        };
+        restoreDraft();
+        return () => { active = false; };
+    }, []);
 
     useEffect(() => {
         if (!canManageRenewalAssignments) return undefined;
@@ -229,7 +301,12 @@ const RenewalsPage = () => {
     };
 
     const openRenewalResubmission = async (resubmission) => {
+        if (!canEditRenewal) {
+            showGlobalError('You do not have permission to perform renewal actions.');
+            return;
+        }
         try {
+            setRequireRenewalSubmit(true);
             const response = await api.get(`/renewals/view.php?renewal_id=${Number(resubmission.renewalId)}`);
             const renewal = response.data?.data?.renewal;
             if (!renewal) throw new Error('Renewal details were not returned.');
@@ -331,7 +408,9 @@ const RenewalsPage = () => {
         if (handledRenewalEditRef.current === String(renewalEditId)) return;
         handledRenewalEditRef.current = String(renewalEditId);
         navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
-        openEdit({ id: renewalEditId });
+        openEdit({ id: renewalEditId }, {
+            requireRenewalSubmit: location.state?.requireRenewalSubmit === true
+        });
     }, [location.state, location.pathname, location.search, navigate]);
 
     useEffect(() => { load(1, filters); }, [filters.search, filters.customer_id, filters.assigned_user_id, filters.date_from, filters.date_to, filters.validity, filters.status]);
@@ -615,8 +694,13 @@ const RenewalsPage = () => {
         try { const response = await api.get(`/renewals/view.php?renewal_id=${row.id}`); setSelected(response.data?.data?.renewal || row); setModal('view'); }
         catch (error) { showGlobalError(error.response?.data?.message || 'Failed to load renewal details.'); }
     };
-    const openEdit = async (row) => {
+    const openEdit = async (row, options = {}) => {
+        if (!canEditRenewal) {
+            showGlobalError('You do not have permission to perform renewal actions.');
+            return;
+        }
         try {
+            setRequireRenewalSubmit(options.requireRenewalSubmit === true);
             const response = await api.get(`/renewals/view.php?renewal_id=${row.id}`);
             const renewal = response.data?.data?.renewal || row;
             setSelected(renewal);
@@ -699,7 +783,11 @@ const RenewalsPage = () => {
         await saveAction();
     };
     const closeActionModal = () => {
+        if (requireRenewalSubmit) return;
+        if (saving) return;
+        sessionStorage.removeItem(RENEWAL_ACTION_DRAFT_KEY);
         setModal(null);
+        setRequireRenewalSubmit(false);
         setForm(EMPTY_FORM);
         setPaymentEntries([]);
         setCloseOldRenewalPayment(false);
@@ -935,6 +1023,8 @@ const RenewalsPage = () => {
                 installation_date: form.installation_date
             });
             setNotice(response.data?.message || 'Renewal action submitted for Super Admin verification.');
+            sessionStorage.removeItem(RENEWAL_ACTION_DRAFT_KEY);
+            setRequireRenewalSubmit(false);
             setModal(null);
             setForm(EMPTY_FORM);
             setPaymentEntries([]);
@@ -978,6 +1068,7 @@ const RenewalsPage = () => {
                 previous_pending_payment: oldRenewalPayment
             });
             setNotice(response.data?.message || 'Old renewal payment submitted for Super Admin verification.');
+            sessionStorage.removeItem(RENEWAL_ACTION_DRAFT_KEY);
             setCloseOldRenewalPayment(false);
             setOldRenewalPayment({ amount_paid: '', payment_mode: '', payment_date: localDateToday(), transaction_id: '' });
             try {
@@ -1259,9 +1350,9 @@ const RenewalsPage = () => {
                                 <div style={{ display: 'flex', gap: 6 }}>
                                     <WhatsAppButton className="btn" mobileNumber={row.primary_mobile_no} recordName={row.username} onClick={() => sendRenewalWhatsApp(row.id)} />
                                     <button className="btn" type="button" title="View" onClick={() => openView(row)}><Eye size={16} /></button>
-                                    <button className="btn" type="button" title="Edit" onClick={() => openEdit(row)}><Pencil size={16} /></button>
+                                    {canEditRenewal && <button className="btn" type="button" title="Edit" onClick={() => openEdit(row)}><Pencil size={16} /></button>}
                                     {isSuperAdmin && row.undo_history_id && <button className="btn" type="button" title="Undo Renewal" aria-label={`Undo renewal for ${row.vehicle_no}`} onClick={() => { setUndoTarget(row); setUndoReason(''); }}><Undo2 size={16} /></button>}
-                                    <button className="btn btn-danger" type="button" title="Delete" onClick={() => { setDeleteTarget(row); setModal('delete'); }}><Trash2 size={16} /></button>
+                                    {canDeleteRenewal && <button className="btn btn-danger" type="button" title="Delete" onClick={() => { setDeleteTarget(row); setModal('delete'); }}><Trash2 size={16} /></button>}
                                 </div>
                             </td>
                         </tr>
@@ -1272,13 +1363,13 @@ const RenewalsPage = () => {
         <Pagination currentPage={pagination.page} totalItems={pagination.total} pageSize={pagination.page_size} onPageChange={(page) => load(page, filters)} onPageSizeChange={updatePageSize} itemName="renewals" />
     </div>
 
-    <Modal isOpen={modal === 'view'} onClose={() => setModal(null)} title="Renewal Details" maxWidth="900px" footer={<><button className="btn" type="button" onClick={openHistory}><History size={16} /> View History</button><button className="btn btn-primary" type="button" onClick={() => openEdit(selected)}>Edit</button></>}>
+    <Modal isOpen={modal === 'view'} onClose={() => setModal(null)} title="Renewal Details" maxWidth="900px" footer={<><button className="btn" type="button" onClick={openHistory}><History size={16} /> View History</button>{canEditRenewal && <button className="btn btn-primary" type="button" onClick={() => openEdit(selected)}>Edit</button>}</>}>
         {selected && <><InfoSection title="Customer Details" record={selected} fields={ [['Username', 'username'], ['Mobile No', 'primary_mobile_no'], ['Secondary Mobile No', 'secondary_mobile_no'], ['Email', 'email'], ['Location', 'location'], ['Pincode', 'pincode'], ['Platform', 'platform_name']]} /><InfoSection title="Vehicle / SIM Details" record={selected} fields={ [['Vehicle No', 'vehicle_no'], ['Vehicle Type', 'vehicle_type'], ['IMEI No', 'imei_no'], ['SIM No', 'sim_no_1'], ['SIM No 2', 'sim_no_2'], ['Device Model', 'device_model'], ['Validity', 'validity_months']]} /><InfoSection title="Installation Details" record={selected} fields={ [['Installation Person', 'installation_person'], ['Installation Person Type', 'installation_person_type'], ['Lead Closure', 'lead_closure'], ['Installation Date', 'installation_date', true]]} /><InfoSection title="Renewal Details" record={selected} fields={renewalDetailFields} /></>}
     </Modal>
 
     <Modal isOpen={modal === 'history'} onClose={() => setModal('view')} title="Renewal History" maxWidth="1450px"><div className="table-container"><table><thead><tr>{['Date', 'Action', 'Old Status', 'New Status', 'Old Validity', 'New Validity', 'Old Renewal Date', 'New Renewal Date', 'Amount', 'Paid', 'Pending', 'Payment Mode', 'Payment Date', 'Transaction ID', 'Changed By', 'Undone At', 'Undone By', 'Undo Reason'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>{historyLoading ? <tr><td colSpan="18">Loading renewal history...</td></tr> : history.length ? history.map((item) => <tr key={item.id}><td>{formatDateTime(item.created_at || item.action_date)}</td><td>{item.action_type}</td><td>{display(item.old_status)}</td><td>{display(item.new_status)}</td><td>{display(item.old_validity_months)}</td><td>{display(item.new_validity_months)}</td><td>{formatDate(item.old_renewal_date)}</td><td>{formatDate(item.new_renewal_date)}</td><td>{display(item.payment_amount)}</td><td>{display(item.amount_paid)}</td><td>{display(item.amount_pending)}</td><td>{display(item.payment_mode)}</td><td>{formatDate(item.payment_date)}</td><td>{display(item.transaction_id)}</td><td>{display(item.changed_by_name)}</td><td>{formatDateTime(item.undone_at)}</td><td>{display(item.undone_by_name)}</td><td>{display(item.undo_reason)}</td></tr>) : <tr><td colSpan="18">No history found.</td></tr>}</tbody></table></div><Pagination currentPage={historyPagination.page} totalItems={historyPagination.total} pageSize={historyPagination.page_size} onPageChange={(page) => setHistoryPagination((current) => ({ ...current, page }))} onPageSizeChange={(page_size) => setHistoryPagination((current) => ({ ...current, page: 1, page_size }))} itemName="history records" /></Modal>
 
-    <Modal isOpen={modal === 'edit'} onClose={closeActionModal} title={`Renewal Action - ${selected?.username || ''}`} maxWidth="1100px" className="renewal-edit-modal" footer={<><button className="btn" type="button" onClick={closeActionModal}>Cancel</button><button className="btn btn-primary" type="button" disabled={saving} onClick={executeAction}>{saving ? 'Submitting...' : 'Submit for Verification'}</button></>}>
+    <Modal isOpen={modal === 'edit'} onClose={closeActionModal} title={`Renewal Action - ${selected?.username || ''}`} maxWidth="1100px" className="renewal-edit-modal" footer={<><button className="btn" type="button" disabled={saving || requireRenewalSubmit} onClick={closeActionModal}>Cancel</button><button className="btn btn-primary" type="button" disabled={saving} onClick={executeAction}>{saving ? 'Submitting...' : 'Submit for Verification'}</button></>}>
         {selected && <>
             <div className="alert alert-info" role="note">Changes remain pending and will apply only after Super Admin verification.</div>
             <InfoSection title="Customer Details" record={selected} fields={[['Username', 'username'], ['Mobile No', 'primary_mobile_no'], ['Secondary Mobile No', 'secondary_mobile_no'], ['Email', 'email'], ['Location', 'location'], ['Pincode', 'pincode'], ['Platform', 'platform_name']]} />

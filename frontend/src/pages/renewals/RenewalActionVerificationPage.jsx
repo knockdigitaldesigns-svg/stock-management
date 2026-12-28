@@ -360,6 +360,8 @@ const RenewalActionVerificationPage = () => {
                         <div className="renewal-verification-summary">
                             <div><strong>Customer</strong><span>{selected.customer_name || '—'}</span></div>
                             <div><strong>Vehicle</strong><span>{selected.vehicle_no || '—'}</span></div>
+                            <div><strong>SIM No</strong><span>{selected.current_sim_no || '—'}</span></div>
+                            <div><strong>IMEI No</strong><span>{selected.current_imei_no || '—'}</span></div>
                             <div><strong>Current SIM Status</strong><span>{selected.current_sim_status || '—'}</span></div>
                             <div><strong>Current Validity</strong><span>{selected.current_validity_months ? `${selected.current_validity_months} months` : '—'}</span></div>
                             <div><strong>Current Installation Date</strong><span>{selected.current_installation_date ? formatDate(selected.current_installation_date) : '—'}</span></div>

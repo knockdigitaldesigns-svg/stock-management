@@ -308,7 +308,7 @@ try {
                 : [];
             $isMarkerOnlyCustomerEdit = !empty($submissionVehicle['changed']['vehicle'])
                 && count($changedFields) > 0
-                && count(array_diff($changedFields, ['is_relay', 'is_mines'])) === 0;
+                && count(array_diff($changedFields, ['is_relay', 'is_mines', 'is_ipl'])) === 0;
             break;
         }
     }

@@ -3,10 +3,14 @@ import { useAuth } from '../../context/AuthContext';
 import AccessDenied from '../../pages/AccessDenied/AccessDenied';
 
 const ProtectedRoute = ({ permission, role, children }) => {
-    const { isAuthenticated, hasPermission, user } = useAuth();
+    const { isAuthenticated, hasPermission, user, permissionsLoaded } = useAuth();
 
     if (!isAuthenticated) {
         return <Navigate to="/login" replace />;
+    }
+
+    if (!permissionsLoaded) {
+        return null;
     }
 
     const allowed = Array.isArray(permission)

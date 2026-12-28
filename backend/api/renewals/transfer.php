@@ -32,6 +32,7 @@ if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
 }
 $transferredByUserId = requireRenewalDistributionAccess($conn);
+$auditUser = authenticate();
 ensureRenewalTables($conn);
 $eligibleUserCondition = renewalDistributionEligibleUserCondition();
 if (!$conn->begin_transaction()) {
@@ -68,7 +69,7 @@ if ($employeeStmt->get_result()->num_rows === 0) {
 }
 $employeeStmt->close();
 
-$renewalStmt = $conn->prepare('SELECT assigned_user_id FROM customer_renewals WHERE id = ? FOR UPDATE');
+$renewalStmt = $conn->prepare('SELECT customer_id, assigned_user_id FROM customer_renewals WHERE id = ? FOR UPDATE');
 $updateStmt = $conn->prepare(
     'UPDATE customer_renewals
      SET assigned_user_id = ?, assigned_by_user_id = ?, assigned_at = NOW(),
@@ -121,6 +122,15 @@ foreach ($renewalIds as $renewalId) {
         $conn->close();
         sendResponse(false, 'Unable to transfer selected renewals: ' . $error, [], [], 500);
     }
+    writeAuditSnapshot(
+        $conn,
+        (int) $renewal['customer_id'],
+        'Renewal',
+        'Transfer',
+        ['assigned_user_id' => $previousEmployeeId],
+        ['assigned_user_id' => $targetEmployeeId],
+        $auditUser
+    );
     $transferred++;
 }
 $renewalStmt->close();

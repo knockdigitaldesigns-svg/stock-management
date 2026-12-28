@@ -237,6 +237,9 @@ const MyCustomerVerificationsPage = () => {
                             ? vehicle.vehicle_record_id || null
                             : null,
                         vehicle_no: vehicle.vehicle_no || '',
+                        is_relay: Boolean(vehicle.is_relay),
+                        is_mines: Boolean(vehicle.is_mines),
+                        is_ipl: Boolean(vehicle.is_ipl),
                         vehicle_type_id: vehicle.vehicle_type_id || '',
                         imei_no: vehicle.imei_no || '',
                         sim_no_1: vehicle.sim_no_1 || '',

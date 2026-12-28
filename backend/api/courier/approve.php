@@ -717,6 +717,30 @@ try {
         $vSim2 = trim((string)($step2['sim_no_2'] ?? ''));
         $vSim2 = $vSim2 !== '' ? $vSim2 : null;
         $vValidityId = !empty($step2['validity_id']) ? (int)$step2['validity_id'] : null;
+        if ($vImeiNo === '' && (int)($request['device_id'] ?? 0) > 0) {
+            $deviceLookup = $conn->prepare('SELECT imei_no FROM devices WHERE id = ? LIMIT 1');
+            if ($deviceLookup) {
+                $deviceId = (int) $request['device_id'];
+                $deviceLookup->bind_param('i', $deviceId);
+                if ($deviceLookup->execute()) {
+                    $deviceRow = $deviceLookup->get_result()->fetch_assoc();
+                    $vImeiNo = (string) ($deviceRow['imei_no'] ?? '');
+                }
+                $deviceLookup->close();
+            }
+        }
+        if ($vSim1 === '' && (int)($request['sim_id'] ?? 0) > 0) {
+            $simLookup = $conn->prepare('SELECT sim_no FROM sims WHERE id = ? LIMIT 1');
+            if ($simLookup) {
+                $simId = (int) $request['sim_id'];
+                $simLookup->bind_param('i', $simId);
+                if ($simLookup->execute()) {
+                    $simRow = $simLookup->get_result()->fetch_assoc();
+                    $vSim1 = (string) ($simRow['sim_no'] ?? '');
+                }
+                $simLookup->close();
+            }
+        }
         $vValidityMonths = 0;
         if ($vValidityId) {
             $validityStmt = $conn->prepare('SELECT months FROM sim_validities WHERE id = ? LIMIT 1');

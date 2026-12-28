@@ -31,7 +31,7 @@ if (!$conn) {
 }
 ensureRenewalTables($conn);
 $assigneeId = renewalEmployeeAssigneeIdForUser($conn, $userId);
-$scopeWhere = ['cr.assigned_user_id IS NOT NULL'];
+$scopeWhere = [];
 $params = [];
 $types = '';
 if ($assigneeId !== null) {
@@ -50,7 +50,9 @@ if ($search !== '') {
     array_push($params, $like, $like, $like, $like, $like, $like);
     $types .= 'ssssss';
 }
-$scopeSql = ' WHERE ' . implode(' AND ', $scopeWhere);
+$scopeSql = count($scopeWhere) > 0
+    ? ' WHERE ' . implode(' AND ', $scopeWhere)
+    : '';
 $joins = "
     FROM customer_renewals cr
     INNER JOIN customers c ON c.id = cr.customer_id
@@ -79,7 +81,9 @@ $viewConditions = [
         AND COALESCE(followup_status.status_type, '') <> 'Resolved'",
     'Completed' => "followup_status.status_type = 'Resolved'"
 ];
-$whereSql = $scopeSql . ' AND ' . $viewConditions[$view];
+$whereSql = $scopeSql !== ''
+    ? $scopeSql . ' AND ' . $viewConditions[$view]
+    : ' WHERE ' . $viewConditions[$view];
 
 $page = max(1, (int) ($_GET['page'] ?? 1));
 $pageSize = min(100, max(1, (int) ($_GET['page_size'] ?? 10)));

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import api from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
 import SearchableDropdown from '../../components/SearchableDropdown/SearchableDropdown';
 import Modal from '../../components/Modal/Modal';
 import DateInput from '../../components/DateInput';
@@ -354,6 +355,10 @@ const CourierVehicleWorkflow = ({
     techniciansList,
     dealersList,
     closureUsersList,
+    currentUserId,
+    currentUserName,
+    isEmployeeRole,
+    disableVehicleIdentifiers,
     paymentModes,
     onChange,
     onTransactionChange,
@@ -392,17 +397,17 @@ const CourierVehicleWorkflow = ({
                 </div>
                 <div className="col-md-6 mb-3">
                     <label className="form-label small font-weight-bold">IMEI No *</label>
-                    <input className="form-control" value={vehicle.imei_no} onChange={(event) => update('imei_no', event.target.value.replace(/\D/g, '').slice(0, 15))} maxLength={15} disabled={saving} />
+                    <input className="form-control" value={vehicle.imei_no} onChange={(event) => update('imei_no', event.target.value.replace(/\D/g, '').slice(0, 15))} maxLength={15} disabled={saving || disableVehicleIdentifiers} />
                 </div>
                 <div className="col-md-6 mb-3">
                     <label className="form-label small font-weight-bold">
                         SIM No 1 {simRequired ? '*' : '(Optional)'}
                     </label>
-                    <input className="form-control" value={vehicle.sim_no_1} onChange={(event) => update('sim_no_1', event.target.value.replace(/\D/g, '').slice(0, 13))} disabled={saving} />
+                    <input className="form-control" value={vehicle.sim_no_1} onChange={(event) => update('sim_no_1', event.target.value.replace(/\D/g, '').slice(0, 13))} disabled={saving || disableVehicleIdentifiers} />
                 </div>
                 <div className="col-md-6 mb-3">
                     <label className="form-label small font-weight-bold">SIM No 2</label>
-                    <input className="form-control" value={vehicle.sim_no_2} onChange={(event) => update('sim_no_2', event.target.value.replace(/\D/g, '').slice(0, 13))} disabled={saving} />
+                    <input className="form-control" value={vehicle.sim_no_2} onChange={(event) => update('sim_no_2', event.target.value.replace(/\D/g, '').slice(0, 13))} disabled={saving || disableVehicleIdentifiers} />
                 </div>
                 <div className="col-md-6 mb-3">
                     <label className="form-label small font-weight-bold">Validity *</label>
@@ -449,8 +454,16 @@ const CourierVehicleWorkflow = ({
                 </div>
                 <div className="col-md-6 mb-3">
                     <label className="form-label small font-weight-bold">Lead Closure By</label>
-                    <select className="form-control" value={vehicle.lead_closure_by_user_id} onChange={(event) => update('lead_closure_by_user_id', event.target.value)} disabled={saving}>
+                    <select
+                        className="form-control"
+                        value={isEmployeeRole ? String(currentUserId || '') : vehicle.lead_closure_by_user_id}
+                        onChange={(event) => update('lead_closure_by_user_id', event.target.value)}
+                        disabled={saving || isEmployeeRole}
+                    >
                         <option value="">Select User</option>
+                        {isEmployeeRole && currentUserId && !closureUsersList.some((item) => String(item.id) === String(currentUserId)) && (
+                            <option value={currentUserId}>{currentUserName}</option>
+                        )}
                         {closureUsersList.map((item) => <option key={item.id} value={item.id}>{item.employee_name || item.username}</option>)}
                     </select>
                 </div>
@@ -558,13 +571,23 @@ const CourierVehicleWorkflow = ({
 
 const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLaterEdit = false }) => {
     const PAYMENT_MODES = usePaymentModes();
+    const { currentUser } = useAuth();
     const isEdit = Boolean(editData);
+    const currentUserRole = typeof currentUser?.role === 'string'
+        ? currentUser.role
+        : currentUser?.role?.name || currentUser?.role_name || '';
+    const normalizedCurrentUserRole = String(currentUserRole).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    const isEmployeeRole = ['employee', 'tl'].includes(normalizedCurrentUserRole);
+    const currentUserId = Number(currentUser?.id || currentUser?.user_id || 0);
+    const currentUserName = currentUser?.employee_name || currentUser?.username || 'Current User';
 
-    const personOptions = [
-        { value: 'Dealer', label: 'Dealer' },
-        { value: 'Technician', label: 'Technician' },
-        { value: 'Customer', label: 'Existing Customer' }
-    ];
+    const personOptions = isEmployeeRole && !isEdit
+        ? [{ value: 'Customer', label: 'Existing Customer' }]
+        : [
+            { value: 'Dealer', label: 'Dealer' },
+            { value: 'Technician', label: 'Technician' },
+            { value: 'Customer', label: 'Existing Customer' }
+        ];
 
     const assetTypeOptions = [
         { value: 'device', label: 'Device' },
@@ -573,7 +596,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
     ];
 
     // Form State
-    const [courierToPerson, setCourierToPerson] = useState('Dealer');
+    const [courierToPerson, setCourierToPerson] = useState(isEmployeeRole && !isEdit ? 'Customer' : 'Dealer');
     const [selectedDealer, setSelectedDealer]   = useState('');
     const [selectedTechnician, setSelectedTechnician] = useState('');
     const [selectedCustomer, setSelectedCustomer] = useState('');
@@ -1415,13 +1438,18 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
             setError('');
         } else if (!editData && isOpen) {
             const savedDraft = readCourierCreateDraft();
-            setCourierToPerson(savedDraft?.courierToPerson || 'Dealer');
+            setCourierToPerson(isEmployeeRole && !editData
+                ? 'Customer'
+                : savedDraft?.courierToPerson || 'Dealer');
             setSelectedDealer(savedDraft?.selectedDealer || '');
             setSelectedTechnician(savedDraft?.selectedTechnician || '');
             setSelectedCustomer(savedDraft?.selectedCustomer || '');
             setNewCustomerForm({
                 ...initialNewCustomerForm,
-                ...(savedDraft?.newCustomerForm || {})
+                ...(savedDraft?.newCustomerForm || {}),
+                lead_closure_by_user_id: isEmployeeRole
+                    ? String(currentUserId || '')
+                    : (savedDraft?.newCustomerForm?.lead_closure_by_user_id || '')
             });
             setVehicleCount(savedDraft?.vehicleCount || 1);
             setVehicleForms(
@@ -1550,6 +1578,12 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
         const trimmedSearch = search.trim();
         if (!trimmedSearch) {
             setCustomerLookupLoading(false);
+            setCustomersList([]);
+            return;
+        }
+        if (/^\d+$/.test(trimmedSearch) && trimmedSearch.length !== 10) {
+            setCustomerLookupLoading(false);
+            setCustomersList([]);
             return;
         }
 
@@ -1683,7 +1717,9 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
                 );
                 const simRequired = !isCourierAis140DeviceModel(deviceModel?.name);
                 if (!vehicle.vehicle_no.trim() || !vehicle.vehicle_type_id || !vehicle.device_model_id ||
-                    !/^\d{15}$/.test(vehicle.imei_no) || (simRequired && !vehicle.sim_no_1) || !vehicle.validity_id) {
+                    (!isEmployeeRole && !/^\d{15}$/.test(vehicle.imei_no)) ||
+                    (!isEmployeeRole && simRequired && !vehicle.sim_no_1) ||
+                    !vehicle.validity_id) {
                     triggerError(`Complete the required vehicle details for Vehicle ${index + 1}.`);
                     return;
                 }
@@ -1904,7 +1940,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
 
         if ((assetType === 'device' || assetType === 'both')) {
             for (let i = 0; i < deviceRows.length; i++) {
-                if (!deviceRows[i].device_model_id || !deviceRows[i].device_id) {
+                if (!deviceRows[i].device_model_id || (!isEmployeeRole && !deviceRows[i].device_id)) {
                     triggerError(`Please select Device Model and matching IMEI for Device ${i + 1}.`);
                     return;
                 }
@@ -1913,7 +1949,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
 
         if ((assetType === 'sim' || assetType === 'both')) {
             for (let i = 0; i < simRows.length; i++) {
-                if (!simRows[i].sim_type || !simRows[i].sim_id) {
+                if (!simRows[i].sim_type || (!isEmployeeRole && !simRows[i].sim_id)) {
                     triggerError(`Please select SIM Type and matching SIM No for SIM ${i + 1}.`);
                     return;
                 }
@@ -1963,7 +1999,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
             const devicesPayload = (assetType === 'device' || assetType === 'both')
                 ? deviceRows.map(r => ({
                     device_model_id: Number(r.device_model_id),
-                    device_id: Number(r.device_id),
+                    device_id: isEmployeeRole ? 0 : Number(r.device_id),
                     vehicle_index: Number(r.vehicle_index)
                 }))
                 : [];
@@ -1971,7 +2007,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
             const simsPayload = (assetType === 'sim' || assetType === 'both')
                 ? simRows.map(r => ({
                     sim_type: r.sim_type,
-                    sim_id: Number(r.sim_id),
+                    sim_id: isEmployeeRole ? 0 : Number(r.sim_id),
                     voice_sim: Boolean(r.voice_sim),
                     vehicle_index: Number(r.vehicle_index)
                 }))
@@ -2048,9 +2084,9 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
                     vehicle_no: vehicle.vehicle_no.trim(),
                     vehicle_type_id: Number(vehicle.vehicle_type_id),
                     device_model_id: Number(vehicle.device_model_id),
-                    imei_no: vehicle.imei_no,
-                    sim_no_1: vehicle.sim_no_1,
-                    sim_no_2: vehicle.sim_no_2 || '',
+                    imei_no: isEmployeeRole ? '' : vehicle.imei_no,
+                    sim_no_1: isEmployeeRole ? '' : vehicle.sim_no_1,
+                    sim_no_2: isEmployeeRole ? '' : (vehicle.sim_no_2 || ''),
                     validity_id: Number(vehicle.validity_id),
                     changed: { vehicle: true, installation: true, paymentPart1: true, paymentPart2: true },
                     installation: {
@@ -2059,9 +2095,11 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
                             ? null
                             : Number(vehicle.installation_person_id),
                         installation_date: vehicle.installation_date,
-                        lead_closure_by_user_id: vehicle.lead_closure_by_user_id
-                            ? Number(vehicle.lead_closure_by_user_id)
-                            : null
+                        lead_closure_by_user_id: isEmployeeRole
+                            ? currentUserId || null
+                            : vehicle.lead_closure_by_user_id
+                                ? Number(vehicle.lead_closure_by_user_id)
+                                : null
                     },
                     payment_part1: {
                         total_sale_amount: Number(vehicle.totalSaleAmount),
@@ -2491,6 +2529,10 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
                                     techniciansList={techniciansList}
                                     dealersList={dealersList}
                                     closureUsersList={closureUsersList}
+                                    currentUserId={currentUserId}
+                                    currentUserName={currentUserName}
+                                    isEmployeeRole={isEmployeeRole}
+                                    disableVehicleIdentifiers={isEmployeeRole && isExistingCustomer}
                                     paymentModes={PAYMENT_MODES}
                                     onChange={handleVehicleChange}
                                     onTransactionChange={handleVehicleTransactionChange}
@@ -2684,11 +2726,16 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
                                         <select
                                             className="form-control"
                                             name="lead_closure_by_user_id"
-                                            value={newCustomerForm.lead_closure_by_user_id}
+                                            value={isEmployeeRole
+                                                ? String(currentUserId || '')
+                                                : newCustomerForm.lead_closure_by_user_id}
                                             onChange={handleNewCustomerChange}
-                                            disabled={saving}
+                                            disabled={saving || isEmployeeRole}
                                         >
                                             <option value="">Select User</option>
+                                            {isEmployeeRole && currentUserId && !closureUsersList.some((user) => String(user.id) === String(currentUserId)) && (
+                                                <option value={currentUserId}>{currentUserName}</option>
+                                            )}
                                             {closureUsersList.map(user => (
                                                 <option key={user.id} value={user.id}>{user.employee_name || user.username}</option>
                                             ))}
@@ -3108,7 +3155,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
                                                         value={row.device_id}
                                                         onChange={(val) => handleRowDeviceIdChange(index, val)}
                                                         placeholder={rowImeiOptions.length === 0 ? "No available IMEIs" : "Search & select IMEI"}
-                                                        disabled={isVerificationLinked || activateLaterEdit || saving || rowImeiOptions.length === 0}
+                                                        disabled={isEmployeeRole || isVerificationLinked || activateLaterEdit || saving || rowImeiOptions.length === 0}
                                                     />
                                                 )}
                                             </div>
@@ -3221,7 +3268,7 @@ const CourierModal = ({ isOpen, onClose, onSuccess, editData = null, activateLat
                                                         value={row.sim_id}
                                                         onChange={(val) => handleRowSimIdChange(index, val)}
                                                         placeholder={rowSimOptions.length === 0 ? "No available SIMs" : "Search & select SIM No"}
-                                                        disabled={isVerificationLinked || activateLaterEdit || saving || rowSimOptions.length === 0}
+                                                        disabled={isEmployeeRole || isVerificationLinked || activateLaterEdit || saving || rowSimOptions.length === 0}
                                                     />
                                                 )}
                                                 <label style={{ display: 'block', marginTop: '8px' }}>

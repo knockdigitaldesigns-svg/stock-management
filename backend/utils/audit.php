@@ -1,5 +1,63 @@
 <?php
 
+function canonicalHistoryModule(string $module): string
+{
+    $aliases = [
+        'Customer' => 'Customer Details',
+        'Customer Vehicle Details' => 'Customer Details',
+        'Customer Installation' => 'Customer Details',
+        'Customer Payment' => 'Customer Details',
+        'Customer Cash Collection' => 'Customer Details',
+        'Customer Reports' => 'Customer Details',
+        'Renewal' => 'Renewals',
+        'Renewals' => 'Renewals',
+        'Renewal Follow-up' => 'Renewal Follow-ups',
+        'Renewal Follow-ups' => 'Renewal Follow-ups',
+        'Renewal Follow-up Status' => 'Renewal Statuses',
+        'Renewal Statuses' => 'Renewal Statuses',
+        'Dealer SIM Activation' => 'Dealer SIM Activation',
+        'Stock Allocation Payment' => 'Stock Management',
+        'Stock Allocation SIM Lifecycle' => 'SIM Maintenance',
+        'Stock Allocation' => 'Stock Management',
+        'Device' => 'Device Maintenance',
+        'SIM' => 'SIM Maintenance',
+        'Role' => 'Roles & Permissions',
+        'Role Permissions' => 'Roles & Permissions',
+        'Roles' => 'Roles & Permissions',
+        'User' => 'Add User',
+        'Users' => 'Add User',
+        'Payment Mode' => 'Payment Modes',
+        'Payment Modes' => 'Payment Modes',
+        'Platform' => 'Settings',
+        'Device Type' => 'Device Types',
+        'Device Types' => 'Device Types',
+        'Vehicle Type' => 'Vehicle Types',
+        'Vehicle Types' => 'Vehicle Types',
+        'Lead Closure' => 'Lead Closure',
+        'Sale Amount' => 'Sale Amount',
+        'SIM Validity' => 'SIM Validity',
+        'Attendance Settings' => 'Attendance Settings',
+        'CRM Lead Status' => 'Lead Status Master',
+        'CRM Lead Stage' => 'Lead Stage Master',
+        'CRM Pipeline' => 'Pipeline Management',
+        'CRM Campaign' => 'Campaign Management',
+        'CRM Lead Workflow' => 'All Leads',
+        'CRM Lead Follow-up' => 'Follow-ups',
+        'CRM Lead Closure' => 'Form Approval',
+        'CRM Lead' => 'All Leads',
+        'CRM' => 'CRM',
+        'Support Ticket' => 'Support',
+        'Support Question' => 'Support',
+        'Verification' => 'Verification',
+        'Renewal Verification' => 'Renewal Verification',
+        'My Verification Requests' => 'My Verification Requests',
+        'Transaction ID Lookup' => 'Transaction ID Lookup',
+        'Employee Working Reports' => 'Employee Working Reports'
+    ];
+    $module = trim($module);
+    return $aliases[$module] ?? $module;
+}
+
 function auditActor(array $user): array
 {
     $actorId = (int) ($user['auth_user_id'] ?? $user['user_id'] ?? 0);
@@ -65,6 +123,7 @@ function writeAuditSnapshot(mysqli $conn, int $recordId, string $module, string 
 
 function writeAudit(mysqli $conn, int $recordId, string $module, string $action, ?string $field, $oldValue, $newValue, array $user): void
 {
+    $module = canonicalHistoryModule($module);
     $actor = auditActor($user);
     if ($actor['id'] > 0) {
         $actorStmt = $conn->prepare('SELECT username FROM users WHERE id = ? LIMIT 1');

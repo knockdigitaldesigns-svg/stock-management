@@ -874,6 +874,17 @@ FROM roles r
 JOIN permissions p ON p.permission_key = 'attendance.self.view'
 WHERE LOWER(TRIM(r.role_name)) IN ('employee', 'tl');
 
+INSERT IGNORE INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id
+FROM roles r
+JOIN permissions p ON p.permission_key IN (
+    'customer_renewals.view',
+    'customer_renewals.edit',
+    'customer_renewals.renew',
+    'customer_renewals.history'
+)
+WHERE LOWER(REPLACE(REPLACE(REPLACE(TRIM(r.role_name), ' ', ''), '_', ''), '-', '')) IN ('employee', 'tl');
+
 -- =====================================================
 -- SUPER ADMIN ROLE + ASSIGN ALL PERMISSIONS
 -- =====================================================
@@ -1132,6 +1143,7 @@ CREATE TABLE IF NOT EXISTS customer_vehicle_details (
     vehicle_no VARCHAR(30) NOT NULL,
     is_relay TINYINT(1) NOT NULL DEFAULT 0,
     is_mines TINYINT(1) NOT NULL DEFAULT 0,
+    is_ipl TINYINT(1) NOT NULL DEFAULT 0,
     vehicle_username VARCHAR(100) DEFAULT NULL,
     vehicle_platform_id INT DEFAULT NULL,
     vehicle_type_id INT NOT NULL,

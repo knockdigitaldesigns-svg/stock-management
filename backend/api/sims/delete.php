@@ -71,9 +71,8 @@ try {
     $hasDependencies = (bool) ($dependencyStmt->get_result()->fetch_assoc()['has_dependencies'] ?? false);
     $dependencyStmt->close();
 
-    writeDeleteSnapshot($conn, $id, 'SIM', $sim, $currentUser);
-
     if ($hasDependencies) {
+        writeAuditSnapshot($conn, $id, 'SIM', 'Archive', $sim, null, $currentUser);
         $stmt = $conn->prepare('UPDATE sims SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL');
         if (!$stmt) {
             throw new RuntimeException('Unable to prepare SIM archive.');
@@ -89,6 +88,7 @@ try {
         sendResponse(true, 'SIM archived to preserve its history.', ['archived' => true]);
     }
 
+    writeDeleteSnapshot($conn, $id, 'SIM', $sim, $currentUser);
     $stmt = $conn->prepare('DELETE FROM sims WHERE id = ? AND deleted_at IS NULL');
     if (!$stmt) {
         throw new RuntimeException('Unable to prepare SIM deletion.');

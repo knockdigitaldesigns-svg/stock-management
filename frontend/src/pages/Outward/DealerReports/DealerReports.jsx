@@ -117,8 +117,23 @@ const DealerReports = () => {
         const endpoint = isTechnician
             ? currentTab.type === 'SIM' ? '/reports/sim_technician.php' : '/reports/device_technician.php'
             : currentTab.type === 'SIM' ? '/reports/sim_dealer.php' : '/reports/device_dealer.php';
-        const response = await api.get(endpoint, { params: getReportParams() });
-        return response.data.data?.report || [];
+        const rows = [];
+        let pageNumber = 1;
+        let totalPages = 1;
+        do {
+            const response = await api.get(endpoint, {
+                params: {
+                    ...getReportParams(),
+                    page: pageNumber,
+                    page_size: 100
+                }
+            });
+            const data = response.data?.data || {};
+            rows.push(...(data.report || []));
+            totalPages = Number(data.pagination?.total_pages || 1);
+            pageNumber += 1;
+        } while (pageNumber <= totalPages);
+        return rows;
     };
 
     const exportRows = (rows) =>

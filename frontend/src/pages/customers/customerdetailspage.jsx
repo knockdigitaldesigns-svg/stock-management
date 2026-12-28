@@ -1,4 +1,4 @@
-
+﻿
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -160,6 +160,9 @@ const CustomerDetailsPage = () => {
                             : item.vehicle_no
                                 ? [{
                                     vehicle_no: item.vehicle_no,
+                                    is_relay: item.is_relay,
+                                    is_mines: item.is_mines,
+                                    is_ipl: item.is_ipl,
                                     imei_no: item.imei_no,
                                     sim_no: item.sim_no,
                                     sim_no_1: item.sim_no_1
@@ -452,6 +455,23 @@ const CustomerDetailsPage = () => {
     };
 
     const getDisplayPendingAmount = (item) => {
+        const storedTotal = Number(item.total_amount);
+        const saleTotal = Number(item.total_sale_amount);
+        const total = Number.isFinite(storedTotal) && storedTotal > 0
+            ? storedTotal
+            : (Number.isFinite(saleTotal) && saleTotal > 0 ? saleTotal : 0);
+        const paid = Number(item.amount_paid);
+
+        if (
+            Number.isFinite(paid) &&
+            (
+                (item.total_amount !== null && item.total_amount !== undefined && item.total_amount !== '') ||
+                (item.total_sale_amount !== null && item.total_sale_amount !== undefined && item.total_sale_amount !== '')
+            )
+        ) {
+            return formatCurrency(Math.max(0, total - paid));
+        }
+
         if (item.amount_pending !== null && item.amount_pending !== undefined && item.amount_pending !== '') {
             return formatCurrency(item.amount_pending);
         }
@@ -461,6 +481,23 @@ const CustomerDetailsPage = () => {
         }
 
         return '—';
+    };
+
+    const getDisplayPaymentStatus = (item) => {
+        const storedTotal = Number(item.total_amount);
+        const saleTotal = Number(item.total_sale_amount);
+        const total = Number.isFinite(storedTotal) && storedTotal > 0
+            ? storedTotal
+            : (Number.isFinite(saleTotal) && saleTotal > 0 ? saleTotal : 0);
+        const paid = Number(item.amount_paid);
+
+        if (total > 0 && Number.isFinite(paid)) {
+            if (paid >= total) return 'Paid';
+            if (paid > 0) return 'Partially Paid';
+            return item.payment_status === 'Pending' ? 'Pending' : 'Not Paid';
+        }
+
+        return item.payment_status || 'Pending';
     };
 
 
@@ -576,8 +613,8 @@ const CustomerDetailsPage = () => {
                 item.courier_charge !== null && item.courier_charge !== undefined ? item.courier_charge : '',
                 item.total_amount !== null && item.total_amount !== undefined ? item.total_amount : '',
                 item.amount_paid !== null && item.amount_paid !== undefined ? item.amount_paid : '',
-                item.amount_pending !== null && item.amount_pending !== undefined ? item.amount_pending : '',
-                item.payment_status || 'Pending'
+                getDisplayPendingAmount(item).replace(/^[^\d-]+/, '').replace(/,/g, ''),
+                getDisplayPaymentStatus(item)
             ]);
         });
 
@@ -972,7 +1009,31 @@ const CustomerDetailsPage = () => {
                                                 {item.vehicles.length > 0
                                                     ? item.vehicles.map((vehicle) => (
                                                         <div key={vehicle.id} style={{ marginBottom: '6px' }}>
-                                                            <strong>{formatCustomerVehicleNo(vehicle)}</strong>
+                                                            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                                {formatCustomerVehicleNo(vehicle)}
+                                                                {(vehicle.is_ipl === true || Number(vehicle.is_ipl) === 1) && (
+                                                                    <span
+                                                                        title="IPL"
+                                                                        aria-label="IPL vehicle"
+                                                                        style={{
+                                                                            display: 'inline-flex',
+                                                                            alignItems: 'center',
+                                                                            justifyContent: 'center',
+                                                                            width: '16px',
+                                                                            height: '16px',
+                                                                            padding: 0,
+                                                                            borderRadius: '999px',
+                                                                            background: '#dcfce7',
+                                                                            color: '#15803d',
+                                                                            fontSize: '11px',
+                                                                            fontWeight: 700,
+                                                                            lineHeight: 1
+                                                                        }}
+                                                                    >
+                                                                        ✓
+                                                                    </span>
+                                                                )}
+                                                            </strong>
                                                             <div style={{ fontSize: '12px', color: '#64748b' }}>
                                                                 {vehicle.vehicle_username || item.username || '-'}
                                                                 {' / '}
@@ -987,8 +1048,8 @@ const CustomerDetailsPage = () => {
                                             <td>{formatCurrency(item.amount_paid)}</td>
                                             <td>{getDisplayPendingAmount(item)}</td>
                                             <td>
-                                                <span style={paymentBadge(item.payment_status)}>
-                                                    {item.payment_status || 'Pending'}
+                                                <span style={paymentBadge(getDisplayPaymentStatus(item))}>
+                                                    {getDisplayPaymentStatus(item)}
                                                 </span>
                                             </td>
 

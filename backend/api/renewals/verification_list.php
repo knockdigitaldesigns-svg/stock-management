@@ -26,10 +26,11 @@ try {
         WHERE r.status = ?
           AND (? = '' OR r.action_type LIKE ? OR r.payload LIKE ?
                OR submitter.employee_name LIKE ? OR submitter.username LIKE ?
-               OR c.username LIKE ? OR cv.vehicle_no LIKE ?)";
+               OR c.username LIKE ? OR cv.vehicle_no LIKE ?
+               OR cv.sim_no_1 LIKE ? OR cv.imei_no LIKE ?)";
     $countStmt = $conn->prepare('SELECT COUNT(*) AS total' . $baseFrom);
     if (!$countStmt) throw new RuntimeException('Unable to prepare renewal verification count query.');
-    $countStmt->bind_param('ssssssss', $status, $search, $pattern, $pattern, $pattern, $pattern, $pattern, $pattern);
+    $countStmt->bind_param('ssssssssss', $status, $search, $pattern, $pattern, $pattern, $pattern, $pattern, $pattern, $pattern, $pattern);
     if (!$countStmt->execute()) {
         $countStmt->close();
         throw new RuntimeException('Unable to count renewal verification requests.');
@@ -43,6 +44,7 @@ try {
                 r.rejection_reason, submitter.employee_name AS submitted_by,
                 reviewer.employee_name AS reviewed_by, c.username AS customer_name,
                 c.primary_mobile_no, cv.vehicle_no, cr.sim_status AS current_sim_status,
+                cv.sim_no_1 AS current_sim_no, cv.imei_no AS current_imei_no,
                 cr.validity_months AS current_validity_months,
                 cr.next_renewal_date AS current_next_renewal_date,
                 cr.installation_date AS current_installation_date
@@ -52,9 +54,11 @@ try {
     );
     if (!$stmt) throw new RuntimeException('Unable to prepare renewal verification queue query.');
     $stmt->bind_param(
-        'ssssssssii',
+        'ssssssssssii',
         $status,
         $search,
+        $pattern,
+        $pattern,
         $pattern,
         $pattern,
         $pattern,

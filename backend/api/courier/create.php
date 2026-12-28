@@ -17,6 +17,15 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $currentUser = authenticate();
+$currentUserDetails = getCurrentUserDetails((int) ($currentUser['user_id'] ?? 0));
+$currentRole = preg_replace('/[^a-z0-9]/i', '', strtolower((string) (
+    $currentUserDetails['role_name']
+    ?? $currentUserDetails['role']
+    ?? $currentUser['role_name']
+    ?? $currentUser['role']
+    ?? ''
+)));
+$isEmployeeRequest = in_array($currentRole, ['employee', 'tl'], true);
 ensurePermissionDefinitions(['courier.add', 'courier.view']);
 
 $data = json_decode(file_get_contents("php://input"));
@@ -195,7 +204,8 @@ try {
     validateCourierPaymentWorkflow(
         $newCustomerData ? json_decode(json_encode($newCustomerData), true) : null,
         $courier_to_person,
-        $conn
+        $conn,
+        $isEmployeeRequest
     );
 } catch (InvalidArgumentException $e) {
     $conn->close();
@@ -222,6 +232,36 @@ if ($asset_type === 'device' || $asset_type === 'both') {
         foreach ($data->devices as $devObj) {
             $mId = (int)($devObj->device_model_id ?? 0);
             $dId = (int)($devObj->device_id ?? 0);
+            if ($isEmployeeRequest && $mId > 0 && $dId <= 0) {
+                $autoDeviceStmt = $conn->prepare(
+                    "SELECT d.id
+                     FROM devices d
+                     WHERE d.device_model_id = ?
+                       AND d.deleted_at IS NULL
+                       AND LOWER(TRIM(COALESCE(d.status, ''))) = 'available'
+                       AND NOT EXISTS (
+                           SELECT 1 FROM courier_requests pending
+                           WHERE pending.device_id = d.id
+                             AND pending.approval_status = 'Pending Approval'
+                       )
+                     ORDER BY d.id ASC
+                     LIMIT 1
+                     FOR UPDATE"
+                );
+                if (!$autoDeviceStmt) {
+                    $conn->close();
+                    sendResponse(false, 'Unable to allocate an available device.', [], [], 500);
+                }
+                $autoDeviceStmt->bind_param('i', $mId);
+                if (!$autoDeviceStmt->execute()) {
+                    $autoDeviceStmt->close();
+                    $conn->close();
+                    sendResponse(false, 'Unable to allocate an available device.', [], [], 500);
+                }
+                $autoDevice = $autoDeviceStmt->get_result()->fetch_assoc();
+                $autoDeviceStmt->close();
+                $dId = (int) ($autoDevice['id'] ?? 0);
+            }
             if ($mId > 0 && $dId > 0) {
                 $deviceItems[] = [
                     'device_model_id' => $mId,
@@ -252,6 +292,36 @@ if ($asset_type === 'sim' || $asset_type === 'both') {
             $sType = trim((string)($simObj->sim_type ?? ''));
             $sId = (int)($simObj->sim_id ?? 0);
             $voiceSim = filter_var($simObj->voice_sim ?? false, FILTER_VALIDATE_BOOLEAN);
+            if ($isEmployeeRequest && $sType !== '' && $sId <= 0) {
+                $autoSimStmt = $conn->prepare(
+                    "SELECT s.id
+                     FROM sims s
+                     WHERE LOWER(TRIM(COALESCE(s.sim_type, ''))) = LOWER(TRIM(?))
+                       AND s.deleted_at IS NULL
+                       AND LOWER(TRIM(COALESCE(s.status, ''))) = 'available'
+                       AND NOT EXISTS (
+                           SELECT 1 FROM courier_requests pending
+                           WHERE pending.sim_id = s.id
+                             AND pending.approval_status = 'Pending Approval'
+                       )
+                     ORDER BY s.id ASC
+                     LIMIT 1
+                     FOR UPDATE"
+                );
+                if (!$autoSimStmt) {
+                    $conn->close();
+                    sendResponse(false, 'Unable to allocate an available SIM.', [], [], 500);
+                }
+                $autoSimStmt->bind_param('s', $sType);
+                if (!$autoSimStmt->execute()) {
+                    $autoSimStmt->close();
+                    $conn->close();
+                    sendResponse(false, 'Unable to allocate an available SIM.', [], [], 500);
+                }
+                $autoSim = $autoSimStmt->get_result()->fetch_assoc();
+                $autoSimStmt->close();
+                $sId = (int) ($autoSim['id'] ?? 0);
+            }
             if (!empty($sType) && $sId > 0) {
                 $simItems[] = [
                     'sim_type' => $sType,

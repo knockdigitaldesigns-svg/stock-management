@@ -6,7 +6,11 @@ handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     sendResponse(false, 'Method not allowed.', [], [], 405);
 }
-requirePermission('transaction_ids.lookup');
+requireAnyPermission([
+    'transaction_ids.lookup',
+    'customer_renewals.renew',
+    'customer_renewals.edit'
+]);
 
 $transactionId = normalizeTransactionId($_GET['transaction_id'] ?? '');
 if ($transactionId === '') {

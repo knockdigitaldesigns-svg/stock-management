@@ -38,7 +38,9 @@ function validateReplacementReactivationDetails(
     mysqli $conn,
     string $installationPersonType,
     int $installationPersonId,
+    string $leadClosureByType,
     int $leadClosureByUserId,
+    int $leadClosureByTechnicianId,
     string $installationDate,
     int $validityId
 ): int {
@@ -48,8 +50,14 @@ function validateReplacementReactivationDetails(
     if ($installationPersonType !== 'Direct' && $installationPersonId <= 0) {
         throw new InvalidArgumentException('Installation Person is required.');
     }
-    if ($leadClosureByUserId <= 0) {
-        throw new InvalidArgumentException('Lead Closure By is required.');
+    if (!in_array($leadClosureByType, ['ET Office', 'Technician'], true)) {
+        throw new InvalidArgumentException('Select ET Office or Technician for Lead Closure By.');
+    }
+    if ($leadClosureByType === 'ET Office' && $leadClosureByUserId <= 0) {
+        throw new InvalidArgumentException('Lead Closure By user is required.');
+    }
+    if ($leadClosureByType === 'Technician' && $leadClosureByTechnicianId <= 0) {
+        throw new InvalidArgumentException('Lead Closure By technician is required.');
     }
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $installationDate)
         || !checkdate((int) substr($installationDate, 5, 2), (int) substr($installationDate, 8, 2), (int) substr($installationDate, 0, 4))
@@ -172,7 +180,9 @@ $newImeiNo = trim((string) ($data['new_imei_no'] ?? ''));
 $newSimNo1 = trim((string) ($data['new_sim_no_1'] ?? ''));
 $installationPersonType = trim((string) ($data['installation_person_type'] ?? ''));
 $installationPersonId = (int) ($data['installation_person_id'] ?? 0);
+$leadClosureByType = trim((string) ($data['lead_closure_by_type'] ?? 'ET Office'));
 $leadClosureByUserId = (int) ($data['lead_closure_by_user_id'] ?? 0);
+$leadClosureByTechnicianId = (int) ($data['lead_closure_by_technician_id'] ?? 0);
 $installationDate = trim((string) ($data['installation_date'] ?? ''));
 $validityId = (int) ($data['validity_id'] ?? 0);
 $replacementDate = trim((string) ($data['replacement_date'] ?? date('Y-m-d')));
@@ -429,7 +439,9 @@ try {
                 $conn,
                 $installationPersonType,
                 $installationPersonId,
+                $leadClosureByType,
                 $leadClosureByUserId,
+                $leadClosureByTechnicianId,
                 $installationDate,
                 $validityId
             )
@@ -572,14 +584,19 @@ try {
                 throw new InvalidArgumentException('Selected Installation Person does not exist or is not eligible.');
             }
 
-            $closureNameStmt = $conn->prepare(
-                "SELECT COALESCE(NULLIF(TRIM(employee_name), ''), NULLIF(TRIM(username), '')) AS display_name
-                 FROM users WHERE id = ? LIMIT 1"
-            );
+            $closureNameStmt = $leadClosureByType === 'Technician'
+                ? $conn->prepare("SELECT technician_name AS display_name FROM technicians WHERE id = ? LIMIT 1")
+                : $conn->prepare(
+                    "SELECT COALESCE(NULLIF(TRIM(employee_name), ''), NULLIF(TRIM(username), '')) AS display_name
+                     FROM users WHERE id = ? LIMIT 1"
+                );
             if (!$closureNameStmt) {
                 throw new RuntimeException('Unable to prepare replacement Lead Closure By lookup.');
             }
-            $closureNameStmt->bind_param('i', $leadClosureByUserId);
+            $closureId = $leadClosureByType === 'Technician'
+                ? $leadClosureByTechnicianId
+                : $leadClosureByUserId;
+            $closureNameStmt->bind_param('i', $closureId);
             if (!$closureNameStmt->execute()) {
                 $closureNameStmt->close();
                 throw new RuntimeException('Unable to load replacement Lead Closure By user.');
@@ -602,7 +619,9 @@ try {
             'replacement_date' => $replacementDate,
             'installation_person_type' => $installationPersonType,
             'installation_person_id' => $installationPersonId,
+            'lead_closure_by_type' => $leadClosureByType,
             'lead_closure_by_user_id' => $leadClosureByUserId,
+            'lead_closure_by_technician_id' => $leadClosureByTechnicianId,
             'installation_date' => $installationDate,
             'validity_id' => $requiresReactivation ? $validityId : null,
             'requires_reactivation' => $requiresReactivation,
@@ -736,7 +755,9 @@ try {
                 'step3' => [
                     'installation_person_type' => $installationPersonType,
                     'installation_person_id' => $installationPersonId,
+                    'lead_closure_by_type' => $leadClosureByType,
                     'lead_closure_by_user_id' => $leadClosureByUserId,
+                    'lead_closure_by_technician_id' => $leadClosureByTechnicianId,
                     'installation_date' => $installationDate
                 ],
                 'replacement' => $replacementPayload,
@@ -1030,7 +1051,9 @@ try {
             $conn,
             $installationPersonType,
             $installationPersonId,
+            $leadClosureByType,
             $leadClosureByUserId,
+            $leadClosureByTechnicianId,
             $installationDate,
             $validityId
         )
@@ -1099,7 +1122,8 @@ try {
 
     $installationStmt = $conn->prepare(
         'SELECT id, installation_person_type, installation_person_id,
-                lead_closure_by_user_id, installation_date
+                lead_closure_by_type, lead_closure_by_user_id,
+                lead_closure_by_technician_id, installation_date
          FROM customer_installations
          WHERE vehicle_id = ? LIMIT 1 FOR UPDATE'
     );
@@ -1250,24 +1274,29 @@ try {
             $personStmt->close();
         }
 
-        $closureStmt = $conn->prepare(
-            "SELECT u.id FROM users u
-             LEFT JOIN roles r ON r.id = u.role_id
-             WHERE u.id = ?
-               AND LOWER(COALESCE(u.status, 'active')) = 'active'
-               AND LOWER(COALESCE(r.status, 'active')) = 'active'
-               AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', '')) NOT IN ('dealer', 'technician')
-               AND NOT EXISTS (SELECT 1 FROM dealers d WHERE d.user_id = u.id)
-               AND NOT EXISTS (SELECT 1 FROM technicians t WHERE t.user_id = u.id)
-             LIMIT 1"
-        );
+        $closureStmt = $leadClosureByType === 'Technician'
+            ? $conn->prepare("SELECT id FROM technicians WHERE id = ? AND LOWER(COALESCE(status, 'active')) = 'active' LIMIT 1")
+            : $conn->prepare(
+                "SELECT u.id FROM users u
+                 LEFT JOIN roles r ON r.id = u.role_id
+                 WHERE u.id = ?
+                   AND LOWER(COALESCE(u.status, 'active')) = 'active'
+                   AND LOWER(COALESCE(r.status, 'active')) = 'active'
+                   AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(NULLIF(r.role_name, ''), u.role, '')), ' ', ''), '_', ''), '-', '')) NOT IN ('dealer', 'technician')
+                   AND NOT EXISTS (SELECT 1 FROM dealers d WHERE d.user_id = u.id)
+                   AND NOT EXISTS (SELECT 1 FROM technicians t WHERE t.user_id = u.id)
+                 LIMIT 1"
+            );
         if (!$closureStmt) {
             throw new RuntimeException('Unable to prepare Lead Closure By validation.');
         }
-        $closureStmt->bind_param('i', $leadClosureByUserId);
+        $closureId = $leadClosureByType === 'Technician'
+            ? $leadClosureByTechnicianId
+            : $leadClosureByUserId;
+        $closureStmt->bind_param('i', $closureId);
         if (!$closureStmt->execute() || $closureStmt->get_result()->num_rows === 0) {
             $closureStmt->close();
-            throw new InvalidArgumentException('Selected Lead Closure By user is inactive or does not exist.');
+            throw new InvalidArgumentException('Selected Lead Closure By person is inactive or does not exist.');
         }
         $closureStmt->close();
     } else {
@@ -1276,7 +1305,9 @@ try {
 
     $oldInstallationPersonType = $oldInstallation['installation_person_type'] ?? null;
     $oldInstallationPersonId = $oldInstallation['installation_person_id'] ?? null;
+    $oldClosureByType = $oldInstallation['lead_closure_by_type'] ?? 'ET Office';
     $oldClosureUserId = $oldInstallation['lead_closure_by_user_id'] ?? null;
+    $oldClosureTechnicianId = $oldInstallation['lead_closure_by_technician_id'] ?? null;
     $oldInstallationDate = $oldInstallation['installation_date'] ?? null;
     $replacementInstallationPersonType = $requiresReactivation
         ? $persistedPersonType
@@ -1294,7 +1325,9 @@ try {
         $installationFields = [
             'installation_person_type' => $persistedPersonType,
             'installation_person_id' => $installationPersonId ?: null,
-            'lead_closure_by_user_id' => $leadClosureByUserId,
+            'lead_closure_by_type' => $leadClosureByType,
+            'lead_closure_by_user_id' => $leadClosureByType === 'ET Office' ? $leadClosureByUserId : null,
+            'lead_closure_by_technician_id' => $leadClosureByType === 'Technician' ? $leadClosureByTechnicianId : null,
             'installation_date' => $installationDate
         ];
         if ($oldInstallation) {
@@ -1303,23 +1336,26 @@ try {
             $saveInstallation = $conn->prepare(
                 'UPDATE customer_installations
                  SET installation_person_type = ?, installation_person_id = NULLIF(?, 0),
-                     lead_closure_by_user_id = ?, installation_date = ?, updated_at = CURRENT_TIMESTAMP
+                     lead_closure_by_type = ?, lead_closure_by_user_id = NULLIF(?, 0),
+                     lead_closure_by_technician_id = NULLIF(?, 0),
+                     installation_date = ?, updated_at = CURRENT_TIMESTAMP
                  WHERE id = ?'
             );
             if (!$saveInstallation) {
                 throw new RuntimeException('Unable to prepare replacement installation update.');
             }
-            $saveInstallation->bind_param('siisi', $persistedPersonType, $installationPersonId, $leadClosureByUserId, $installationDate, $installationRecordId);
+            $saveInstallation->bind_param('sisiisi', $persistedPersonType, $installationPersonId, $leadClosureByType, $leadClosureByUserId, $leadClosureByTechnicianId, $installationDate, $installationRecordId);
         } else {
             $saveInstallation = $conn->prepare(
                 'INSERT INTO customer_installations
-                    (customer_id, vehicle_id, installation_person_type, installation_person_id, lead_closure_by_user_id, installation_date)
-                 VALUES (?, ?, ?, NULLIF(?, 0), ?, ?)'
+                    (customer_id, vehicle_id, installation_person_type, installation_person_id,
+                     lead_closure_by_type, lead_closure_by_user_id, lead_closure_by_technician_id, installation_date)
+                 VALUES (?, ?, ?, NULLIF(?, 0), ?, NULLIF(?, 0), NULLIF(?, 0), ?)'
             );
             if (!$saveInstallation) {
                 throw new RuntimeException('Unable to prepare replacement installation insert.');
             }
-            $saveInstallation->bind_param('iisiss', $customerId, $vehicleId, $persistedPersonType, $installationPersonId, $leadClosureByUserId, $installationDate);
+            $saveInstallation->bind_param('iisisiis', $customerId, $vehicleId, $persistedPersonType, $installationPersonId, $leadClosureByType, $leadClosureByUserId, $leadClosureByTechnicianId, $installationDate);
         }
         if (!$saveInstallation->execute()) {
             $error = $saveInstallation->error;

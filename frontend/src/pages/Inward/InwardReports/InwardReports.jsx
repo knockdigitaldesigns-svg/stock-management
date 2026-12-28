@@ -135,20 +135,39 @@ const InwardReports = () => {
     };
 
     const fetchAllReportRows = async () => {
-        const params = {
+        const baseParams = {
             status: filters.status || '',
             search: filters.search || '',
             date_from: filters.date_from || '',
             date_to: filters.date_to || ''
         };
         if (activeTab === 'sim') {
-            params.sim_type = filters.simType || '';
-            const response = await api.get('/reports/sim_available.php', { params });
-            return response.data.data?.sims || [];
+            baseParams.sim_type = filters.simType || '';
         }
-        params.device_model = filters.deviceModel || '';
-        const response = await api.get('/reports/device_available.php', { params });
-        return response.data.data?.devices || [];
+        if (activeTab === 'device') {
+            baseParams.device_model = filters.deviceModel || '';
+        }
+
+        const endpoint = activeTab === 'sim'
+            ? '/reports/sim_available.php'
+            : '/reports/device_available.php';
+        const rows = [];
+        let pageNumber = 1;
+        let totalPages = 1;
+        do {
+            const response = await api.get(endpoint, {
+                params: {
+                    ...baseParams,
+                    page: pageNumber,
+                    page_size: 100
+                }
+            });
+            const data = response.data?.data || {};
+            rows.push(...(activeTab === 'sim' ? data.sims : data.devices) || []);
+            totalPages = Number(data.pagination?.total_pages || 1);
+            pageNumber += 1;
+        } while (pageNumber <= totalPages);
+        return rows;
     };
 
     const handleExportExcel = async () => {

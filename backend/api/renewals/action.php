@@ -16,8 +16,10 @@ $action = trim((string)($payload['action_type'] ?? ''));
 $renewalId = (int)($payload['renewal_id'] ?? 0);
 $allowedActions = ['', 'Renew SIM', 'Deactivate SIM', 'Safe Custody', 'Reactivate SIM', 'Renewal Payment', 'Delete Renewal'];
 if ($approvalRequestId === 0) {
-    $permission = in_array($action, ['Renew SIM', 'Reactivate SIM'], true) ? 'customer_renewals.renew' : 'customer_renewals.edit';
-    requirePermission($permission);
+    $permissions = in_array($action, ['Renew SIM', 'Reactivate SIM'], true)
+        ? ['customer_renewals.renew', 'renewals.renew', 'renewals.edit', 'customer_renewals.edit']
+        : ['customer_renewals.edit', 'renewals.edit'];
+    requireAnyPermission($permissions);
     if ($renewalId <= 0) sendResponse(false, 'Renewal ID is required.', [], [], 400);
     if (!in_array($action, $allowedActions, true)) sendResponse(false, 'Invalid renewal action.', [], [], 400);
     $paymentMode = trim((string)($payload['payment_mode'] ?? ''));
@@ -90,7 +92,8 @@ try {
             $userId,
             $requestType,
             $action,
-            $payload
+            $payload,
+            $token
         );
         $conn->close();
         sendResponse(true, 'Renewal action submitted for Super Admin verification.', [
@@ -487,6 +490,34 @@ try {
     }
 
     if ($action === 'Renewal Payment') {
+        if ($approvalRequestId > 0) {
+            $clearAssignee = $conn->prepare(
+                'UPDATE customer_renewals
+                 SET assigned_user_id = NULL,
+                     assigned_by_user_id = NULL,
+                     assigned_at = NULL
+                 WHERE id = ?'
+            );
+            if (!$clearAssignee) {
+                throw new RuntimeException('Unable to prepare renewal payment assignee cleanup: ' . $conn->error);
+            }
+            $clearAssignee->bind_param('i', $renewalId);
+            if (!$clearAssignee->execute()) {
+                $error = $clearAssignee->error;
+                $clearAssignee->close();
+                throw new RuntimeException('Unable to remove renewal payment from employee access: ' . $error);
+            }
+            $clearAssignee->close();
+        }
+        writeAuditSnapshot(
+            $conn,
+            $renewalId,
+            'Renewal',
+            'Renewal Payment',
+            ['amount_paid' => 0, 'amount_pending' => $availablePending],
+            ['amount_paid' => $previousPaid, 'amount_pending' => $pendingAfterPayment],
+            $token
+        );
         approveRenewalVerificationRequest($conn, $approvalRequestId, $userId);
         $conn->commit();
         $conn->close();
@@ -509,19 +540,83 @@ try {
     if (!$update->execute()) {
         $error = $update->error;
         $update->close();
-        writeChangedFields($conn, $renewalId, 'Renewal', $current, [
-            'sim_status' => $newStatus,
-            'validity_months' => $newValidity,
-            'next_renewal_date' => $newDate,
-            'last_renewed_date' => $lastRenewedDate,
-            'installation_date' => $newInstallationDate,
-            'expired_to_safe_days' => $lifecycleExpiredDays,
-            'safe_to_deactive_days' => $lifecycleDeactiveDays,
-            'safe_custody_date' => $newSafeCustodyDate
-        ], $token);
         throw new Exception('Failed to update renewal: ' . $error);
     }
     $update->close();
+    if ($approvalRequestId > 0 && in_array($action, ['Renew SIM', 'Reactivate SIM', 'Deactivate SIM', 'Safe Custody', 'Renewal Payment'], true)) {
+        $clearAssignee = $conn->prepare(
+            'UPDATE customer_renewals
+             SET assigned_user_id = NULL,
+                 assigned_by_user_id = NULL,
+                 assigned_at = NULL
+             WHERE id = ?'
+        );
+        if (!$clearAssignee) {
+            throw new RuntimeException('Unable to prepare renewal assignee cleanup: ' . $conn->error);
+        }
+        $clearAssignee->bind_param('i', $renewalId);
+        if (!$clearAssignee->execute()) {
+            $error = $clearAssignee->error;
+            $clearAssignee->close();
+            throw new RuntimeException('Unable to remove renewal from employee access: ' . $error);
+        }
+        $clearAssignee->close();
+    }
+    $newRenewalValues = [
+        'sim_status' => $newStatus,
+        'validity_months' => $newValidity,
+        'next_renewal_date' => $newDate,
+        'last_renewed_date' => $lastRenewedDate,
+        'installation_date' => $newInstallationDate,
+        'expired_to_safe_days' => $lifecycleExpiredDays,
+        'safe_to_deactive_days' => $lifecycleDeactiveDays,
+        'safe_custody_date' => $newSafeCustodyDate
+    ];
+    $auditOld = $current;
+    $auditNew = $newRenewalValues;
+    $vehicleDetailStmt = $conn->prepare(
+        'SELECT vehicle_no, imei_no, sim_no_1, sim_no_2
+         FROM customer_vehicle_details
+         WHERE id = ? AND customer_id = ?
+         LIMIT 1'
+    );
+    if ($vehicleDetailStmt) {
+        $vehicleId = (int) $current['vehicle_id'];
+        $customerId = (int) $current['customer_id'];
+        $vehicleDetailStmt->bind_param('ii', $vehicleId, $customerId);
+        if ($vehicleDetailStmt->execute()) {
+            $vehicleDetails = $vehicleDetailStmt->get_result()->fetch_assoc();
+            if ($vehicleDetails) {
+                $auditOld = array_merge($auditOld, $vehicleDetails);
+                $auditNew = array_merge($auditNew, $vehicleDetails);
+            }
+        }
+        $vehicleDetailStmt->close();
+    }
+    writeAuditSnapshot(
+        $conn,
+        (int) $current['customer_id'],
+        'Renewal',
+        $action,
+        auditSanitize($auditOld),
+        auditSanitize($auditNew),
+        $token
+    );
+    foreach ($newRenewalValues as $field => $newValue) {
+        $oldValue = $current[$field] ?? null;
+        if ((string) ($oldValue ?? '') !== (string) ($newValue ?? '')) {
+            writeAudit(
+                $conn,
+                (int) $current['customer_id'],
+                'Renewal',
+                $action,
+                $field,
+                $oldValue,
+                $newValue,
+                $token
+            );
+        }
+    }
     $undoResultState = $undoPreviousState !== null
         ? loadCustomerRenewalUndoState($conn, $renewalId, true)
         : null;
