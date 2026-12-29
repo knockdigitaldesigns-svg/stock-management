@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
-import { Plus, Eye, Trash2, Edit, PackagePlus, Upload } from 'lucide-react';
+import { Plus, Eye, Trash2, Edit, PackagePlus, Upload, Download } from 'lucide-react';
 import api from '../../../services/api';
 import { formatDate } from '../../../utils/date';
+import { exportToExcel, exportToPDF } from '../../../utils/export';
 import AddTechnicianModal from './AddTechnicianModal';
 import EditTechnicianModal from './EditTechnicianModal';
 import TechnicianExcelUploadModal from './TechnicianExcelUploadModal';
@@ -19,6 +20,7 @@ const Technicians = () => {
     const { hasPermission, refreshPermissions } = useAuth();
     const [technicians, setTechnicians] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [isExporting, setIsExporting] = useState(false);
     const [loadError, setLoadError] = useState('');
     const [filters, setFilters] = useState(emptyTableFilters);
     const [page, setPage] = useState(1);
@@ -40,6 +42,18 @@ const Technicians = () => {
         technicians: []
     });
 
+    const getTechnicianListParams = (targetFilters = filters) => ({
+        search: targetFilters.search || '',
+        date_from: targetFilters.date_from || '',
+        date_to: targetFilters.date_to || '',
+        technician_id: targetFilters.technician_id || '',
+        platform: targetFilters.platform || '',
+        device_model: targetFilters.deviceModel || '',
+        sim_type: targetFilters.simType || '',
+        sim_validity: targetFilters.simValidity || '',
+        payment_status: targetFilters.paymentStatus || ''
+    });
+
     const fetchTechnicians = async (targetPage = page, targetPageSize = pageSize, targetFilters = filters) => {
         setLoading(true);
         setLoadError('');
@@ -48,15 +62,7 @@ const Technicians = () => {
                 params: {
                     page: targetPage,
                     page_size: targetPageSize,
-                    search: targetFilters.search || '',
-                    date_from: targetFilters.date_from || '',
-                    date_to: targetFilters.date_to || '',
-                    technician_id: targetFilters.technician_id || '',
-                    platform: targetFilters.platform || '',
-                    device_model: targetFilters.deviceModel || '',
-                    sim_type: targetFilters.simType || '',
-                    sim_validity: targetFilters.simValidity || '',
-                    payment_status: targetFilters.paymentStatus || ''
+                    ...getTechnicianListParams(targetFilters)
                 }
             });
             if (response.data.success) {
@@ -72,6 +78,39 @@ const Technicians = () => {
             setLoadError(error.response?.data?.message || 'Failed to load technicians.');
         } finally {
             setLoading(false);
+        }
+    };
+
+    const exportTechnicians = async (format) => {
+        setIsExporting(true);
+        try {
+            const records = await fetchAllPaginatedRecords('/technicians/list.php', 'technicians', {
+                params: getTechnicianListParams()
+            });
+            const rows = records.map((technician) => ({
+                'Technician ID': technician.technician_code,
+                'Technician Name': technician.technician_name,
+                'Mobile No': technician.mobile_no,
+                'Device Count': technician.available_device_count ?? technician.device_count ?? 0,
+                'SIM Count': technician.available_sim_count ?? technician.sim_count ?? 0
+            }));
+            if (format === 'excel') {
+                exportToExcel(rows, 'Technician_Management', 'Technicians');
+            } else {
+                const columns = [
+                    { header: 'Technician ID', key: 'Technician ID' },
+                    { header: 'Technician Name', key: 'Technician Name' },
+                    { header: 'Mobile No', key: 'Mobile No' },
+                    { header: 'Device Count', key: 'Device Count' },
+                    { header: 'SIM Count', key: 'SIM Count' }
+                ];
+                exportToPDF(rows, 'Technician_Management', 'TECHNICIAN MANAGEMENT', columns, { orientation: 'landscape' });
+            }
+        } catch (error) {
+            console.error('Failed to export technicians', error);
+            showGlobalError(error.response?.data?.message || error.message || 'Failed to export technicians.');
+        } finally {
+            setIsExporting(false);
         }
     };
 
@@ -156,6 +195,12 @@ const Technicians = () => {
                     <p className="page-subtitle">Manage technician profiles and their assigned inventory.</p>
                 </div>
                 <div className="header-actions">
+                    <button className="btn btn-outline" disabled={isExporting || pagination.total === 0} onClick={() => exportTechnicians('excel')}>
+                        <Download size={16} /> Export Excel
+                    </button>
+                    <button className="btn btn-outline" disabled={isExporting || pagination.total === 0} onClick={() => exportTechnicians('pdf')}>
+                        <Download size={16} /> Export PDF
+                    </button>
                     <button className="btn btn-outline" onClick={() => setIsAddStockModalOpen(true)}>
                         <PackagePlus size={16} /> Add Device / SIM
                     </button>

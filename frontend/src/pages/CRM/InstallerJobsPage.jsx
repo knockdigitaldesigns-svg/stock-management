@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronUp, RefreshCw } from 'lucide-react';
 import api from '../../services/api';
 import Pagination from '../../components/Pagination/Pagination';
+import SearchableDropdown from '../../components/SearchableDropdown/SearchableDropdown';
 import usePagination from '../../hooks/usePagination';
 import { formatDate, formatDateTime } from '../../utils/date';
 import './ClosureWorkflowPages.css';
@@ -25,12 +26,19 @@ const getInstallationStatusLabel = (status) => {
     return status || 'Unknown';
 };
 
+const formatValidityMonths = (...values) => {
+    const value = values.find((candidate) =>
+        candidate !== null && candidate !== undefined && String(candidate).trim() !== ''
+    );
+    const months = Number(value);
+    return Number.isInteger(months) && months > 0 ? `${months} months` : 'Not available';
+};
+
 const InstallerJobsPage = () => {
     const [jobs, setJobs] = useState([]);
     const [isSuperAdmin, setIsSuperAdmin] = useState(false);
     const [vehicleTypes, setVehicleTypes] = useState([]);
     const [deviceTypes, setDeviceTypes] = useState([]);
-    const [validities, setValidities] = useState([]);
     const [paymentModes, setPaymentModes] = useState([]);
     const [completionForms, setCompletionForms] = useState({});
     const [customerLookups, setCustomerLookups] = useState({});
@@ -39,6 +47,9 @@ const InstallerJobsPage = () => {
     const [inventoryChecks, setInventoryChecks] = useState({});
     const inventoryCheckRequests = useRef({});
     const [sameUsernameByClosure, setSameUsernameByClosure] = useState({});
+    const [collapsedJobs, setCollapsedJobs] = useState({});
+    const [collapsedDevices, setCollapsedDevices] = useState({});
+    const [technicianNotes, setTechnicianNotes] = useState({});
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [message, setMessage] = useState('');
@@ -161,7 +172,6 @@ const InstallerJobsPage = () => {
             setIsSuperAdmin(Boolean(data.is_superadmin));
             setVehicleTypes(data.vehicle_types || []);
             setDeviceTypes(data.device_types || []);
-            setValidities(data.validities || []);
             setPaymentModes(data.payment_modes || []);
             setTotalItems(Number(data.pagination?.total || 0));
             setError('');
@@ -200,6 +210,49 @@ const InstallerJobsPage = () => {
             await loadJobs();
         } catch (err) {
             setError(err.response?.data?.message || 'Unable to start installation.');
+        } finally {
+            setSavingClosureId(null);
+        }
+    };
+
+    const submitTechnicianAction = async (job, device, action) => {
+        const deviceKey = `${job.closure_id}:${device.device_sequence}`;
+        const note = String(technicianNotes[deviceKey] || '').trim();
+        if (!note) {
+            setError(action === 'reject_assignment'
+                ? 'Enter a technician note before rejecting the assignment.'
+                : 'Enter a technician note before sending.');
+            return;
+        }
+        if (action === 'reject_assignment') {
+            const confirmed = window.confirm(
+                `Reject this vehicle only?\n\n${note}\n\nOther vehicles in this installation will remain assigned.`
+            );
+            if (!confirmed) return;
+        }
+        setSavingClosureId(job.closure_id);
+        setError('');
+        setMessage('');
+        try {
+            const response = await api.post('/crm_closures/complete.php', {
+                closure_id: Number(job.closure_id),
+                device_sequence: Number(device.device_sequence || 1),
+                action,
+                technician_rejection_note: note
+            });
+            if (!response.data?.success) {
+                setError(response.data?.message || 'Unable to send technician rejection.');
+                return;
+            }
+            setMessage(response.data.message);
+            setTechnicianNotes((current) => {
+                const updated = { ...current };
+                delete updated[deviceKey];
+                return updated;
+            });
+            await loadJobs();
+        } catch (err) {
+            setError(err.response?.data?.message || 'Unable to send technician rejection.');
         } finally {
             setSavingClosureId(null);
         }
@@ -292,17 +345,6 @@ const InstallerJobsPage = () => {
         }
     };
 
-    const handleInventoryNumberChange = (job, device, formKey, field, assetType, event, deviceType) => {
-        const value = event.target.value.replace(/\D/g, '').slice(0, assetType === 'device' ? 15 : 13);
-        updateCompletionField(formKey, field, value);
-        const completeNumber = assetType === 'device'
-            ? value.length === 15
-            : [10, 13].includes(value.length);
-        if (completeNumber) {
-            checkInventoryAsset(job, device, formKey, field, assetType, value, deviceType);
-        }
-    };
-
     const renderInventoryCheck = (formKey, field, value) => {
         const result = inventoryChecks[`${formKey}:${field}`];
         if (!result || result.value !== String(value || '').trim()) return null;
@@ -313,6 +355,48 @@ const InstallerJobsPage = () => {
             >
                 {result.message}
             </small>
+        );
+    };
+
+    const renderInventoryDropdown = (job, device, formKey, field, assetType, deviceType, excludeValues = []) => {
+        const form = completionForms[formKey] || {};
+        const selectedValue = form[field] || '';
+        const excluded = new Set(excludeValues.filter(Boolean).map((value) => String(value)));
+        const options = assetType === 'device'
+            ? (device.available_devices || job.available_devices || [])
+                .filter((item) => !deviceType || item.device_type === deviceType)
+                .filter((item) => String(item.imei_no) !== selectedValue)
+                .filter((item) => !excluded.has(String(item.imei_no)))
+                .map((item) => ({
+                    value: item.imei_no,
+                    label: `${item.imei_no}${item.device_type ? ` · ${item.device_type}` : ''}`
+                }))
+            : (device.available_sims || job.available_sims || [])
+                .filter((item) => String(item.sim_no) !== selectedValue)
+                .filter((item) => !excluded.has(String(item.sim_no)))
+                .map((item) => ({
+                    value: item.sim_no,
+                    label: item.sim_no
+                }));
+        if (selectedValue) {
+            options.unshift({ value: selectedValue, label: selectedValue });
+        }
+        return (
+            <>
+                <SearchableDropdown
+                    options={options}
+                    value={selectedValue}
+                    placeholder={assetType === 'device' ? 'Search allocated IMEI' : 'Search allocated SIM number'}
+                    aria-label={field === 'imei_no' ? 'Available device IMEI' : `Available ${field === 'sim_no_1' ? 'primary' : 'secondary'} SIM`}
+                    onChange={(value) => {
+                        updateCompletionField(formKey, field, value);
+                        if (value) {
+                            checkInventoryAsset(job, device, formKey, field, assetType, value, deviceType);
+                        }
+                    }}
+                />
+                {renderInventoryCheck(formKey, field, selectedValue)}
+            </>
         );
     };
 
@@ -466,6 +550,12 @@ const InstallerJobsPage = () => {
                 mobile_no: mobileNo,
                 sale_amount: saleAmount,
                 total_amount: totalAmount,
+                validity_months: Number(
+                    form.validity_months ??
+                    device?.validity_months ??
+                    job.validity_months ??
+                    0
+                ),
                 amount_paid: form.amount_paid ?? '0',
                 payment_status: getPaymentStatus(form.amount_paid ?? '0', totalAmount),
                 payment_mode: form.payment_mode ?? '',
@@ -507,57 +597,27 @@ const InstallerJobsPage = () => {
                     {renderCustomerLookup(job, formKey, form.username ?? device.customer_username ?? job.customer_name ?? job.username ?? '', form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? '')}
                 </label>
                 <label>Mobile Number
-                    <input className="form-control" type="tel" required inputMode="numeric" maxLength="10" pattern="[0-9]{10}" value={form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? ''} onChange={(event) => {
-                        const mobile = event.target.value.replace(/\D/g, '').slice(0, 10);
-                        updateCompletionField(formKey, 'mobile_no', mobile);
-                        lookupCustomerUsernames(job, formKey, form.username ?? device.customer_username ?? job.customer_name ?? job.username ?? '', mobile);
-                    }} />
+                    <input className="form-control" type="tel" readOnly value={form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? ''} />
                 </label>
                 <label>Installed Vehicle Number
                     <input className="form-control" required maxLength="30" value={form.vehicle_number ?? device.vehicle_number ?? job.vehicle_number ?? ''} onChange={(event) => updateCompletionField(formKey, 'vehicle_number', event.target.value.toUpperCase())} />
                 </label>
                 <label>Device IMEI
-                    <input
-                        className="form-control"
-                        required
-                        inputMode="numeric"
-                        maxLength="15"
-                        pattern="[0-9]{15}"
-                        value={form.imei_no || ''}
-                        onChange={(event) => handleInventoryNumberChange(job, device, formKey, 'imei_no', 'device', event, device.device_type ?? job.device_type)}
-                    />
-                    {renderInventoryCheck(formKey, 'imei_no', form.imei_no)}
+                    {renderInventoryDropdown(job, device, formKey, 'imei_no', 'device', device.device_type ?? job.device_type)}
                 </label>
                 <label>{primarySimOptional ? 'Primary SIM (optional)' : 'Primary SIM'}
-                    <input
-                        className="form-control"
-                        required={!primarySimOptional}
-                        inputMode="numeric"
-                        maxLength="13"
-                        pattern="[0-9]{10}|[0-9]{13}"
-                        value={form.sim_no_1 || ''}
-                        onChange={(event) => handleInventoryNumberChange(job, device, formKey, 'sim_no_1', 'sim', event)}
-                    />
-                    {renderInventoryCheck(formKey, 'sim_no_1', form.sim_no_1)}
+                    {renderInventoryDropdown(job, device, formKey, 'sim_no_1', 'sim', '', [form.sim_no_2])}
                 </label>
                 <label>Secondary SIM (optional)
+                    {renderInventoryDropdown(job, device, formKey, 'sim_no_2', 'sim', '', [form.sim_no_1])}
+                </label>
+                <label>Validity
                     <input
                         className="form-control"
-                        inputMode="numeric"
-                        maxLength="13"
-                        pattern="[0-9]{10}|[0-9]{13}"
-                        value={form.sim_no_2 || ''}
-                        onChange={(event) => handleInventoryNumberChange(job, device, formKey, 'sim_no_2', 'sim', event)}
+                        type="text"
+                        readOnly
+                        value={formatValidityMonths(device.validity_months, job.validity_months)}
                     />
-                    {renderInventoryCheck(formKey, 'sim_no_2', form.sim_no_2)}
-                </label>
-                <label>Validity (months)
-                    <select className="form-control" required value={form.validity_months == null ? '' : String(form.validity_months)} onChange={(event) => updateCompletionField(formKey, 'validity_months', event.target.value ? Number(event.target.value) : '')}>
-                        <option value="">Select validity</option>
-                        {validities.map((validity) => (
-                            <option key={validity.id} value={validity.months}>{validity.months} months</option>
-                        ))}
-                    </select>
                 </label>
                 <label>Installation Date &amp; Time
                     <input className="form-control" type="datetime-local" required value={form.installation_datetime || ''} onChange={(event) => updateCompletionField(formKey, 'installation_datetime', event.target.value)} />
@@ -599,11 +659,7 @@ const InstallerJobsPage = () => {
                             {renderCustomerLookup(job, formKey, form.username ?? device.customer_username ?? job.customer_name ?? job.username ?? '', form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? '')}
                         </label>
                         <label>Mobile Number
-                            <input className="form-control" type="tel" required inputMode="numeric" maxLength="10" pattern="[0-9]{10}" value={form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? ''} onChange={(event) => {
-                                const mobile = event.target.value.replace(/\D/g, '').slice(0, 10);
-                                updateCompletionField(formKey, 'mobile_no', mobile);
-                                lookupCustomerUsernames(job, formKey, form.username ?? device.customer_username ?? job.customer_name ?? job.username ?? '', mobile);
-                            }} />
+                            <input className="form-control" type="tel" readOnly value={form.mobile_no ?? device.customer_primary_mobile_no ?? job.primary_mobile_no ?? ''} />
                         </label>
                     </>
                 )}
@@ -623,53 +679,24 @@ const InstallerJobsPage = () => {
                     </select>
                 </label>
                 <label>Device Sale Amount
-                    <input className="form-control" type="number" min="0.01" max="9999999999.99" step="0.01" required value={form.sale_amount ?? initialAmount} onChange={(event) => {
-                        updateCompletionField(formKey, 'sale_amount', event.target.value);
-                        updateCompletionField(formKey, 'total_amount', event.target.value);
-                    }} />
+                    <input className="form-control" type="number" required readOnly value={form.sale_amount ?? initialAmount} />
                 </label>
                 <label>Device IMEI
-                    <input
-                        className="form-control"
-                        required
-                        inputMode="numeric"
-                        maxLength="15"
-                        pattern="[0-9]{15}"
-                        value={form.imei_no || ''}
-                        onChange={(event) => handleInventoryNumberChange(job, device, formKey, 'imei_no', 'device', event, form.device_type ?? device.device_type ?? job.device_type)}
-                    />
-                    {renderInventoryCheck(formKey, 'imei_no', form.imei_no)}
+                    {renderInventoryDropdown(job, device, formKey, 'imei_no', 'device', form.device_type ?? device.device_type ?? job.device_type)}
                 </label>
                 <label>{primarySimOptional ? 'Primary SIM (optional)' : 'Primary SIM'}
-                    <input
-                        className="form-control"
-                        required={!primarySimOptional}
-                        inputMode="numeric"
-                        maxLength="13"
-                        pattern="[0-9]{10}|[0-9]{13}"
-                        value={form.sim_no_1 || ''}
-                        onChange={(event) => handleInventoryNumberChange(job, device, formKey, 'sim_no_1', 'sim', event)}
-                    />
-                    {renderInventoryCheck(formKey, 'sim_no_1', form.sim_no_1)}
+                    {renderInventoryDropdown(job, device, formKey, 'sim_no_1', 'sim', '', [form.sim_no_2])}
                 </label>
                 <label>Secondary SIM (optional)
+                    {renderInventoryDropdown(job, device, formKey, 'sim_no_2', 'sim', '', [form.sim_no_1])}
+                </label>
+                <label>Validity
                     <input
                         className="form-control"
-                        inputMode="numeric"
-                        maxLength="13"
-                        pattern="[0-9]{10}|[0-9]{13}"
-                        value={form.sim_no_2 || ''}
-                        onChange={(event) => handleInventoryNumberChange(job, device, formKey, 'sim_no_2', 'sim', event)}
+                        type="text"
+                        readOnly
+                        value={formatValidityMonths(device.validity_months, job.validity_months)}
                     />
-                    {renderInventoryCheck(formKey, 'sim_no_2', form.sim_no_2)}
-                </label>
-                <label>Validity (months)
-                    <select className="form-control" required value={form.validity_months == null ? '' : String(form.validity_months)} onChange={(event) => updateCompletionField(formKey, 'validity_months', event.target.value ? Number(event.target.value) : '')}>
-                        <option value="">Select validity</option>
-                        {validities.map((validity) => (
-                            <option key={validity.id} value={validity.months}>{validity.months} months</option>
-                        ))}
-                    </select>
                 </label>
                 <label>Installation Date &amp; Time
                     <input className="form-control" type="datetime-local" required value={form.installation_datetime || ''} onChange={(event) => updateCompletionField(formKey, 'installation_datetime', event.target.value)} />
@@ -733,15 +760,32 @@ const InstallerJobsPage = () => {
                                 job.customer_name ??
                                 job.username ??
                                 '';
+                            const jobCollapsed = Boolean(collapsedJobs[job.closure_id]);
                             return (
-                                <article className="installer-job-card" key={job.closure_id}>
+                                <article className={`installer-job-card${jobCollapsed ? ' is-collapsed' : ''}`} key={job.closure_id}>
                                     <header className="installer-job-header">
                                         <div>
                                             <h3>{job.customer_name || job.username || job.lead_name}</h3>
                                             <p>Lead: {job.lead_name} · {job.primary_mobile_no || job.lead_mobile}</p>
                                         </div>
-                                        <span className="installer-job-status">{getInstallationStatusLabel(job.submission_status)}</span>
+                                        <div className="installer-job-header-actions">
+                                            <span className="installer-job-status">{getInstallationStatusLabel(job.submission_status)}</span>
+                                            <button
+                                                type="button"
+                                                className="btn btn-outline installer-collapse-button"
+                                                aria-expanded={!jobCollapsed}
+                                                onClick={() => setCollapsedJobs((current) => ({
+                                                    ...current,
+                                                    [job.closure_id]: !current[job.closure_id]
+                                                }))}
+                                            >
+                                                {jobCollapsed ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+                                                {jobCollapsed ? 'Expand' : 'Shrink'}
+                                            </button>
+                                        </div>
                                     </header>
+                                    {!jobCollapsed && (
+                                    <>
                                     <div className="installer-job-summary">
                                         <span><strong>Username:</strong> {job.customer_name || job.username || '—'}</span>
                                         <span><strong>Location:</strong> {job.customer_location || job.location || '—'}</span>
@@ -764,6 +808,7 @@ const InstallerJobsPage = () => {
                                         <span><strong>Pending:</strong> {job.pending_devices ?? job.device_count}</span>
                                         <span><strong>Awaiting verification:</strong> {job.pending_verification_devices ?? 0}</span>
                                         <span><strong>Returned:</strong> {job.rejected_verification_devices ?? 0}</span>
+                                        <span><strong>Technician rejected:</strong> {job.technician_rejected_devices ?? 0}</span>
                                         <span><strong>Overall vehicle total:</strong> {new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(orderTotal)}</span>
                                     </div>
                                     {!isSuperAdmin && job.submission_status === 'Approved' && (
@@ -815,16 +860,8 @@ const InstallerJobsPage = () => {
                                                         <input
                                                             className="form-control"
                                                             type="tel"
-                                                            required
-                                                            inputMode="numeric"
-                                                            maxLength="10"
-                                                            pattern="[0-9]{10}"
+                                                            readOnly
                                                             value={completionForms[orderSharedKey]?.mobile_no ?? devices.find((device) => device.customer_primary_mobile_no)?.customer_primary_mobile_no ?? job.primary_mobile_no ?? ''}
-                                                            onChange={(event) => {
-                                                                const mobile = event.target.value.replace(/\D/g, '').slice(0, 10);
-                                                                updateCompletionField(orderSharedKey, 'mobile_no', mobile);
-                                                                lookupCustomerUsernames(job, orderSharedKey, sharedUsername, mobile);
-                                                            }}
                                                         />
                                                     </label>
                                                 </>
@@ -834,12 +871,31 @@ const InstallerJobsPage = () => {
                                     <div className="installer-device-list">
                                         {devices.map((device) => {
                                             const completed = device.installation_status === 'Completed';
+                                            const deviceKey = `${job.closure_id}-${device.device_sequence}`;
+                                            const technicianNoteKey = `${job.closure_id}:${device.device_sequence}`;
+                                            const deviceCollapsed = Boolean(collapsedDevices[deviceKey]);
                                             return (
-                                                <section className="installer-device-card" key={`${job.closure_id}-${device.device_sequence}`}>
+                                                <section className={`installer-device-card${deviceCollapsed ? ' is-collapsed' : ''}`} key={deviceKey}>
                                                     <header className="installer-device-header">
                                                         <h4>Device {device.device_sequence} <span>— {completed ? 'Installed' : 'Pending'}</span></h4>
-                                                        {device.sale_amount && <strong>Sale amount: {device.sale_amount}</strong>}
+                                                        <div className="installer-device-header-actions">
+                                                            {device.sale_amount && <strong>Sale amount: {device.sale_amount}</strong>}
+                                                            <button
+                                                                type="button"
+                                                                className="btn btn-outline installer-collapse-button"
+                                                                aria-expanded={!deviceCollapsed}
+                                                                onClick={() => setCollapsedDevices((current) => ({
+                                                                    ...current,
+                                                                    [deviceKey]: !current[deviceKey]
+                                                                }))}
+                                                            >
+                                                                {deviceCollapsed ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+                                                                {deviceCollapsed ? 'Expand' : 'Shrink'}
+                                                            </button>
+                                                        </div>
                                                     </header>
+                                                    {!deviceCollapsed && (
+                                                    <>
                                                     {!completed && (
                                                         <p className="installer-device-pending">
                                                             <strong>Vehicle:</strong> {device.vehicle_number || '—'}
@@ -865,21 +921,67 @@ const InstallerJobsPage = () => {
                                                                 </p>
                                                             )}
                                                         </div>
+                                                    ) : device.technician_rejection_status === 'Rejected' ? (
+                                                        <p className="alert alert-warning">
+                                                            This vehicle was rejected by the assigned technician.
+                                                            {device.technician_rejection_note ? ` Note: ${device.technician_rejection_note}` : ''}
+                                                        </p>
                                                     ) : job.submission_status === 'Installation In Progress' ? (
                                                         isSuperAdmin
-                                                            ? <p className="installer-device-pending">Assigned installation person {job.installation_person_name || ''} is completing this device.</p>
+                                                            ? <p className="installer-device-pending">Assigned installation person {device.device_installation_person_name || job.installation_person_name || ''} is completing this device.</p>
                                                             : multiDeviceOrder
                                                                 ? renderMultiDeviceForm(job, device)
                                                                 : renderSingleDeviceForm(job, device)
                                                     ) : job.submission_status === 'Approved' && isSuperAdmin ? (
-                                                        <p className="installer-device-pending">Waiting for {job.installation_person_name || 'the assigned installer'} to start this installation.</p>
+                                                        <p className="installer-device-pending">Waiting for {device.device_installation_person_name || job.installation_person_name || 'the assigned installer'} to start this installation.</p>
                                                     ) : (
                                                         <p className="installer-device-pending">Device details can be entered after the installation is started.</p>
+                                                    )}
+                                                    {!completed && device.technician_rejection_status !== 'Rejected' && !isSuperAdmin &&
+                                                        ['Approved', 'Installation In Progress'].includes(job.submission_status) && (
+                                                        <div className="installer-technician-rejection">
+                                                            <label>Technician Notes
+                                                                <textarea
+                                                                    className="form-control"
+                                                                    rows="3"
+                                                                    maxLength="2000"
+                                                                    value={technicianNotes[technicianNoteKey] || ''}
+                                                                    disabled={savingClosureId !== null}
+                                                                    onChange={(event) => setTechnicianNotes((current) => ({
+                                                                        ...current,
+                                                                        [technicianNoteKey]: event.target.value
+                                                                    }))}
+                                                                    placeholder="Example: Today I'm not available."
+                                                                />
+                                                            </label>
+                                                            <div className="installer-technician-actions">
+                                                                <button
+                                                                    type="button"
+                                                                    className="btn btn-primary"
+                                                                    disabled={savingClosureId !== null}
+                                                                    onClick={() => submitTechnicianAction(job, device, 'send_note')}
+                                                                >
+                                                                    {savingClosureId === job.closure_id ? 'Sending...' : 'Send'}
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    className="btn btn-danger"
+                                                                    disabled={savingClosureId !== null}
+                                                                    onClick={() => submitTechnicianAction(job, device, 'reject_assignment')}
+                                                                >
+                                                                    Reject
+                                                                </button>
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                    </>
                                                     )}
                                                 </section>
                                             );
                                         })}
                                     </div>
+                                    </>
+                                    )}
                                 </article>
                             );
                         })}

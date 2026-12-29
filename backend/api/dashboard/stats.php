@@ -256,14 +256,59 @@ $summary['safe_custody_sims'] = (int) ($customerSimStatusRow['safe_custody_sims'
 $summary['expired_sims'] = (int) ($customerSimStatusRow['expired_sims'] ?? 0);
 $summary['deactivated_sims'] = (int) ($customerSimStatusRow['deactivated_sims'] ?? 0);
 
-$pendingPaymentsWhere = "WHERE payment_status != 'Paid' AND COALESCE(total_amount, 0) > 0";
-if (!empty($reqStartDate) || !empty($reqEndDate)) {
-    $pendingPaymentsWhere .= $isInvalidRange ? " AND 1=0" : " AND allocation_date BETWEEN '$effStartEsc' AND '$effEndEsc'";
+$pendingDateFilter = static function ($column) use ($reqStartDate, $reqEndDate, $isInvalidRange, $effStartEsc, $effEndEsc) {
+    if (empty($reqStartDate) && empty($reqEndDate)) {
+        return '';
+    }
+    return $isInvalidRange ? ' AND 1=0' : " AND $column BETWEEN '$effStartEsc' AND '$effEndEsc'";
+};
+
+$pendingPayments = $conn->query("
+    SELECT
+        (SELECT COUNT(*)
+         FROM customer_payments cp
+         WHERE COALESCE(cp.total_amount, cp.total_sale_amount, 0) > 0
+           AND GREATEST(
+             0,
+             COALESCE(cp.amount_pending, COALESCE(cp.total_amount, cp.total_sale_amount, 0) - COALESCE(cp.amount_paid, 0))
+         ) > 0" . $pendingDateFilter('DATE(cp.created_at)') . ") AS customer_pending,
+        (SELECT COUNT(*)
+         FROM renewal_history rh
+         LEFT JOIN (
+             SELECT source_history_id, SUM(amount_paid) AS amount_paid
+             FROM renewal_history
+             WHERE action_type = 'Renewal Payment'
+               AND source_balance_updated = 0
+             GROUP BY source_history_id
+         ) rp ON rp.source_history_id = rh.id
+         WHERE rh.action_type IN ('Renew SIM', 'Reactivate SIM', 'Safe Custody')
+           AND rh.payment_amount > 0
+           AND rh.undone_at IS NULL
+           AND GREATEST(0, rh.amount_pending - COALESCE(rp.amount_paid, 0)) > 0" . $pendingDateFilter('rh.action_date') . ") AS renewal_pending,
+        (SELECT COUNT(*)
+         FROM stock_allocations sa
+         WHERE sa.owner_type IN ('dealer', 'technician')
+           AND COALESCE(sa.total_amount, 0) > 0
+           AND GREATEST(0, COALESCE(sa.total_amount, 0) - COALESCE(sa.amount_paid, 0)) > 0" . $pendingDateFilter('sa.allocation_date') . ") AS allocation_pending,
+        (SELECT COUNT(*)
+         FROM customer_cash_collections ccc
+         INNER JOIN customer_installations ci ON ci.id = ccc.installation_id
+         WHERE ccc.recipient_type IN ('Dealer', 'Technician')
+           AND COALESCE(ccc.pending_amount, 0) > 0" . $pendingDateFilter('ci.installation_date') . ") AS cash_collection_pending,
+        (SELECT COUNT(*)
+         FROM courier_requests cr
+         WHERE COALESCE(cr.payment_amount, 0) > 0
+           AND cr.payment_status <> 'Paid'
+           AND cr.approval_status <> 'Rejected'" . $pendingDateFilter('cr.courier_date') . ") AS courier_pending
+");
+if (!$pendingPayments) {
+    $error = $conn->error;
+    $conn->close();
+    error_log('Failed to fetch dashboard pending payment counts: ' . $error);
+    sendResponse(false, 'Failed to fetch dashboard pending payment counts.', [], [], 500);
 }
-$pendingPayments = $conn->query("SELECT COUNT(*) as count FROM stock_allocations $pendingPaymentsWhere");
-if ($pendingPayments && $pendingPayments->num_rows > 0) {
-    $summary['pending_payments'] = (int) $pendingPayments->fetch_assoc()['count'];
-}
+$pendingPaymentCounts = $pendingPayments->fetch_assoc() ?: [];
+$summary['pending_payments'] = array_sum(array_map('intval', $pendingPaymentCounts));
 
 $recentAllocations = [];
 $recentSql = "

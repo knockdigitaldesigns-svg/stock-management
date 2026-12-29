@@ -42,18 +42,21 @@ crmClosureRequireMultiDeviceSchema($conn);
 try {
     $assignedStmt = $conn->prepare(
         'SELECT cf.installation_person_type, cf.installation_person_id,
+                cf.installation_person_user_id,
                 cf.submission_status, item.id AS installation_device_id,
-                item.installation_status
+                item.installation_status, item.installation_person_type AS device_person_type,
+                item.installation_person_id AS device_person_id,
+                item.installation_person_user_id AS device_person_user_id,
+                item.technician_rejection_status
          FROM crm_lead_closure_forms cf
          INNER JOIN crm_closure_installation_devices item ON item.closure_id = cf.id
-         WHERE cf.id = ? AND cf.installation_person_user_id = ?
-           AND item.device_sequence = ?
+         WHERE cf.id = ? AND item.device_sequence = ?
          LIMIT 1'
     );
     if (!$assignedStmt) {
         throw new RuntimeException('Unable to prepare assigned installation lookup: ' . $conn->error);
     }
-    $assignedStmt->bind_param('iii', $closureId, $userId, $sequence);
+    $assignedStmt->bind_param('ii', $closureId, $sequence);
     if (!$assignedStmt->execute()) {
         $error = $assignedStmt->error;
         $assignedStmt->close();
@@ -68,13 +71,30 @@ try {
         $installation['installation_status'] !== 'Pending') {
         throw new DomainException('Start an active installation before checking stock.');
     }
+    if (($installation['technician_rejection_status'] ?? 'Not Rejected') === 'Rejected') {
+        throw new DomainException('This vehicle is waiting for reassignment.');
+    }
 
-    $personType = (string) $installation['installation_person_type'];
+    $personType = trim((string) ($installation['device_person_type'] ?? ''));
+    if ($personType === '') {
+        $personType = (string) $installation['installation_person_type'];
+    }
     if (!in_array($personType, ['Technician', 'Onsite Dealer', 'Offsite Dealer'], true)) {
         throw new DomainException('The assigned installation person is invalid.');
     }
     $expectedOwnerType = $personType === 'Technician' ? 'technician' : 'dealer';
-    $assignedPersonId = (int) $installation['installation_person_id'];
+    $assignedPersonId = (int) ($installation['device_person_id'] ?? 0);
+    if ($assignedPersonId <= 0) {
+        $assignedPersonId = (int) $installation['installation_person_id'];
+    }
+    $assignedUserId = (int) ($installation['device_person_user_id'] ?? 0);
+    if ($assignedUserId <= 0) {
+        $assignedUserId = (int) $installation['installation_person_user_id'];
+    }
+    if ($assignedUserId !== $userId) {
+        throw new DomainException('Assigned installation was not found.');
+    }
+    crmClosureValidateInstaller($conn, $personType, $assignedPersonId, $userId);
     $assetTable = $assetType === 'device' ? 'devices' : 'sims';
     $assetNumberColumn = $assetType === 'device' ? 'imei_no' : 'sim_no';
     $assetSelect = $assetType === 'device' ? 'id, status, device_model_id' : 'id, status';

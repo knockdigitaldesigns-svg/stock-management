@@ -52,6 +52,11 @@ if (($validity = (int) ($_GET['sim_validity'] ?? 0)) > 0) {
     $params[] = $validity;
     $types .= 'i';
 }
+if (($simStatus = trim((string) ($_GET['sim_status'] ?? ''))) !== '') {
+    $where[] = "LOWER(COALESCE(sa.sim_status, 'Available')) = ?";
+    $params[] = strtolower($simStatus);
+    $types .= 's';
+}
 if (($dateFrom = trim((string) ($_GET['date_from'] ?? ''))) !== '') {
     $where[] = 'sa.allocation_date >= ?';
     $params[] = $dateFrom;

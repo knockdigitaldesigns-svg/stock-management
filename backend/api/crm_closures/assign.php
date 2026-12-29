@@ -23,6 +23,12 @@ $unassign = filter_var($data->unassign ?? false, FILTER_VALIDATE_BOOLEAN);
 $personType = trim((string) ($data->installation_person_type ?? ''));
 $personId = filter_var($data->installation_person_id ?? null, FILTER_VALIDATE_INT);
 $personUserId = filter_var($data->installation_person_user_id ?? null, FILTER_VALIDATE_INT);
+$installationNotesInput = property_exists($data, 'installation_assignment_notes')
+    ? trim((string) ($data->installation_assignment_notes ?? ''))
+    : null;
+if ($installationNotesInput !== null && mb_strlen($installationNotesInput) > 2000) {
+    sendResponse(false, 'Installation notes cannot exceed 2,000 characters.', [], [], 400);
+}
 if ($closureId === false || $closureId <= 0) {
     sendResponse(false, 'Select a valid installation assignment.', [], [], 400);
 }
@@ -36,6 +42,7 @@ if (!$conn) {
 }
 crmClosureRequireWorkflowSchema($conn);
 crmClosureRequireInstallationAssignmentSchema($conn);
+crmClosureRequireMultiDeviceSchema($conn);
 if (!$conn->begin_transaction()) {
     $error = $conn->error;
     $conn->close();
@@ -44,7 +51,7 @@ if (!$conn->begin_transaction()) {
 
 try {
     $stmt = $conn->prepare(
-        'SELECT cf.*, l.lead_name, l.assigned_user_id
+        'SELECT cf.*, l.lead_name, l.mobile_no, l.assigned_user_id
          FROM crm_lead_closure_forms cf
          INNER JOIN crm_leads l ON l.id = cf.lead_id
          WHERE cf.id = ?
@@ -66,6 +73,8 @@ try {
     if (!$closure) {
         throw new DomainException('Active installation assignment was not found.');
     }
+    $installationNotes = $installationNotesInput ??
+        ($closure['installation_assignment_notes'] ?? null);
     $assigneeChanged = $unassign ||
         $closure['installation_person_type'] !== $personType ||
         (int) $closure['installation_person_id'] !== (int) $personId ||
@@ -83,7 +92,9 @@ try {
     $schedule = crmClosureNormalizeInstallationSchedule($data, $closure);
     $scheduleChanged = $schedule['priority'] !== ($closure['installation_priority'] ?? 'Medium') ||
         (string) ($schedule['due_at'] ?? '') !== (string) ($closure['installation_due_at'] ?? '');
-    if (!$assigneeChanged && !$scheduleChanged) {
+    $notesChanged = !$unassign &&
+        trim((string) $installationNotes) !== trim((string) ($closure['installation_assignment_notes'] ?? ''));
+    if (!$assigneeChanged && !$scheduleChanged && !$notesChanged) {
         if (!$conn->commit()) {
             throw new RuntimeException('Unable to commit installation assignment update: ' . $conn->error);
         }
@@ -115,12 +126,14 @@ try {
              SET installation_person_type = ?, installation_person_id = ?,
                  installation_person_user_id = ?, installation_assigned_by_user_id = ?,
                  installation_assigned_at = CURRENT_TIMESTAMP,
-                 installation_priority = ?, installation_due_at = ?
+                 installation_priority = ?, installation_due_at = ?,
+                 installation_assignment_notes = ?
              WHERE id = ? AND submission_status IN ('Approved', 'Installation In Progress')"
         )
             : $conn->prepare(
             "UPDATE crm_lead_closure_forms
-             SET installation_priority = ?, installation_due_at = ?
+             SET installation_priority = ?, installation_due_at = ?,
+                 installation_assignment_notes = ?
              WHERE id = ? AND (
                  submission_status = 'Installation In Progress'
                  OR (submission_status = 'Approved' AND customer_id IS NULL)
@@ -134,20 +147,23 @@ try {
     } elseif ($assigneeChanged) {
         $priority = $schedule['priority'];
         $dueAt = $schedule['due_at'];
+        $notes = $installationNotes;
         $update->bind_param(
-            'siiissi',
+            'siiisssi',
             $personType,
             $personId,
             $personUserId,
             $userId,
             $priority,
             $dueAt,
+            $notes,
             $closureId
         );
     } else {
         $priority = $schedule['priority'];
         $dueAt = $schedule['due_at'];
-        $update->bind_param('ssi', $priority, $dueAt, $closureId);
+        $notes = $installationNotes;
+        $update->bind_param('sssi', $priority, $dueAt, $notes, $closureId);
     }
     if (!$update->execute()) {
         $error = $update->error;
@@ -163,6 +179,7 @@ try {
     $newSnapshot = $oldSnapshot;
     $newSnapshot['installation_priority'] = $schedule['priority'];
     $newSnapshot['installation_due_at'] = $schedule['due_at'];
+    $newSnapshot['installation_assignment_notes'] = $installationNotes;
     if ($unassign) {
         $newSnapshot['installation_person_type'] = null;
         $newSnapshot['installation_person_id'] = null;
@@ -194,7 +211,11 @@ try {
         (int) $closure['lead_id'],
         $unassign
             ? 'Installation Unassigned'
-            : ($assigneeChanged ? 'Installation Reassigned' : 'Installation Schedule Updated'),
+            : ($assigneeChanged
+                ? 'Installation Reassigned'
+                : ($notesChanged && !$scheduleChanged
+                    ? 'Installation Assignment Notes Updated'
+                        : 'Installation Schedule Updated')),
         $oldSnapshot,
         ['closure_id' => $closureId] + $newSnapshot,
         $currentUser
@@ -205,17 +226,43 @@ try {
         ? (new DateTimeImmutable($schedule['due_at'], new DateTimeZone('Asia/Kolkata')))->format('d M Y, h:i A')
         : 'No completion deadline set';
     if (!$unassign) {
-        crmClosureNotify(
-            $conn,
-            $newUserId,
-            $assigneeChanged ? 'Installation assigned' : 'Installation priority/deadline updated',
-            'Installation work for ' . $closure['lead_name'] .
-                ($assigneeChanged ? ' has been assigned to you.' : ' priority/deadline has been updated.') .
-                ' Priority: ' . $schedule['priority'] . '. Complete by: ' . $deadlineText . '.',
-            'crm_installation',
-            $closureId,
-            $schedule['priority']
-        );
+        if ($assigneeChanged || $scheduleChanged) {
+            crmClosureNotify(
+                $conn,
+                $newUserId,
+                $assigneeChanged ? 'Installation assigned' : 'Installation priority/deadline updated',
+                'Installation work for ' . $closure['lead_name'] .
+                    ($assigneeChanged ? ' has been assigned to you.' : ' priority/deadline has been updated.') .
+                    ' Priority: ' . $schedule['priority'] . '. Complete by: ' . $deadlineText . '.',
+                'crm_installation',
+                $closureId,
+                $schedule['priority']
+            );
+        }
+        if ($notesChanged) {
+            $leadFollowupUserId = (int) ($closure['assigned_user_id'] ?? 0);
+            if ($leadFollowupUserId > 0) {
+                $notificationMessage = 'Installation assignment notes for ' . $closure['lead_name'] . ' were updated.' .
+                    "\nCustomer: " . ($closure['username'] ?: $closure['lead_name'] ?: 'Not provided') .
+                    "\nCustomer No: " . ($closure['customer_number'] ?: $closure['mobile_no'] ?: 'Not provided') .
+                    "\nVehicle No: " . ($closure['vehicle_number'] ?: 'Not provided') .
+                    "\nNotes: " . ($installationNotes !== '' ? $installationNotes : 'Notes cleared');
+                crmCreateNotification(
+                    $conn,
+                    $leadFollowupUserId,
+                    'lead_assignment_note',
+                    'Lead Assignment Notes Updated',
+                    $notificationMessage,
+                    'Normal',
+                    'lead',
+                    (int) $closure['lead_id'],
+                    null,
+                    (int) $closure['lead_id'],
+                    !empty($closure['customer_id']) ? (int) $closure['customer_id'] : null,
+                    $closureId
+                );
+            }
+        }
     }
     if ($unassign) {
         $leadFollowupUserId = (int) ($closure['assigned_user_id'] ?? 0);

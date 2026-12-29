@@ -26,6 +26,49 @@ if (!$conn) {
     sendResponse(false, "Database connection failed", [], [], 500);
 }
 
+// Lightweight dealer lookup for Stock Transfer page Start
+$referer = $_SERVER['HTTP_REFERER'] ?? '';
+$refererPath = parse_url($referer, PHP_URL_PATH);
+
+if (
+    $refererPath === '/stock-transfer' &&
+    ($_GET['active_only'] ?? '') === '1'
+) {
+    $result = $conn->query("
+        SELECT *
+        FROM dealers
+        WHERE LOWER(TRIM(COALESCE(status, ''))) = 'active'
+        ORDER BY dealer_name ASC, id ASC
+    ");
+
+    if (!$result) {
+        $conn->close();
+        sendResponse(false, 'Failed to fetch active dealers.', [], [], 500);
+    }
+
+    $dealers = [];
+
+    while ($row = $result->fetch_assoc()) {
+        $dealers[] = $row;
+    }
+
+    $total = count($dealers);
+
+    $result->free();
+    $conn->close();
+
+    sendResponse(true, 'Dealers fetched successfully', [
+        'dealers' => $dealers,
+        'pagination' => [
+            'total' => $total,
+            'page' => 1,
+            'page_size' => $total,
+            'total_pages' => 1
+        ]
+    ]);
+}
+// Lightweight dealer lookup for Stock Transfer page End
+
 if (isset($_GET['for_lookup']) && $_GET['for_lookup'] === '1') {
     if (isset($_GET['search']) || isset($_GET['limit'])) {
         $search = trim((string) ($_GET['search'] ?? ''));

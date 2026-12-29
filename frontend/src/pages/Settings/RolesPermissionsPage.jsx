@@ -429,6 +429,12 @@ const EXACT_MODULE_PERMISSIONS = [
         }
     },
     {
+        name: 'Reject List',
+        actions: {
+            view: ['crm_rejected_vehicles.view']
+        }
+    },
+    {
         name: 'Lead Converter & Form Approval',
         actions: {
             view: ['crm_closures.view'],

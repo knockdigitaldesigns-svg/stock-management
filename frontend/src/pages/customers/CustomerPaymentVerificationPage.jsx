@@ -315,6 +315,7 @@ const CustomerPaymentVerificationPage = () => {
 
     const approveSubmission = async (submission) => {
         let approvalStarted = false;
+        const wasAlreadyApplying = normalizeVerificationStatus(submission.status) === 'applying';
         try {
             const decision = await api.post('/customers/verification/decide.php', {
                 submission_id: submission.id,
@@ -443,8 +444,9 @@ const CustomerPaymentVerificationPage = () => {
             const failureReason = approvalError.response?.data?.message
                 || approvalError.message
                 || 'Unable to complete verification approval.';
+            const approvalWasInProgress = approvalStarted || wasAlreadyApplying;
             if (
-                approvalStarted
+                approvalWasInProgress
                 && (
                     submission.submission_data?._reopened_approved_verification
                     || submission.submission_data?.legacy_replacement_courier
@@ -459,7 +461,7 @@ const CustomerPaymentVerificationPage = () => {
                     reason: `${failureReason} The approval is being preserved; retry after resolving the issue.`
                 };
             }
-            if (!approvalStarted || !failureReason.trim()) {
+            if (!approvalWasInProgress || !failureReason.trim()) {
                 return { outcome: 'failed', reason: failureReason };
             }
             try {

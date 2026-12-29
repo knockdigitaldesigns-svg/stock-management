@@ -423,6 +423,7 @@ function ensurePermissionDefinitions($permissionKeys = []) {
         'crm_closures.add' => ['permission_name' => 'CRM Lead Converter Add', 'module' => 'crm_closures', 'action' => 'ADD'],
         'crm_closures.edit' => ['permission_name' => 'CRM Closures Edit', 'module' => 'crm_closures', 'action' => 'EDIT'],
         'crm_closures.approve' => ['permission_name' => 'CRM Form Approval', 'module' => 'crm_closures', 'action' => 'APPROVE'],
+        'crm_rejected_vehicles.view' => ['permission_name' => 'CRM Reject List View', 'module' => 'crm_rejected_vehicles', 'action' => 'VIEW'],
         'crm_installations.view' => ['permission_name' => 'CRM Installations View', 'module' => 'crm_installations', 'action' => 'VIEW'],
         'crm_installations.assign' => ['permission_name' => 'CRM Installations Assign', 'module' => 'crm_installations', 'action' => 'ASSIGN'],
         'crm_installations.manage' => ['permission_name' => 'CRM Installations Manage', 'module' => 'crm_installations', 'action' => 'MANAGE'],

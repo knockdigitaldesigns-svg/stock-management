@@ -29,7 +29,8 @@ import {
     LifeBuoy,
     Menu,
     X,
-    Truck
+    Truck,
+    ListChecks
 } from 'lucide-react';
 
 import { useAuth } from '../../context/AuthContext';
@@ -232,6 +233,9 @@ const AdminLayout = () => {
     const canViewCourier =
         hasPermission('courier.view');
 
+    const canReviewCourierRecipients =
+        hasPermission('courier.approve');
+
     // =========================
     // MASTER SETTINGS
     // =========================
@@ -293,8 +297,15 @@ const AdminLayout = () => {
     const canConvertLeads =
         hasPermission('crm_closures.add');
 
+    const canViewRejectedVehicles =
+        hasPermission('crm_rejected_vehicles.view');
+
     const canApproveClosures =
         hasPermission('crm_closures.approve');
+
+    const canManageAssignedInstallations =
+        hasPermission('crm_installations.assign') ||
+        hasPermission('crm_installations.manage');
 
     const canViewInstallations =
         hasPermission('crm_installations.view');
@@ -347,7 +358,9 @@ const showCRM =
     canDistributeLeads ||
     canViewFollowups ||
     canConvertLeads ||
+    canViewRejectedVehicles ||
     canApproveClosures ||
+    canManageAssignedInstallations ||
     canViewInstallations;
     // =========================
     // SETTINGS
@@ -681,6 +694,7 @@ const showCRM =
                     {canViewCourier && (
                         <NavLink
                             to="/courier"
+                            end
                             className={({ isActive }) =>
                                 `nav-item ${
                                     isActive ? 'active' : ''
@@ -689,6 +703,17 @@ const showCRM =
                         >
                             <Truck size={20} />
                             <span>Courier</span>
+                        </NavLink>
+                    )}
+                    {canReviewCourierRecipients && (
+                        <NavLink
+                            to="/courier/recipient-verification"
+                            className={({ isActive }) =>
+                                `nav-item ${isActive ? 'active' : ''}`
+                            }
+                        >
+                            <ShieldCheck size={20} />
+                            <span>Dealer &amp; Technician Verification</span>
                         </NavLink>
                     )}
                     {showCustomerManagement && (
@@ -936,6 +961,15 @@ const showCRM =
                                             <span>Follow-ups</span>
                                         </NavLink>
                                     )}
+                                    {canViewRejectedVehicles && (
+                                        <NavLink
+                                            to="/crm/reject-list"
+                                            className={({ isActive }) => `nav-sub-item ${isActive ? 'active' : ''}`}
+                                        >
+                                            <ListChecks size={18} />
+                                            <span>Reject List</span>
+                                        </NavLink>
+                                    )}
                                     {canConvertLeads && (
                                         <NavLink
                                             to="/crm/lead-converter"
@@ -952,6 +986,15 @@ const showCRM =
                                         >
                                             <Shield size={18} />
                                             <span>Form Approval</span>
+                                        </NavLink>
+                                    )}
+                                    {canManageAssignedInstallations && (
+                                        <NavLink
+                                            to="/crm/assigned-installations"
+                                            className={({ isActive }) => `nav-sub-item ${isActive ? 'active' : ''}`}
+                                        >
+                                            <UserCheck size={18} />
+                                            <span>Assigned Installations</span>
                                         </NavLink>
                                     )}
                                     {canViewInstallations && (

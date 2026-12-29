@@ -163,6 +163,83 @@ function crmClosureCreateInstallationPayment(
         $history->close();
     }
 
+    if ($amountPaid > 0 && $paymentMode === 'Cash') {
+        $installationStmt = $conn->prepare(
+            'SELECT id, installation_person_type, installation_person_id
+             FROM customer_installations
+             WHERE customer_id = ? AND vehicle_id = ?
+             ORDER BY id DESC
+             LIMIT 1 FOR UPDATE'
+        );
+        if (!$installationStmt) {
+            throw new RuntimeException('Unable to prepare cash recipient lookup: ' . $conn->error);
+        }
+        $installationStmt->bind_param('ii', $customerId, $vehicleId);
+        if (!$installationStmt->execute()) {
+            $error = $installationStmt->error;
+            $installationStmt->close();
+            throw new RuntimeException('Unable to load cash recipient: ' . $error);
+        }
+        $installation = $installationStmt->get_result()->fetch_assoc();
+        $installationStmt->close();
+        if (!$installation) {
+            throw new DomainException('Installation details are required before recording cash collected.');
+        }
+
+        $installationPersonType = (string) $installation['installation_person_type'];
+        $recipientType = $installationPersonType === 'Technician'
+            ? 'Technician'
+            : (in_array($installationPersonType, ['Dealer', 'Onsite Dealer', 'Offsite Dealer'], true)
+                ? 'Dealer'
+                : '');
+        $recipientId = (int) $installation['installation_person_id'];
+        if ($recipientType === '' || $recipientId <= 0) {
+            throw new DomainException('The assigned installation person could not be resolved for cash collection.');
+        }
+
+        $amountCollected = round($amountPaid, 2);
+        $collectionStatus = 'Pending';
+        $collectionStmt = $conn->prepare(
+            "INSERT INTO customer_cash_collections
+                (customer_id, payment_id, installation_id, recipient_type, recipient_id,
+                 amount_collected, amount_remitted, pending_amount, settlement_status)
+             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)"
+        );
+        if (!$collectionStmt) {
+            throw new RuntimeException('Unable to prepare installation cash collection: ' . $conn->error);
+        }
+        $installationId = (int) $installation['id'];
+        $collectionStmt->bind_param(
+            'iiisidds',
+            $customerId,
+            $paymentId,
+            $installationId,
+            $recipientType,
+            $recipientId,
+            $amountCollected,
+            $amountCollected,
+            $collectionStatus
+        );
+        if (!$collectionStmt->execute()) {
+            $error = $collectionStmt->error;
+            $collectionStmt->close();
+            throw new RuntimeException('Unable to record installation cash collection: ' . $error);
+        }
+        $collectionId = (int) $conn->insert_id;
+        $collectionStmt->close();
+        writeCreatedFields($conn, $collectionId, 'Customer Cash Collection', [
+            'customer_id' => $customerId,
+            'payment_id' => $paymentId,
+            'installation_id' => $installationId,
+            'recipient_type' => $recipientType,
+            'recipient_id' => $recipientId,
+            'amount_collected' => $amountCollected,
+            'amount_remitted' => 0,
+            'pending_amount' => $amountCollected,
+            'settlement_status' => $collectionStatus
+        ], $currentUser);
+    }
+
     return $paymentId;
 }
 
@@ -237,6 +314,7 @@ function crmClosureSnapshot(array $data): array {
         'location' => $data['location'] ?? null,
         'pincode' => $data['pincode'] ?? null,
         'device_type' => $data['device_type'] ?? null,
+        'validity_months' => isset($data['validity_months']) ? (int) $data['validity_months'] : null,
         'device_count' => (int) ($data['device_count'] ?? 0),
         'amount' => $data['amount'] ?? null,
         'amount_status' => $data['amount_status'] ?? null,
@@ -252,6 +330,7 @@ function crmClosureSnapshot(array $data): array {
         'installation_assigned_at' => $data['installation_assigned_at'] ?? null,
         'installation_priority' => $data['installation_priority'] ?? 'Medium',
         'installation_due_at' => $data['installation_due_at'] ?? null,
+        'installation_assignment_notes' => $data['installation_assignment_notes'] ?? null,
         'customer_vehicle_id' => isset($data['customer_vehicle_id']) ? (int) $data['customer_vehicle_id'] : null,
         'customer_installation_id' => isset($data['customer_installation_id']) ? (int) $data['customer_installation_id'] : null,
         'device_id' => isset($data['device_id']) ? (int) $data['device_id'] : null,
@@ -306,6 +385,7 @@ function crmClosureRequireInstallationAssignmentSchema($conn): void {
             'installation_assigned_at',
             'installation_priority',
             'installation_due_at',
+            'installation_assignment_notes',
             'customer_vehicle_id',
             'customer_installation_id',
             'device_id',
@@ -339,7 +419,9 @@ function crmClosureRequireInstallationAssignmentSchema($conn): void {
                 $conn->close();
                 $migration = $table === 'crm_lead_closure_forms' && $column === 'username'
                     ? 'backend/migrations/crm_lead_converter_customer_number.sql'
-                    : (in_array($column, [
+                    : ($column === 'installation_assignment_notes'
+                        ? 'backend/migrations/crm_installation_assignment_notes.sql'
+                        : (in_array($column, [
                         'customer_vehicle_id',
                         'customer_installation_id',
                         'device_id',
@@ -354,7 +436,7 @@ function crmClosureRequireInstallationAssignmentSchema($conn): void {
                         ? 'backend/migrations/crm_installation_location_handoff.sql'
                         : (in_array($column, ['installation_priority', 'installation_due_at'], true)
                             ? 'backend/migrations/crm_installation_priority_deadline.sql'
-                            : 'backend/migrations/crm_installation_assignment_workflow.sql'));
+                            : 'backend/migrations/crm_installation_assignment_workflow.sql')));
                 sendResponse(
                     false,
                     "Installation workflow requires {$table}.{$column}. Review and apply {$migration}.",
@@ -451,7 +533,18 @@ function crmClosureRequireMultiDeviceSchema($conn): void {
         'completed_at',
         'verification_submission_id',
         'verification_status',
-        'verification_rejection_reason'
+        'verification_rejection_reason',
+        'technician_rejection_status',
+        'technician_rejection_note',
+        'technician_rejected_by_user_id',
+        'technician_rejected_at',
+        'lead_conversion_by_user_id',
+        'lead_conversion_at',
+        'installation_person_type',
+        'installation_person_id',
+        'installation_person_user_id',
+        'installation_assigned_by_user_id',
+        'installation_assigned_at'
     ];
     foreach ($requiredColumns as $column) {
         $result = $conn->query(
@@ -470,7 +563,27 @@ function crmClosureRequireMultiDeviceSchema($conn): void {
                 true
             )
                 ? 'backend/migrations/crm_installation_customer_verification.sql'
-                : 'backend/migrations/crm_multi_device_installations.sql';
+                : (in_array($column, [
+                    'technician_rejection_status',
+                    'technician_rejection_note',
+                    'technician_rejected_by_user_id',
+                    'technician_rejected_at'
+                ], true)
+                    ? 'backend/migrations/crm_installer_rejection_notes.sql'
+                    : (in_array($column, [
+                        'lead_conversion_by_user_id',
+                        'lead_conversion_at'
+                    ], true)
+                        ? 'backend/migrations/crm_installation_rejection_followup.sql'
+                    : (in_array($column, [
+                        'installation_person_type',
+                        'installation_person_id',
+                        'installation_person_user_id',
+                        'installation_assigned_by_user_id',
+                        'installation_assigned_at'
+                    ], true)
+                        ? 'backend/migrations/crm_installation_device_assignments.sql'
+                        : 'backend/migrations/crm_multi_device_installations.sql')));
             sendResponse(
                 false,
                 "Multi-device installations require {$table}.{$column}. Review and apply {$migration}.",

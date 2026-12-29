@@ -207,7 +207,38 @@ function crmClosureCompleteMultiDevice(
     if ($item['installation_status'] === 'Completed') {
         throw new DomainException('This device is already installed. Refresh My Installations.');
     }
+    if (($item['technician_rejection_status'] ?? 'Not Rejected') === 'Rejected') {
+        throw new DomainException('This vehicle was rejected by the assigned technician and cannot be completed.');
+    }
     $itemId = (int) $item['id'];
+    $assignedPersonType = trim((string) ($item['installation_person_type'] ?? ''));
+    if ($assignedPersonType === '') {
+        $assignedPersonType = (string) $closure['installation_person_type'];
+    }
+    $assignedPersonId = (int) ($item['installation_person_id'] ?? 0);
+    if ($assignedPersonId <= 0) {
+        $assignedPersonId = (int) $closure['installation_person_id'];
+    }
+
+    $canonicalSaleAmount = (float) ($item['sale_amount'] ?? 0);
+    if ($canonicalSaleAmount <= 0) {
+        $canonicalSaleAmount = (float) ($closure['amount'] ?? 0);
+        if ($deviceCount > 1) {
+            $canonicalSaleAmount /= $deviceCount;
+        }
+    }
+    $saleAmount = number_format($canonicalSaleAmount, 2, '.', '');
+    $paymentDetails = crmClosureValidateInstallationPayment($data, $canonicalSaleAmount);
+
+    $canonicalMobile = trim((string) (
+        $closure['customer_number'] ?? $closure['mobile_no'] ?? ''
+    ));
+    $primaryMobile = $canonicalMobile;
+
+    $canonicalValidity = filter_var($closure['validity_months'] ?? null, FILTER_VALIDATE_INT);
+    if ($canonicalValidity !== false && $canonicalValidity > 0) {
+        $validityMonths = $canonicalValidity;
+    }
 
     $vehicleTypeId = crmClosureDeviceMasterId($conn, 'vehicle_types', 'vehicle_type', $vehicleType);
     $deviceTypeId = crmClosureDeviceMasterId($conn, 'device_types', 'device_type', $deviceType);
@@ -227,7 +258,7 @@ function crmClosureCompleteMultiDevice(
     }
     $platformStmt->close();
 
-    $primaryMobile = trim((string) ($data->mobile_no ?? $closure['customer_number'] ?? $closure['mobile_no']));
+    $primaryMobile = trim((string) ($closure['customer_number'] ?? $closure['mobile_no'] ?? ''));
     $secondaryMobile = trim((string) ($closure['alternate_mobile_no'] ?? ''));
     $email = trim((string) ($closure['email'] ?? ''));
     $pincode = trim((string) $closure['pincode']);
@@ -411,10 +442,9 @@ function crmClosureCompleteMultiDevice(
         }
         $allocation = $allocationStmt->get_result()->fetch_assoc();
         $allocationStmt->close();
-        $expectedOwnerType = (string) $closure['installation_person_type'] === 'Technician'
+        $expectedOwnerType = $assignedPersonType === 'Technician'
             ? 'technician'
             : 'dealer';
-        $assignedPersonId = (int) $closure['installation_person_id'];
         if (!$allocation || strtolower((string) $allocation['owner_type']) !== $expectedOwnerType ||
             (int) $allocation['owner_id'] !== $assignedPersonId) {
             throw new DomainException("The entered {$assetType} is not allocated to the assigned installation person.");
@@ -495,7 +525,7 @@ function crmClosureCompleteMultiDevice(
     }
     $dateTimeValue = $dateTime->format('Y-m-d H:i:s');
     $installationDate = $dateTime->format('Y-m-d');
-    $persistedPersonType = (string) $closure['installation_person_type'] === 'Technician'
+    $persistedPersonType = $assignedPersonType === 'Technician'
         ? 'Technician'
         : 'Dealer';
     $verificationData = [
@@ -964,19 +994,19 @@ function crmClosureCompleteMultiDevice(
                    installation_datetime = ?, installation_remarks = ?, completion_evidence = ?,
                    installation_verified = 1, submission_status = ?,
                    installation_completed_by_user_id = ?, installation_completed_at = CURRENT_TIMESTAMP
-               WHERE id = ? AND installation_person_user_id = ? AND submission_status = 'Installation In Progress'"
+               WHERE id = ? AND submission_status = 'Installation In Progress'"
             : "UPDATE crm_lead_closure_forms
                SET customer_id = ?, customer_vehicle_id = ?, customer_installation_id = ?, device_id = ?,
                    installation_datetime = ?, installation_remarks = ?, completion_evidence = ?,
                    installation_verified = 1, submission_status = 'Installation In Progress'
-               WHERE id = ? AND installation_person_user_id = ? AND submission_status = 'Installation In Progress'";
+               WHERE id = ? AND submission_status = 'Installation In Progress'";
         $parentUpdate = $conn->prepare($parentSql);
         if (!$parentUpdate) {
             throw new RuntimeException('Unable to prepare primary installation link update: ' . $conn->error);
         }
         if ($allInstalled) {
             $parentUpdate->bind_param(
-                'iiiissssiii',
+                'iiiissssii',
                 $customerId,
                 $vehicleDetailsId,
                 $installationId,
@@ -986,12 +1016,11 @@ function crmClosureCompleteMultiDevice(
                 $evidence,
                 $newStatus,
                 $completedByUserId,
-                $closureId,
-                $userId
+                $closureId
             );
         } else {
             $parentUpdate->bind_param(
-                'iiiisssii',
+                'iiiisssi',
                 $customerId,
                 $vehicleDetailsId,
                 $installationId,
@@ -999,8 +1028,7 @@ function crmClosureCompleteMultiDevice(
                 $dateTimeValue,
                 $remarks,
                 $evidence,
-                $closureId,
-                $userId
+                $closureId
             );
         }
     } else {
@@ -1008,24 +1036,23 @@ function crmClosureCompleteMultiDevice(
             ? "UPDATE crm_lead_closure_forms
                SET submission_status = ?, installation_completed_by_user_id = ?,
                    installation_completed_at = CURRENT_TIMESTAMP
-               WHERE id = ? AND installation_person_user_id = ? AND submission_status = 'Installation In Progress'"
+               WHERE id = ? AND submission_status = 'Installation In Progress'"
             : "UPDATE crm_lead_closure_forms
                SET submission_status = 'Installation In Progress'
-               WHERE id = ? AND installation_person_user_id = ? AND submission_status = 'Installation In Progress'";
+               WHERE id = ? AND submission_status = 'Installation In Progress'";
         $parentUpdate = $conn->prepare($parentSql);
         if (!$parentUpdate) {
             throw new RuntimeException('Unable to prepare installation order progress update: ' . $conn->error);
         }
         if ($allInstalled) {
             $parentUpdate->bind_param(
-                'siii',
+                'sii',
                 $newStatus,
                 $completedByUserId,
-                $closureId,
-                $userId
+                $closureId
             );
         } else {
-            $parentUpdate->bind_param('ii', $closureId, $userId);
+            $parentUpdate->bind_param('i', $closureId);
         }
     }
     if (!$parentUpdate->execute()) {

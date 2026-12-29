@@ -31,9 +31,14 @@ if (!isSuperAdminUser((int)($currentUser['user_id'] ?? 0))) {
 $data = json_decode(file_get_contents("php://input"));
 $id = (int)($data->id ?? 0);
 $requestedVerificationId = (int)($data->verification_submission_id ?? 0);
+$recipientVerificationAction = strtolower(trim((string) ($data->recipient_verification_action ?? '')));
 $reviewerUserId = (int) ($currentUser['user_id'] ?? 0);
 if ($id <= 0) {
     sendResponse(false, "Courier Request ID is required", [], [], 400);
+}
+if ($recipientVerificationAction !== ''
+    && !in_array($recipientVerificationAction, ['approve', 'reject'], true)) {
+    sendResponse(false, 'Invalid recipient verification action.', [], [], 400);
 }
 
 $db = new Database();
@@ -70,11 +75,116 @@ try {
     sendResponse(false, $error->getMessage(), [], [], 500);
 }
 
+if ($recipientVerificationAction !== '') {
+    $recipientWorkflow = json_decode((string) ($request['new_customer_data'] ?? ''), true);
+    if (is_array($recipientWorkflow)
+        && !empty($recipientWorkflow['_verification']['submission_id'])) {
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'Customer-linked courier verification must be completed from its customer verification request.', [], [], 409);
+    }
+    if (!in_array($request['courier_to_person'], ['Dealer', 'Technician'], true)) {
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'Recipient verification is only available for dealer and technician couriers.', [], [], 400);
+    }
+    if ($request['approval_status'] !== 'Approved'
+        || $request['courier_status'] !== 'Reached'
+        || $request['recipient_verification_status'] !== 'Pending'
+        || $editRevision) {
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'This courier must be approved, marked Reached, and awaiting recipient verification.', [], [], 409);
+    }
+
+    if ($recipientVerificationAction === 'reject') {
+        try {
+            foreach ([
+                ['device_id', 'devices'],
+                ['sim_id', 'sims']
+            ] as [$assetColumn, $assetTable]) {
+                $assetId = (int) ($request[$assetColumn] ?? 0);
+                if ($assetId <= 0) {
+                    continue;
+                }
+                $otherReservation = $conn->prepare(
+                    "SELECT id
+                     FROM courier_requests
+                     WHERE {$assetColumn} = ? AND id <> ?
+                       AND (approval_status = 'Pending Approval'
+                            OR (approval_status = 'Approved' AND recipient_verification_status = 'Pending'))
+                     LIMIT 1"
+                );
+                if (!$otherReservation) {
+                    throw new RuntimeException('Unable to check other courier reservations.');
+                }
+                $otherReservation->bind_param('ii', $assetId, $id);
+                if (!$otherReservation->execute()) {
+                    $otherReservation->close();
+                    throw new RuntimeException('Unable to check other courier reservations.');
+                }
+                $hasOtherReservation = $otherReservation->get_result()->num_rows > 0;
+                $otherReservation->close();
+                if ($hasOtherReservation) {
+                    continue;
+                }
+                $releaseAsset = $conn->prepare(
+                    "UPDATE {$assetTable} SET status = 'available' WHERE id = ? AND status = 'reserved'"
+                );
+                if (!$releaseAsset) {
+                    throw new RuntimeException('Unable to prepare rejected courier asset release.');
+                }
+                $releaseAsset->bind_param('i', $assetId);
+                if (!$releaseAsset->execute()) {
+                    $releaseAsset->close();
+                    throw new RuntimeException('Unable to release rejected courier asset.');
+                }
+                $releaseAsset->close();
+            }
+
+            $rejectVerification = $conn->prepare(
+                "UPDATE courier_requests
+                 SET recipient_verification_status = 'Rejected',
+                     recipient_verified_by_user_id = ?, recipient_verified_at = CURRENT_TIMESTAMP,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ? AND recipient_verification_status = 'Pending'"
+            );
+            if (!$rejectVerification) {
+                throw new RuntimeException('Unable to prepare recipient verification rejection.');
+            }
+            $rejectVerification->bind_param('ii', $reviewerUserId, $id);
+            if (!$rejectVerification->execute() || $rejectVerification->affected_rows !== 1) {
+                $rejectVerification->close();
+                throw new RuntimeException('Unable to reject recipient verification.');
+            }
+            $rejectVerification->close();
+            writeAudit(
+                $conn,
+                $id,
+                'Courier',
+                'Recipient Verification Rejected — Asset Released',
+                'recipient_verification_status',
+                'Pending',
+                'Rejected',
+                $currentUser
+            );
+            $conn->commit();
+            $conn->close();
+            sendResponse(true, 'Recipient verification rejected. The courier asset was released to available stock.');
+        } catch (Throwable $error) {
+            $conn->rollback();
+            $conn->close();
+            sendResponse(false, $error->getMessage(), [], [], 500);
+        }
+    }
+}
+
 $requestWorkflowData = json_decode((string) ($request['new_customer_data'] ?? ''), true);
 $requestWorkflowData = is_array($requestWorkflowData) ? $requestWorkflowData : [];
 $assetCountsByVehicleIndex = [];
 $verificationLink = $requestWorkflowData['_verification'] ?? [];
 $verificationSubmissionId = (int) ($verificationLink['submission_id'] ?? 0);
+$isRecipientVerificationApproval = $recipientVerificationAction === 'approve';
 $linkedRequestIds = array_values(array_unique(array_filter(
     array_map('intval', is_array($verificationLink['request_ids'] ?? null) ? $verificationLink['request_ids'] : []),
     static function (int $requestId): bool {
@@ -317,19 +427,26 @@ if ($verificationSubmissionId > 0) {
 
 }
 
-if ($request['approval_status'] === 'Approved' && $verificationSubmissionId <= 0) {
+if ($request['approval_status'] === 'Approved'
+    && $verificationSubmissionId <= 0
+    && !$isRecipientVerificationApproval) {
     $conn->commit();
     $conn->close();
     sendResponse(true, 'Courier request is already approved.');
 }
 if ($request['approval_status'] !== 'Pending Approval'
-    && !($request['approval_status'] === 'Approved' && $verificationSubmissionId > 0)) {
+    && !($request['approval_status'] === 'Approved'
+        && ($verificationSubmissionId > 0 || $isRecipientVerificationApproval))) {
     $conn->rollback();
     $conn->close();
     sendResponse(false, "Courier request is already {$request['approval_status']}.", [], [], 400);
 }
 
-if ($request['courier_to_person'] === 'Customer' && $verificationSubmissionId <= 0) {
+if (($request['courier_to_person'] === 'Customer' && $verificationSubmissionId <= 0)
+    || (in_array($request['courier_to_person'], ['Dealer', 'Technician'], true)
+        && $verificationSubmissionId <= 0
+        && $request['approval_status'] === 'Pending Approval'
+        && !$editRevision)) {
     try {
         if ($editRevision) {
             reconcileCourierRequestRevisionAllocation(
@@ -374,9 +491,15 @@ if ($request['courier_to_person'] === 'Customer' && $verificationSubmissionId <=
         if (!$groupIds) {
             throw new Exception('Courier request group not found.');
         }
-        $approvalUpdate = $conn->prepare(
-            "UPDATE courier_requests SET approval_status = 'Approved', updated_at = CURRENT_TIMESTAMP
-             WHERE id = ? AND approval_status = 'Pending Approval'"
+        $recipientVerificationRequired = in_array($request['courier_to_person'], ['Dealer', 'Technician'], true);
+        $approvalUpdate = $conn->prepare($recipientVerificationRequired
+            ? "UPDATE courier_requests
+               SET approval_status = 'Approved', recipient_verification_status = 'Pending',
+                   recipient_verified_by_user_id = NULL, recipient_verified_at = NULL,
+                   recipient_verification_reason = NULL, updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND approval_status = 'Pending Approval'"
+            : "UPDATE courier_requests SET approval_status = 'Approved', updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND approval_status = 'Pending Approval'"
         );
         if (!$approvalUpdate) {
             throw new Exception('Unable to prepare courier approval update.');
@@ -386,7 +509,16 @@ if ($request['courier_to_person'] === 'Customer' && $verificationSubmissionId <=
             if (!$approvalUpdate->execute()) {
                 throw new Exception('Unable to approve the courier request group.');
             }
-            writeAudit($conn, $groupId, 'Courier', 'Admin Approved — Awaiting Delivery', 'approval_status', 'Pending Approval', 'Approved', $currentUser);
+            writeAudit(
+                $conn,
+                $groupId,
+                'Courier',
+                'Admin Approved — Awaiting Delivery',
+                'approval_status',
+                'Pending Approval',
+                'Approved',
+                $currentUser
+            );
         }
         $approvalUpdate->close();
         if ($editRevision) {
@@ -394,7 +526,12 @@ if ($request['courier_to_person'] === 'Customer' && $verificationSubmissionId <=
         }
         $conn->commit();
         $conn->close();
-        sendResponse(true, 'Courier request approved. Customer records and inventory allocation will remain pending until verification approval.');
+        sendResponse(
+            true,
+            $recipientVerificationRequired
+                ? 'Courier approved for delivery. Dealer/technician stock allocation will wait for reached-item verification.'
+                : 'Courier request approved. Customer records and inventory allocation will remain pending until verification approval.'
+        );
     } catch (Throwable $error) {
         $conn->rollback();
         $conn->close();
@@ -559,7 +696,13 @@ try {
         $deviceReservationOwner = $devOwnerStmt->get_result()->fetch_assoc();
         $devOwnerStmt->close();
 
-        $otherDevOwnerStmt = $conn->prepare("SELECT id FROM courier_requests WHERE device_id = ? AND approval_status = 'Pending Approval' AND id != ? LIMIT 1");
+        $otherDevOwnerStmt = $conn->prepare(
+            "SELECT id FROM courier_requests
+             WHERE device_id = ? AND id != ?
+               AND (approval_status = 'Pending Approval'
+                    OR (approval_status = 'Approved' AND recipient_verification_status = 'Pending'))
+             LIMIT 1"
+        );
         $otherDevOwnerStmt->bind_param("ii", $device_id, $id);
         $otherDevOwnerStmt->execute();
         $otherDeviceReservation = $otherDevOwnerStmt->get_result()->fetch_assoc();
@@ -597,7 +740,13 @@ try {
         $simReservationOwner = $simOwnerStmt->get_result()->fetch_assoc();
         $simOwnerStmt->close();
 
-        $otherSimOwnerStmt = $conn->prepare("SELECT id FROM courier_requests WHERE sim_id = ? AND approval_status = 'Pending Approval' AND id != ? LIMIT 1");
+        $otherSimOwnerStmt = $conn->prepare(
+            "SELECT id FROM courier_requests
+             WHERE sim_id = ? AND id != ?
+               AND (approval_status = 'Pending Approval'
+                    OR (approval_status = 'Approved' AND recipient_verification_status = 'Pending'))
+             LIMIT 1"
+        );
         $otherSimOwnerStmt->bind_param("ii", $sim_id, $id);
         $otherSimOwnerStmt->execute();
         $otherSimReservation = $otherSimOwnerStmt->get_result()->fetch_assoc();
@@ -1474,10 +1623,41 @@ try {
         $updSimStatus->close();
     }
 
+    if ($isRecipientVerificationApproval) {
+        $approveVerification = $conn->prepare(
+            "UPDATE courier_requests
+             SET recipient_verification_status = 'Approved',
+                 recipient_verified_by_user_id = ?, recipient_verified_at = CURRENT_TIMESTAMP,
+                 recipient_verification_reason = NULL, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ? AND recipient_verification_status = 'Pending'"
+        );
+        if (!$approveVerification) {
+            throw new Exception('Unable to prepare recipient verification approval.');
+        }
+        $approveVerification->bind_param('ii', $reviewerUserId, $id);
+        if (!$approveVerification->execute() || $approveVerification->affected_rows !== 1) {
+            $approveVerification->close();
+            throw new Exception('Unable to approve recipient verification.');
+        }
+        $approveVerification->close();
+        writeAudit(
+            $conn,
+            $id,
+            'Courier',
+            'Recipient Verification Approved — Asset Allocated',
+            'recipient_verification_status',
+            'Pending',
+            'Approved',
+            $currentUser
+        );
+    }
+
     // 7. Generic History Audit
-    $auditMsg = $verificationSubmissionId > 0
-        ? 'Verification Approved — Courier Assets Allocated'
-        : ($isNewCustomer ? 'Admin Approved (New Customer Created)' : 'Admin Approved');
+    $auditMsg = $isRecipientVerificationApproval
+        ? 'Recipient Verification Approved — Asset Allocated'
+        : ($verificationSubmissionId > 0
+            ? 'Verification Approved — Courier Assets Allocated'
+            : ($isNewCustomer ? 'Admin Approved (New Customer Created)' : 'Admin Approved'));
     writeAudit(
         $conn,
         $id,
@@ -1589,7 +1769,12 @@ try {
     $conn->commit();
     $conn->close();
 
-    sendResponse(true, "Courier request approved successfully and asset allocated to " . ucfirst($owner_type) . ".");
+    sendResponse(
+        true,
+        $isRecipientVerificationApproval
+            ? 'Recipient verification approved and asset allocated to ' . ucfirst($owner_type) . '.'
+            : 'Courier request approved successfully and asset allocated to ' . ucfirst($owner_type) . '.'
+    );
 
 } catch (InvalidArgumentException $e) {
     $conn->rollback();

@@ -45,13 +45,18 @@ try {
         $stmt->close();
         throw new RuntimeException('Unable to check Transaction ID availability: ' . $error);
     }
-    $available = $stmt->get_result()->num_rows === 0;
+    $availableInRegistry = $stmt->get_result()->num_rows === 0;
     $stmt->close();
+    $existingSharedTransaction = renewalSharedTransactionDetails($conn, $transactionId);
+    $available = $availableInRegistry && $existingSharedTransaction === null;
+    $message = $existingSharedTransaction
+        ? 'This transaction ID already exists. Select Existing Transaction to allocate its remaining balance.'
+        : ($available ? 'Transaction ID is available.' : 'Transaction ID is already in use.');
     $conn->close();
 
     sendResponse(
         $available,
-        $available ? 'Transaction ID is available.' : 'Transaction ID is already in use.',
+        $message,
         ['available' => $available]
     );
 } catch (Throwable $error) {

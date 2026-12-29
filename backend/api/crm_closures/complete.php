@@ -20,7 +20,7 @@ if (!is_object($data)) {
 
 $closureId = filter_var($data->closure_id ?? null, FILTER_VALIDATE_INT);
 $action = trim((string) ($data->action ?? ''));
-if ($closureId === false || $closureId <= 0 || !in_array($action, ['start', 'complete'], true)) {
+if ($closureId === false || $closureId <= 0 || !in_array($action, ['start', 'complete', 'send_note', 'reject_assignment'], true)) {
     sendResponse(false, 'A valid assigned installation and action are required.', [], [], 400);
 }
 
@@ -32,6 +32,7 @@ $simNumber2 = trim((string) ($data->sim_no_2 ?? ''));
 $validityMonths = filter_var($data->validity_months ?? null, FILTER_VALIDATE_INT);
 $remarks = trim((string) ($data->installation_remarks ?? ''));
 $evidence = trim((string) ($data->completion_evidence ?? ''));
+$technicianNote = trim((string) ($data->technician_rejection_note ?? ''));
 $verified = filter_var($data->completion_verified ?? false, FILTER_VALIDATE_BOOLEAN);
 
 if ($action === 'complete') {
@@ -51,9 +52,6 @@ if ($action === 'complete') {
     if ($simNumber2 !== '' &&
         (!preg_match('/^\d{10}$|^\d{13}$/', $simNumber2) || $simNumber2 === $simNumber1)) {
         sendResponse(false, 'Enter a valid secondary SIM number different from the primary SIM.', [], [], 400);
-    }
-    if ($validityMonths === false || $validityMonths <= 0) {
-        sendResponse(false, 'Select a valid SIM/service validity in months.', [], [], 400);
     }
     if (mb_strlen($remarks) > 2000) {
         sendResponse(false, 'Installation remarks cannot exceed 2,000 characters.', [], [], 400);
@@ -86,13 +84,13 @@ try {
                 l.created_by_user_id, l.assigned_user_id
          FROM crm_lead_closure_forms cf
          INNER JOIN crm_leads l ON l.id = cf.lead_id
-         WHERE cf.id = ? AND cf.installation_person_user_id = ?
+         WHERE cf.id = ?
          LIMIT 1 FOR UPDATE'
     );
     if (!$stmt) {
         throw new RuntimeException('Unable to prepare assigned installation lookup: ' . $conn->error);
     }
-    $stmt->bind_param('ii', $closureId, $userId);
+    $stmt->bind_param('i', $closureId);
     if (!$stmt->execute()) {
         $error = $stmt->error;
         $stmt->close();
@@ -103,12 +101,260 @@ try {
     if (!$closure) {
         throw new DomainException('Assigned installation was not found.');
     }
-    crmClosureValidateInstaller(
-        $conn,
-        (string) $closure['installation_person_type'],
-        (int) $closure['installation_person_id'],
-        $userId
-    );
+    if ($action === 'complete') {
+        $validityMonths = filter_var($closure['validity_months'] ?? null, FILTER_VALIDATE_INT);
+        if ($validityMonths === false || $validityMonths <= 0) {
+            throw new DomainException('This installation order has no valid SIM/service validity.');
+        }
+    }
+    if ($action === 'start') {
+        if ((int) ($closure['installation_person_user_id'] ?? 0) === $userId) {
+            crmClosureValidateInstaller(
+                $conn,
+                (string) $closure['installation_person_type'],
+                (int) $closure['installation_person_id'],
+                $userId
+            );
+        } else {
+            $assignedDeviceStmt = $conn->prepare(
+                "SELECT installation_person_type, installation_person_id
+                 FROM crm_closure_installation_devices
+                 WHERE closure_id = ? AND installation_person_user_id = ?
+                   AND installation_status = 'Pending'
+                   AND COALESCE(technician_rejection_status, 'Not Rejected') <> 'Rejected'
+                 ORDER BY device_sequence ASC
+                 LIMIT 1 FOR UPDATE"
+            );
+            if (!$assignedDeviceStmt) {
+                throw new RuntimeException('Unable to prepare device assignment lookup: ' . $conn->error);
+            }
+            $assignedDeviceStmt->bind_param('ii', $closureId, $userId);
+            if (!$assignedDeviceStmt->execute()) {
+                $error = $assignedDeviceStmt->error;
+                $assignedDeviceStmt->close();
+                throw new RuntimeException('Unable to load device assignment: ' . $error);
+            }
+            $assignedDevice = $assignedDeviceStmt->get_result()->fetch_assoc();
+            $assignedDeviceStmt->close();
+            if (!$assignedDevice) {
+                throw new DomainException('This installation is not assigned to you.');
+            }
+            crmClosureValidateInstaller(
+                $conn,
+                (string) $assignedDevice['installation_person_type'],
+                (int) $assignedDevice['installation_person_id'],
+                $userId
+            );
+        }
+    } else {
+        $sequence = filter_var($data->device_sequence ?? 1, FILTER_VALIDATE_INT);
+        $deviceCount = max(1, (int) ($closure['device_count'] ?? 1));
+        if ($sequence === false || $sequence <= 0 || $sequence > $deviceCount) {
+            throw new DomainException('Select a valid device in this installation order.');
+        }
+        crmClosureEnsureDeviceRows($conn, $closure);
+        $assignedDeviceStmt = $conn->prepare(
+            'SELECT installation_person_type, installation_person_id, installation_person_user_id,
+                    technician_rejection_status
+             FROM crm_closure_installation_devices
+             WHERE closure_id = ? AND device_sequence = ?
+             LIMIT 1 FOR UPDATE'
+        );
+        if (!$assignedDeviceStmt) {
+            throw new RuntimeException('Unable to prepare device assignment lookup: ' . $conn->error);
+        }
+        $assignedDeviceStmt->bind_param('ii', $closureId, $sequence);
+        if (!$assignedDeviceStmt->execute()) {
+            $error = $assignedDeviceStmt->error;
+            $assignedDeviceStmt->close();
+            throw new RuntimeException('Unable to load device assignment: ' . $error);
+        }
+        $assignedDevice = $assignedDeviceStmt->get_result()->fetch_assoc();
+        $assignedDeviceStmt->close();
+        if (!$assignedDevice) {
+            throw new DomainException('The selected installation device was not found.');
+        }
+        if (($assignedDevice['technician_rejection_status'] ?? 'Not Rejected') === 'Rejected') {
+            throw new DomainException('This vehicle is waiting for reassignment and cannot be changed.');
+        }
+        $deviceUserId = (int) ($assignedDevice['installation_person_user_id'] ?? 0);
+        if ($deviceUserId <= 0) {
+            $deviceUserId = (int) ($closure['installation_person_user_id'] ?? 0);
+        }
+        if ($deviceUserId !== $userId) {
+            throw new DomainException('This vehicle is not assigned to you.');
+        }
+        $devicePersonType = trim((string) ($assignedDevice['installation_person_type'] ?? ''));
+        $devicePersonId = (int) ($assignedDevice['installation_person_id'] ?? 0);
+        if ($devicePersonType === '' || $devicePersonId <= 0) {
+            $devicePersonType = (string) $closure['installation_person_type'];
+            $devicePersonId = (int) $closure['installation_person_id'];
+        }
+        crmClosureValidateInstaller($conn, $devicePersonType, $devicePersonId, $userId);
+    }
+    if (in_array($action, ['send_note', 'reject_assignment'], true)) {
+        if ($technicianNote === '') {
+            throw new DomainException('Enter a technician note before sending or rejecting.');
+        }
+        if (mb_strlen($technicianNote) > 2000) {
+            throw new DomainException('Technician note cannot exceed 2,000 characters.');
+        }
+        if (!in_array($closure['submission_status'], ['Approved', 'Installation In Progress'], true)) {
+            throw new DomainException('This installation is no longer active.');
+        }
+        $sequence = filter_var($data->device_sequence ?? 1, FILTER_VALIDATE_INT);
+        $deviceCount = max(1, (int) ($closure['device_count'] ?? 1));
+        if ($sequence === false || $sequence <= 0 || $sequence > $deviceCount) {
+            throw new DomainException('Select a valid device in this installation order.');
+        }
+        crmClosureEnsureDeviceRows($conn, $closure);
+        $deviceInfoStmt = $conn->prepare(
+            'SELECT item.vehicle_number, item.installation_status,
+                    item.technician_rejection_status,
+                    customer.username AS customer_username
+             FROM crm_closure_installation_devices item
+             LEFT JOIN customers customer ON customer.id = item.customer_id
+             WHERE item.closure_id = ? AND item.device_sequence = ?
+             LIMIT 1 FOR UPDATE'
+        );
+        if (!$deviceInfoStmt) {
+            throw new RuntimeException('Unable to prepare technician note details lookup: ' . $conn->error);
+        }
+        $deviceInfoStmt->bind_param('ii', $closureId, $sequence);
+        if (!$deviceInfoStmt->execute()) {
+            $error = $deviceInfoStmt->error;
+            $deviceInfoStmt->close();
+            throw new RuntimeException('Unable to load technician note details: ' . $error);
+        }
+        $deviceInfo = $deviceInfoStmt->get_result()->fetch_assoc();
+        $deviceInfoStmt->close();
+        if (!$deviceInfo) {
+            throw new DomainException('The selected installation device was not found.');
+        }
+        if ($deviceInfo['installation_status'] !== 'Pending') {
+            throw new DomainException('This vehicle is already completed and cannot be changed.');
+        }
+        if ($action === 'send_note' &&
+            ($deviceInfo['technician_rejection_status'] ?? 'Not Rejected') === 'Rejected') {
+            throw new DomainException('This vehicle was already rejected by the assigned technician.');
+        }
+        $customerUsername = trim((string) (
+            $deviceInfo['customer_username'] ?? $closure['username'] ?? $closure['lead_name']
+        ));
+        if ($customerUsername === '') {
+            $customerUsername = (string) $closure['lead_name'];
+        }
+        $vehicleNumber = trim((string) (
+            $deviceInfo['vehicle_number'] ?? $closure['vehicle_number'] ?? ''
+        ));
+        if ($vehicleNumber === '') {
+            $vehicleNumber = 'Vehicle number not entered';
+        }
+
+        $rejectionStatus = $action === 'reject_assignment' ? 'Rejected' : 'Not Rejected';
+        $rejectionTimestamp = $action === 'reject_assignment' ? 'CURRENT_TIMESTAMP' : 'NULL';
+        $clearDeviceAssignment = $action === 'reject_assignment'
+            ? ',
+                 installation_person_type = NULL,
+                 installation_person_id = NULL,
+                 installation_person_user_id = NULL,
+                 installation_assigned_by_user_id = NULL,
+                 installation_assigned_at = NULL,
+                 lead_conversion_by_user_id = NULL,
+                 lead_conversion_at = NULL'
+            : '';
+        $update = $conn->prepare(
+            "UPDATE crm_closure_installation_devices
+             SET technician_rejection_status = ?,
+                 technician_rejection_note = ?,
+                 technician_rejected_by_user_id = ?,
+                 technician_rejected_at = {$rejectionTimestamp}
+                 {$clearDeviceAssignment}
+             WHERE closure_id = ? AND device_sequence = ?
+               AND installation_status = 'Pending'"
+        );
+        if (!$update) {
+            throw new RuntimeException('Unable to prepare technician note update: ' . $conn->error);
+        }
+        $update->bind_param('ssiii', $rejectionStatus, $technicianNote, $userId, $closureId, $sequence);
+        if (!$update->execute()) {
+            $error = $update->error;
+            $update->close();
+            throw new RuntimeException('Unable to save technician note: ' . $error);
+        }
+        $update->close();
+
+        crmClosureWriteHistory(
+            $conn,
+            (int) $closure['lead_id'],
+            $action === 'reject_assignment' ? 'Installation Device Rejected' : 'Technician Note Sent',
+            crmClosureSnapshot($closure),
+            [
+                'closure_id' => (int) $closureId,
+                'device_sequence' => (int) $sequence,
+                'technician_rejection_note' => $technicianNote,
+                'submission_status' => $closure['submission_status'] ?? null
+            ] + crmClosureSnapshot($closure),
+            $currentUser
+        );
+
+        $recipients = [];
+        $submitterId = (int) ($closure['submitted_by_user_id'] ?? 0);
+        if ($submitterId > 0) {
+            $recipients[$submitterId] = $submitterId;
+        }
+        $leadOwnerId = (int) ($closure['assigned_user_id'] ?? 0);
+        if ($leadOwnerId > 0) {
+            $recipients[$leadOwnerId] = $leadOwnerId;
+        }
+        $userResult = $conn->query(
+            "SELECT u.id, COALESCE(NULLIF(r.role_name, ''), u.role, '') AS role_name
+             FROM users u
+             LEFT JOIN roles r ON r.id = u.role_id
+             WHERE LOWER(COALESCE(u.status, 'active')) = 'active'"
+        );
+        if ($userResult) {
+            while ($recipient = $userResult->fetch_assoc()) {
+                $recipientId = (int) $recipient['id'];
+                if (isSuperAdminUser(null, (string) $recipient['role_name']) ||
+                    userHasPermission($recipientId, 'crm_closures.approve')) {
+                    $recipients[$recipientId] = $recipientId;
+                }
+            }
+        }
+        foreach ($recipients as $recipientId) {
+            crmClosureNotify(
+                $conn,
+                $recipientId,
+                $action === 'reject_assignment'
+                    ? 'Installation assignment rejected'
+                    : 'Technician installation note',
+                $action === 'reject_assignment'
+                    ? 'Installation for ' . $customerUsername . ' · Vehicle ' . $vehicleNumber .
+                        ' (lead ' . $closure['lead_name'] . ') was rejected by the assigned technician. Other vehicles remain assigned. Note: ' . $technicianNote
+                    : 'Technician/dealer sent a note for ' . $customerUsername . ' · Vehicle ' .
+                        $vehicleNumber . ' (lead ' . $closure['lead_name'] . '): ' . $technicianNote,
+                'crm_installation',
+                (int) $closureId,
+                'High'
+            );
+        }
+        if (!$conn->commit()) {
+            throw new RuntimeException('Unable to save technician action: ' . $conn->error);
+        }
+        $conn->close();
+        sendResponse(
+            true,
+            $action === 'reject_assignment'
+                ? 'This vehicle was rejected. Other vehicles remain assigned.'
+                : 'Technician note sent to admin and lead closure person.',
+            [
+                'closure_id' => (int) $closureId,
+                'device_sequence' => (int) $sequence,
+                'technician_rejection_note' => $technicianNote
+            ]
+        );
+    }
     $deviceCount = (int) ($closure['device_count'] ?? 0);
     if ($deviceCount <= 0 || $deviceCount > 65535) {
         throw new DomainException('The assigned order has an invalid device count.');
@@ -135,12 +381,12 @@ try {
         $update = $conn->prepare(
             "UPDATE crm_lead_closure_forms
              SET submission_status = 'Installation In Progress'
-             WHERE id = ? AND installation_person_user_id = ? AND submission_status = 'Approved'"
+             WHERE id = ? AND submission_status = 'Approved'"
         );
         if (!$update) {
             throw new RuntimeException('Unable to prepare installation start: ' . $conn->error);
         }
-        $update->bind_param('ii', $closureId, $userId);
+        $update->bind_param('i', $closureId);
         if (!$update->execute() || $update->affected_rows !== 1) {
             $error = $update->error;
             $update->close();
@@ -238,7 +484,7 @@ try {
     if ($username === '' || !preg_match('/^[A-Za-z0-9._-]{1,100}$/', $username)) {
         throw new DomainException('Enter a valid customer username (letters, numbers, dot, underscore, or hyphen).');
     }
-    $saleAmountInput = trim((string) ($data->sale_amount ?? $closure['amount'] ?? ''));
+    $saleAmountInput = trim((string) ($closure['amount'] ?? ''));
     if ($saleAmountInput === '' || !is_numeric($saleAmountInput)) {
         throw new DomainException('Enter a valid Total Sale Amount for this vehicle.');
     }
@@ -257,7 +503,7 @@ try {
     }
     $platformStmt->close();
 
-    $primaryMobile = trim((string) ($data->mobile_no ?? $closure['customer_number'] ?? $closure['mobile_no']));
+    $primaryMobile = trim((string) ($closure['customer_number'] ?? $closure['mobile_no'] ?? ''));
     $secondaryMobile = trim((string) ($closure['alternate_mobile_no'] ?? ''));
     $email = trim((string) ($closure['email'] ?? ''));
     $pincode = trim((string) $closure['pincode']);

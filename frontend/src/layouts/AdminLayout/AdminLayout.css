@@ -267,6 +267,7 @@
 .notification-message {
     color: #475569;
     font-size: 0.85rem;
+    white-space: pre-line;
 }
 
 .notification-time {

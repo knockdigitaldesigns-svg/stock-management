@@ -323,11 +323,12 @@ $tables = [
         customer_id INT DEFAULT NULL,
         customer_number VARCHAR(50) DEFAULT NULL,
         vehicle_type VARCHAR(100) DEFAULT NULL,
-        vehicle_number VARCHAR(50) DEFAULT NULL,
+        vehicle_number TEXT DEFAULT NULL,
         commitment_date DATE DEFAULT NULL,
         location VARCHAR(150) DEFAULT NULL,
         pincode VARCHAR(10) DEFAULT NULL,
         device_type VARCHAR(100) DEFAULT NULL,
+        validity_months INT DEFAULT NULL,
         device_count INT UNSIGNED NOT NULL DEFAULT 0,
         amount DECIMAL(12,2) DEFAULT NULL,
         amount_status VARCHAR(50) DEFAULT NULL,
@@ -341,6 +342,7 @@ $tables = [
         approved_at TIMESTAMP NULL DEFAULT NULL,
         reviewed_at DATETIME DEFAULT NULL,
         rejection_reason TEXT DEFAULT NULL,
+        installation_assignment_notes TEXT DEFAULT NULL,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         PRIMARY KEY (id),
@@ -610,6 +612,10 @@ $tables = [
         courier_date DATE NOT NULL,
         tracking_id VARCHAR(100) DEFAULT NULL,
         courier_status ENUM('Pending', 'Reached', 'Not Reached') NOT NULL DEFAULT 'Pending',
+        recipient_verification_status ENUM('Pending', 'Approved', 'Rejected') DEFAULT NULL,
+        recipient_verified_by_user_id INT DEFAULT NULL,
+        recipient_verified_at DATETIME DEFAULT NULL,
+        recipient_verification_reason TEXT DEFAULT NULL,
         courier_reason TEXT DEFAULT NULL,
         delivery_recipient_name VARCHAR(150) DEFAULT NULL,
         delivery_mobile_no VARCHAR(20) DEFAULT NULL,
@@ -633,6 +639,7 @@ $tables = [
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         INDEX idx_courier_dealer (dealer_id),
         INDEX idx_courier_approval (approval_status),
+        INDEX idx_courier_recipient_verification (recipient_verification_status, courier_status, courier_to_person),
         INDEX idx_courier_device (device_id),
         INDEX idx_courier_sim (sim_id),
         FOREIGN KEY (dealer_id) REFERENCES dealers(id) ON DELETE SET NULL,
@@ -902,6 +909,8 @@ $columnChecks = [
     ['sims', 'sim_type', "ALTER TABLE sims ADD COLUMN sim_type VARCHAR(20) DEFAULT NULL AFTER sim_no"],
     ['sims', 'sim_validity_id', "ALTER TABLE sims ADD COLUMN sim_validity_id INT DEFAULT NULL AFTER sim_type"],
     ['sim_validities', 'status', "ALTER TABLE sim_validities ADD COLUMN status ENUM('active', 'inactive') DEFAULT 'active' AFTER months"],
+    ['crm_lead_closure_forms', 'validity_months', "ALTER TABLE crm_lead_closure_forms ADD COLUMN validity_months INT DEFAULT NULL AFTER device_type"],
+    ['crm_lead_closure_forms', 'installation_assignment_notes', "ALTER TABLE crm_lead_closure_forms ADD COLUMN installation_assignment_notes TEXT DEFAULT NULL AFTER rejection_reason"],
     ['devices', 'notes', "ALTER TABLE devices ADD COLUMN notes TEXT NULL AFTER imei_no"],
     ['devices', 'device_condition', "ALTER TABLE devices ADD COLUMN device_condition ENUM('New Device', 'Old Device') NOT NULL DEFAULT 'New Device' AFTER device_model_id"],
     ['devices', 'deleted_at', "ALTER TABLE devices ADD COLUMN deleted_at DATETIME DEFAULT NULL AFTER status"],
@@ -1387,6 +1396,7 @@ $permissionDefinitions = [
     ,['crm_closures.add', 'CRM Closures Add', 'crm_closures', 'ADD']
     ,['crm_closures.edit', 'CRM Closures Edit', 'crm_closures', 'EDIT']
     ,['crm_closures.approve', 'CRM Closures Approve', 'crm_closures', 'APPROVE']
+    ,['crm_rejected_vehicles.view', 'CRM Reject List View', 'crm_rejected_vehicles', 'VIEW']
     ,['crm_installations.view', 'CRM Installations View', 'crm_installations', 'VIEW']
     ,['crm_installations.assign', 'CRM Installations Assign', 'crm_installations', 'ASSIGN']
     ,['crm_installations.manage', 'CRM Installations Manage', 'crm_installations', 'MANAGE']

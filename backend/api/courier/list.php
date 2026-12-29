@@ -26,6 +26,15 @@ require_once __DIR__ . '/setup_table.php';
 $userId = (int)($currentUser['user_id'] ?? 0);
 $isSuperAdmin = isSuperAdminUser($userId);
 $userPermissions = getUserPermissions($userId);
+$currentUserDetails = getCurrentUserDetails($userId);
+$currentRole = preg_replace('/[^a-z0-9]/i', '', strtolower((string) (
+    $currentUserDetails['role_name']
+    ?? $currentUserDetails['role']
+    ?? $currentUser['role_name']
+    ?? $currentUser['role']
+    ?? ''
+)));
+$isEmployeeRequest = in_array($currentRole, ['employee', 'tl'], true);
 
 if (!$isSuperAdmin && !in_array('courier.view', $userPermissions, true)) {
     sendResponse(false, "Unauthorized access", [], [], 403);
@@ -35,6 +44,11 @@ $canApprove = $isSuperAdmin || in_array('courier.approve', $userPermissions, tru
 $where = [];
 $params = [];
 $types = '';
+if ($isEmployeeRequest) {
+    $where[] = 'cr.requested_by_user_id = ?';
+    $params[] = $userId;
+    $types .= 'i';
+}
 
 if (($requestId = filter_input(INPUT_GET, 'request_id', FILTER_VALIDATE_INT)) !== false && $requestId) {
     $where[] = 'cr.id = ?';
@@ -55,11 +69,16 @@ if (($search = trim((string)($_GET['search'] ?? ''))) !== '') {
         cr.requested_by_name LIKE ? OR
         dt.device_type LIKE ? OR
         cr.sim_type LIKE ? OR
-        c.username LIKE ?
+        c.username LIKE ? OR
+        cr.delivery_recipient_name LIKE ? OR
+        CASE WHEN JSON_VALID(cr.new_customer_data)
+            THEN JSON_UNQUOTE(JSON_EXTRACT(cr.new_customer_data, \'$.step1.username\'))
+            ELSE NULL
+        END LIKE ?
     )';
     $like = "%$search%";
-    array_push($params, $like, $like, $like, $like, $like, $like, $like, $like, $like, $like, $like);
-    $types .= 'sssssssssss';
+    array_push($params, $like, $like, $like, $like, $like, $like, $like, $like, $like, $like, $like, $like, $like);
+    $types .= 'sssssssssssss';
 }
 
 // Approval status filter (Pending Approval, Approved, Rejected)
@@ -90,6 +109,16 @@ if (($courierStatus = trim((string)($_GET['courier_status'] ?? ''))) !== '') {
 if (($courierTo = trim((string)($_GET['courier_to_person'] ?? ''))) !== '') {
     $where[] = 'cr.courier_to_person = ?';
     $params[] = $courierTo;
+    $types .= 's';
+}
+
+if (($assetType = strtolower(trim((string) ($_GET['asset_type'] ?? '')))) !== '') {
+    if (!in_array($assetType, ['device', 'sim', 'both'], true)) {
+        $conn->close();
+        sendResponse(false, 'Select a valid asset type filter.', [], [], 400);
+    }
+    $where[] = 'cr.asset_type = ?';
+    $params[] = $assetType;
     $types .= 's';
 }
 
@@ -193,6 +222,8 @@ $sql = "
         sim_assignment.vehicle_index AS sim_vehicle_index,
         cr.courier_status,
         cr.courier_reason,
+        cr.recipient_verification_status,
+        cr.recipient_verified_at,
         cr.approval_status,
         cr.requested_by_user_id,
         COALESCE(cr.requested_by_name, u.employee_name, u.username, 'Admin') AS requested_by_name,

@@ -55,6 +55,11 @@ if ($editRevision) {
     $conn->close();
     sendResponse(false, 'A pending Admin review of this approved courier edit must be completed before deleting the request.', [], [], 409);
 }
+if (($request['recipient_verification_status'] ?? null) === 'Pending') {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, 'This courier request cannot be deleted while recipient verification is pending.', [], [], 409);
+}
 
 $approvalStatus = $request['approval_status'];
 $device_id = !empty($request['device_id']) ? (int)$request['device_id'] : null;

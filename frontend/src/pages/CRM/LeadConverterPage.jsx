@@ -20,6 +20,7 @@ const emptyForm = {
     pincode: '',
     device_type: '',
     device_count: '1',
+    validity_months: '',
     sale_amount_id: '',
     amount: '',
     amount_status: '',
@@ -40,6 +41,7 @@ const LeadConverterPage = () => {
     const [platforms, setPlatforms] = useState([]);
     const [vehicleTypes, setVehicleTypes] = useState([]);
     const [deviceTypes, setDeviceTypes] = useState([]);
+    const [validities, setValidities] = useState([]);
     const [deviceTypePrices, setDeviceTypePrices] = useState({});
     const [selectedLead, setSelectedLead] = useState(null);
     const [form, setForm] = useState(emptyForm);
@@ -79,6 +81,7 @@ const LeadConverterPage = () => {
             setPlatforms(optionResponse.data.data?.platforms || []);
             setVehicleTypes(optionResponse.data.data?.vehicle_types || []);
             setDeviceTypes(optionResponse.data.data?.device_types || []);
+            setValidities(optionResponse.data.data?.validities || []);
             setDeviceTypePrices(optionResponse.data.data?.device_type_prices || {});
             setNotifications(notificationResponse.data.data?.notifications || []);
         } catch (err) {
@@ -109,6 +112,7 @@ const LeadConverterPage = () => {
             pincode: lead.closure_pincode || lead.pincode || '',
             device_type: lead.device_type || '',
             device_count: String(deviceCount),
+            validity_months: lead.validity_months ? String(lead.validity_months) : '',
             sale_amount_id: selectedPrice ? String(selectedPrice.id) : '',
             amount: selectedPrice ? String(Number(selectedPrice.amount) * deviceCount) : '',
             amount_status: lead.amount_status || '',
@@ -242,6 +246,7 @@ const LeadConverterPage = () => {
                 lead_id: Number(selectedLead.id),
                 platform_id: Number(form.platform_id),
                 device_count: Number(form.device_count),
+                validity_months: Number(form.validity_months),
                 sale_amount_id: Number(form.sale_amount_id)
             });
             if (!response.data?.success) {
@@ -388,9 +393,9 @@ const LeadConverterPage = () => {
                             <input
                                 className="form-control"
                                 required
-                                maxLength={Number(form.device_count) > 1
+                                maxLength={Math.min(65535, Number(form.device_count) > 1
                                     ? Math.max(10, Number(form.device_count) * 11 - 1)
-                                    : 10}
+                                    : 10)}
                                 value={form.vehicle_number}
                                 onChange={(event) => setForm((old) => ({ ...old, vehicle_number: event.target.value.toUpperCase() }))}
                                 placeholder={Number(form.device_count) > 1 ? 'Example: TN83HD7365, TN92CJ3728' : ''}
@@ -427,6 +432,21 @@ const LeadConverterPage = () => {
                                 <option value="">Select device type</option>
                                 {deviceTypes.map((type) => <option key={type} value={type}>{type}</option>)}
                             </select>
+                        </label>
+                        <label className="form-group">
+                            <span>SIM Validity (Months) <b>*</b></span>
+                            <select
+                                className="form-control"
+                                required
+                                value={form.validity_months}
+                                onChange={(event) => setForm((old) => ({ ...old, validity_months: event.target.value }))}
+                            >
+                                <option value="">Select validity</option>
+                                {validities.map((validity) => (
+                                    <option key={validity.id} value={validity.months}>{validity.months} Months</option>
+                                ))}
+                            </select>
+                            {validities.length === 0 && <small>No active SIM validities are configured in Master Settings.</small>}
                         </label>
                         <label className="form-group">
                             <span>Device Count <b>*</b></span>

@@ -42,6 +42,7 @@ $stmt = $conn->prepare(
             cf.installation_person_type, cf.installation_person_id,
             cf.installation_person_user_id, cf.installation_assigned_at,
             cf.installation_priority, cf.installation_due_at,
+            cf.installation_assignment_notes,
             l.lead_name, l.mobile_no AS lead_mobile,
             cf.username AS customer_name, l.mobile_no AS primary_mobile_no,
             cf.submission_status AS installation_status

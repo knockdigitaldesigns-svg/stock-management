@@ -24,6 +24,7 @@ $rejectionReason = trim((string) ($data->rejection_reason ?? ''));
 $installerType = trim((string) ($data->installation_person_type ?? ''));
 $installerId = filter_var($data->installation_person_id ?? null, FILTER_VALIDATE_INT);
 $installerUserId = filter_var($data->installation_person_user_id ?? null, FILTER_VALIDATE_INT);
+$installationNotes = trim((string) ($data->installation_assignment_notes ?? ''));
 $installationSchedule = ['priority' => 'Medium', 'due_at' => null];
 if ($closureId === false || $closureId <= 0 || !in_array($decision, ['Approve', 'Reject'], true)) {
     sendResponse(false, 'A valid closure submission and decision are required.', [], [], 400);
@@ -33,6 +34,9 @@ if ($decision === 'Reject' && ($rejectionReason === '' || mb_strlen($rejectionRe
 }
 if ($decision === 'Approve' && $rejectionReason !== '') {
     sendResponse(false, 'A rejection reason is only accepted when rejecting a submission.', [], [], 400);
+}
+if ($decision === 'Approve' && mb_strlen($installationNotes) > 2000) {
+    sendResponse(false, 'Installation notes cannot exceed 2,000 characters.', [], [], 400);
 }
 if ($decision === 'Approve') {
     requireAnyPermission(['crm_installations.assign', 'crm_installations.manage']);
@@ -115,6 +119,7 @@ try {
                  installation_person_user_id = ?, installation_assigned_by_user_id = ?,
                  installation_assigned_at = CURRENT_TIMESTAMP,
                  installation_priority = ?, installation_due_at = ?,
+                 installation_assignment_notes = ?,
                  approved_at = CURRENT_TIMESTAMP, reviewed_at = CURRENT_TIMESTAMP,
                  rejection_reason = NULL
              WHERE id = ? AND submission_status = 'Pending Approval' AND customer_id IS NULL"
@@ -128,7 +133,7 @@ try {
         $assignedPriority = $installationSchedule['priority'];
         $assignedDueAt = $installationSchedule['due_at'];
         $update->bind_param(
-            'iisiiissi',
+            'iisiiisssi',
             $userId,
             $userId,
             $assignedPersonType,
@@ -137,6 +142,7 @@ try {
             $userId,
             $assignedPriority,
             $assignedDueAt,
+            $installationNotes,
             $closureId
         );
     } else {
@@ -186,6 +192,7 @@ try {
         $newSnapshot['installation_assigned_by_user_id'] = $userId;
         $newSnapshot['installation_priority'] = $installationSchedule['priority'];
         $newSnapshot['installation_due_at'] = $installationSchedule['due_at'];
+        $newSnapshot['installation_assignment_notes'] = $installationNotes;
     }
     crmClosureWriteHistory(
         $conn,
@@ -233,12 +240,17 @@ try {
         );
         $responsibleUserId = (int) ($closure['assigned_user_id'] ?? 0);
         if ($responsibleUserId > 0) {
+            $notificationMessage = 'Lead ' . $closure['lead_name'] . ' was converted successfully.' .
+                "\nCustomer: " . ($closure['username'] ?: 'Not provided') .
+                "\nCustomer No: " . ($closure['customer_number'] ?: 'Not provided') .
+                "\nVehicle No: " . ($closure['vehicle_number'] ?: 'Not provided') .
+                "\nNotes: " . ($installationNotes !== '' ? $installationNotes : 'No notes provided');
             crmCreateNotification(
                 $conn,
                 $responsibleUserId,
                 'lead_converted',
                 'Lead Converted',
-                'Lead ' . $closure['lead_name'] . ' was converted successfully.',
+                $notificationMessage,
                 'Normal',
                 'lead',
                 (int) $closure['lead_id'],

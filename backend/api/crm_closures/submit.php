@@ -27,6 +27,7 @@ $commitmentDate = trim((string) ($data->commitment_date ?? ''));
 $location = trim((string) ($data->location ?? ''));
 $pincode = trim((string) ($data->pincode ?? ''));
 $deviceType = trim((string) ($data->device_type ?? ''));
+$validityMonths = filter_var($data->validity_months ?? null, FILTER_VALIDATE_INT);
 $deviceCount = filter_var($data->device_count ?? null, FILTER_VALIDATE_INT);
 $saleAmountId = filter_var($data->sale_amount_id ?? null, FILTER_VALIDATE_INT);
 $amountStatus = trim((string) ($data->amount_status ?? ''));
@@ -43,9 +44,8 @@ if ($username === '' || !preg_match('/^[a-zA-Z0-9._-]{1,100}$/', $username)) {
 if (!preg_match('/^\d{10}$/', $customerNumber)) {
     sendResponse(false, 'Enter a valid 10-digit Customer Mobile Number.', [], [], 400);
 }
-if ($vehicleType === '' || mb_strlen($vehicleType) > 100 ||
-    $vehicleNumber === '' || mb_strlen($vehicleNumber) > 50) {
-    sendResponse(false, 'A valid vehicle type and vehicle number are required.', [], [], 400);
+if ($vehicleType === '' || mb_strlen($vehicleType) > 100) {
+    sendResponse(false, 'A valid vehicle type is required.', [], [], 400);
 }
 if ($commitmentDate === '' ||
     !preg_match('/^\d{4}-\d{2}-\d{2}$/', $commitmentDate) ||
@@ -59,7 +59,16 @@ if ($deviceType === '' || mb_strlen($deviceType) > 100 ||
     $deviceCount === false || $deviceCount <= 0 || $deviceCount > 65535) {
     sendResponse(false, 'A device type and positive device count are required.', [], [], 400);
 }
+if ($validityMonths === false || $validityMonths <= 0) {
+    sendResponse(false, 'Select a valid SIM validity.', [], [], 400);
+}
 $vehicleNumbers = crmClosureParseVehicleNumbers($vehicleNumber);
+if (count($vehicleNumbers) === 0) {
+    sendResponse(false, 'Enter at least one vehicle number.', [], [], 400);
+}
+if (strlen($vehicleNumber) > 65535) {
+    sendResponse(false, 'The combined vehicle numbers exceed the supported limit.', [], [], 400);
+}
 if (count($vehicleNumbers) > $deviceCount) {
     sendResponse(false, 'Enter no more vehicle numbers than the device count.', [], [], 400);
 }
@@ -92,6 +101,24 @@ if ($amountPaidColumn && $amountPaidColumn->num_rows === 0) {
     if (!$conn->query("ALTER TABLE crm_lead_closure_forms ADD COLUMN amount_paid DECIMAL(12,2) NOT NULL DEFAULT 0.00 AFTER amount_status")) {
         $conn->close();
         sendResponse(false, 'Unable to prepare the CRM payment status schema.', [], [], 500);
+    }
+}
+$vehicleNumberColumn = $conn->query("SHOW COLUMNS FROM crm_lead_closure_forms LIKE 'vehicle_number'");
+if (!$vehicleNumberColumn) {
+    $error = $conn->error;
+    $conn->close();
+    sendResponse(false, 'Unable to inspect the CRM vehicle number schema: ' . $error, [], [], 500);
+}
+$vehicleNumberDefinition = $vehicleNumberColumn->fetch_assoc();
+if (!$vehicleNumberDefinition) {
+    $conn->close();
+    sendResponse(false, 'The CRM vehicle number schema is unavailable.', [], [], 500);
+}
+if (!preg_match('/^(tinytext|text|mediumtext|longtext)$/i', (string) $vehicleNumberDefinition['Type'])) {
+    if (!$conn->query('ALTER TABLE crm_lead_closure_forms MODIFY COLUMN vehicle_number TEXT DEFAULT NULL')) {
+        $error = $conn->error;
+        $conn->close();
+        sendResponse(false, 'Unable to expand the CRM vehicle number schema: ' . $error, [], [], 500);
     }
 }
 crmClosureRequireWorkflowSchema($conn);
@@ -149,6 +176,26 @@ try {
     if (!crmClosureIsActiveMasterValue($conn, 'device_types', 'device_type', $deviceType)) {
         throw new DomainException('Select an available device type.');
     }
+    $validityStmt = $conn->prepare(
+        "SELECT id
+         FROM sim_validities
+         WHERE months = ? AND status = 'active'
+         LIMIT 1"
+    );
+    if (!$validityStmt) {
+        throw new RuntimeException('Unable to prepare SIM validity validation: ' . $conn->error);
+    }
+    $validityStmt->bind_param('i', $validityMonths);
+    if (!$validityStmt->execute()) {
+        $error = $validityStmt->error;
+        $validityStmt->close();
+        throw new RuntimeException('Unable to validate SIM validity: ' . $error);
+    }
+    if ($validityStmt->get_result()->num_rows === 0) {
+        $validityStmt->close();
+        throw new DomainException('Select an active SIM validity from Master Settings.');
+    }
+    $validityStmt->close();
     $priceStmt = $conn->prepare(
         "SELECT sa.sale_amount
          FROM sale_amounts sa
@@ -222,6 +269,7 @@ try {
         'location' => $location,
         'pincode' => $pincode,
         'device_type' => $deviceType,
+        'validity_months' => $validityMonths,
         'device_count' => $deviceCount,
         'amount' => $amount,
         'amount_status' => $amountStatus,
@@ -237,7 +285,7 @@ try {
             "UPDATE crm_lead_closure_forms
              SET platform_id = ?, customer_number = ?, username = ?, vehicle_type = ?,
                  vehicle_number = ?, commitment_date = ?, location = ?, pincode = ?,
-                 device_type = ?, device_count = ?, amount = ?, amount_status = ?, amount_paid = ?,
+                 device_type = ?, validity_months = ?, device_count = ?, amount = ?, amount_status = ?, amount_paid = ?,
                  app_name = ?, submission_status = 'Pending Approval',
                  submitted_by_user_id = ?, submitted_at = CURRENT_TIMESTAMP,
                  approved_by_user_id = NULL, approved_at = NULL, reviewed_at = NULL,
@@ -249,7 +297,7 @@ try {
         }
         $closureId = (int) $existing['id'];
         $stmt->bind_param(
-            'i' . str_repeat('s', 8) . 'idsdsii',
+            'i' . str_repeat('s', 8) . 'iidsdsii',
             $platformId,
             $customerNumber,
             $username,
@@ -259,6 +307,7 @@ try {
             $location,
             $pincode,
             $deviceType,
+            $validityMonths,
             $deviceCount,
             $amount,
             $amountStatus,
@@ -272,16 +321,16 @@ try {
         $stmt = $conn->prepare(
             "INSERT INTO crm_lead_closure_forms
                 (lead_id, platform_id, customer_number, username, vehicle_type, vehicle_number,
-                 commitment_date, location, pincode, device_type, device_count,
+                 commitment_date, location, pincode, device_type, validity_months, device_count,
                  amount, amount_status, amount_paid, app_name, submission_status,
                  submitted_by_user_id, submitted_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Approval', ?, CURRENT_TIMESTAMP)"
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Approval', ?, CURRENT_TIMESTAMP)"
         );
         if (!$stmt) {
             throw new RuntimeException('Unable to prepare closure submission: ' . $conn->error);
         }
         $stmt->bind_param(
-            'ii' . str_repeat('s', 8) . 'idsdsi',
+            'ii' . str_repeat('s', 8) . 'iidsdsi',
             $leadId,
             $platformId,
             $customerNumber,
@@ -292,6 +341,7 @@ try {
             $location,
             $pincode,
             $deviceType,
+            $validityMonths,
             $deviceCount,
             $amount,
             $amountStatus,

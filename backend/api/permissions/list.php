@@ -25,6 +25,7 @@ ensurePermissionDefinitions([
     'crm_campaigns.view', 'crm_campaigns.add', 'crm_campaigns.edit', 'crm_campaigns.delete',
     'crm_lead_status.view', 'crm_lead_status.add', 'crm_lead_status.edit', 'crm_lead_status.activate',
     'crm_closures.view', 'crm_closures.edit',
+    'crm_rejected_vehicles.view',
     'crm_installations.view', 'crm_installations.assign', 'crm_installations.manage',
     'crm_notifications.view',
     'employee_working_reports.view', 'employee_working_reports.own.view',

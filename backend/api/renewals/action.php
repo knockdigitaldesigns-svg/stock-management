@@ -31,6 +31,30 @@ try {
     ensureRenewalTables($conn);
     if ($approvalRequestId === 0) {
         requireRenewalAssignmentAccess($conn, $renewalId, $token);
+        if (in_array($action, ['Renew SIM', 'Reactivate SIM'], true)) {
+            $entries = $payload['payment_entries'] ?? [];
+            $newSharedIds = [];
+            if (is_array($entries)) {
+                foreach ($entries as $entry) {
+                    if (!is_array($entry) || ($entry['transaction_type'] ?? '') !== 'shared_new') {
+                        continue;
+                    }
+                    $transactionId = normalizeTransactionId($entry['transaction_id'] ?? '');
+                    if ($transactionId === '') {
+                        continue;
+                    }
+                    if (
+                        isset($newSharedIds[$transactionId]) ||
+                        renewalSharedTransactionDetails($conn, $transactionId) !== null
+                    ) {
+                        throw new InvalidArgumentException(
+                            'This transaction ID already exists. Select Existing Transaction to allocate its remaining balance.'
+                        );
+                    }
+                    $newSharedIds[$transactionId] = true;
+                }
+            }
+        }
     }
     if ($approvalRequestId > 0) {
         $conn->begin_transaction();
