@@ -70,6 +70,9 @@ try {
     if ($selected['approval_status'] === 'Rejected') {
         throw new RuntimeException('Courier tracking details cannot be updated for rejected requests.');
     }
+    if (($selected['recipient_verification_status'] ?? null) === 'Pending' && $courierStatus !== 'Reached') {
+        throw new RuntimeException('Courier status must remain Reached until recipient verification is completed.');
+    }
     if ($courierStatus === 'Reached' && $selected['approval_status'] !== 'Approved') {
         throw new RuntimeException('A courier must be approved before it can be marked Reached.');
     }

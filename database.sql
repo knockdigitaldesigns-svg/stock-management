@@ -370,11 +370,12 @@ CREATE TABLE IF NOT EXISTS crm_lead_closure_forms (
     customer_number VARCHAR(50) DEFAULT NULL,
     username VARCHAR(100) DEFAULT NULL,
     vehicle_type VARCHAR(100) DEFAULT NULL,
-    vehicle_number VARCHAR(50) DEFAULT NULL,
+    vehicle_number TEXT DEFAULT NULL,
     commitment_date DATE DEFAULT NULL,
     location VARCHAR(150) DEFAULT NULL,
     pincode VARCHAR(10) DEFAULT NULL,
     device_type VARCHAR(100) DEFAULT NULL,
+    validity_months INT DEFAULT NULL,
     device_count INT UNSIGNED NOT NULL DEFAULT 0,
     amount DECIMAL(12,2) DEFAULT NULL,
     amount_status VARCHAR(50) DEFAULT NULL,
@@ -388,6 +389,7 @@ CREATE TABLE IF NOT EXISTS crm_lead_closure_forms (
     approved_at TIMESTAMP NULL DEFAULT NULL,
     reviewed_at DATETIME DEFAULT NULL,
     rejection_reason TEXT DEFAULT NULL,
+    installation_assignment_notes TEXT DEFAULT NULL,
     installation_priority ENUM('Low', 'Medium', 'High') NOT NULL DEFAULT 'Medium',
     installation_due_at DATETIME DEFAULT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -843,6 +845,7 @@ VALUES
     ,('crm_closures.add', 'CRM Closures Add', 'crm_closures', 'ADD')
     ,('crm_closures.edit', 'CRM Closures Edit', 'crm_closures', 'EDIT')
     ,('crm_closures.approve', 'CRM Closures Approve', 'crm_closures', 'APPROVE')
+    ,('crm_rejected_vehicles.view', 'CRM Reject List View', 'crm_rejected_vehicles', 'VIEW')
     ,('crm_installations.view', 'CRM Installations View', 'crm_installations', 'VIEW')
     ,('crm_installations.assign', 'CRM Installations Assign', 'crm_installations', 'ASSIGN')
     ,('crm_installations.manage', 'CRM Installations Manage', 'crm_installations', 'MANAGE')
@@ -1308,6 +1311,17 @@ CREATE TABLE IF NOT EXISTS crm_closure_installation_devices (
         'Approved'
     ) NOT NULL DEFAULT 'Not Submitted',
     verification_rejection_reason TEXT DEFAULT NULL,
+    technician_rejection_status ENUM('Not Rejected', 'Rejected') NOT NULL DEFAULT 'Not Rejected',
+    technician_rejection_note TEXT DEFAULT NULL,
+    technician_rejected_by_user_id INT DEFAULT NULL,
+    technician_rejected_at DATETIME DEFAULT NULL,
+    lead_conversion_by_user_id INT DEFAULT NULL,
+    lead_conversion_at DATETIME DEFAULT NULL,
+    installation_person_type ENUM('Technician', 'Onsite Dealer', 'Offsite Dealer') DEFAULT NULL,
+    installation_person_id INT DEFAULT NULL,
+    installation_person_user_id INT DEFAULT NULL,
+    installation_assigned_by_user_id INT DEFAULT NULL,
+    installation_assigned_at DATETIME DEFAULT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
         ON UPDATE CURRENT_TIMESTAMP,
@@ -1898,6 +1912,10 @@ CREATE TABLE IF NOT EXISTS courier_requests (
     tracking_id VARCHAR(100) DEFAULT NULL,
     courier_send_via VARCHAR(100) DEFAULT NULL,
     courier_status ENUM('Pending', 'Reached', 'Not Reached') NOT NULL DEFAULT 'Pending',
+    recipient_verification_status ENUM('Pending', 'Approved', 'Rejected') DEFAULT NULL,
+    recipient_verified_by_user_id INT DEFAULT NULL,
+    recipient_verified_at DATETIME DEFAULT NULL,
+    recipient_verification_reason TEXT DEFAULT NULL,
     courier_reason TEXT DEFAULT NULL,
     approval_status ENUM('Pending Approval', 'Approved', 'Rejected') NOT NULL DEFAULT 'Pending Approval',
     requested_by_user_id INT DEFAULT NULL,
@@ -1923,6 +1941,7 @@ CREATE TABLE IF NOT EXISTS courier_requests (
     KEY idx_courier_dealer (dealer_id),
     KEY idx_courier_technician (technician_id),
     KEY idx_courier_approval (approval_status),
+    KEY idx_courier_recipient_verification (recipient_verification_status, courier_status, courier_to_person),
     KEY idx_courier_device (device_id),
     KEY idx_courier_sim (sim_id),
     KEY idx_courier_request_code (request_code),

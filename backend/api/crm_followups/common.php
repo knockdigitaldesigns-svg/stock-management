@@ -129,7 +129,7 @@ function crmClosureRequireWorkflowSchema($conn) {
     $requirements = [
         'crm_leads' => ['closure_reason'],
         'crm_lead_followups' => ['closure_reason', 'completed_at'],
-        'crm_lead_closure_forms' => ['platform_id', 'customer_id', 'submitted_at', 'reviewed_by_user_id', 'reviewed_at', 'username']
+        'crm_lead_closure_forms' => ['platform_id', 'customer_id', 'submitted_at', 'reviewed_by_user_id', 'reviewed_at', 'username', 'validity_months']
     ];
     foreach ($requirements as $table => $columns) {
         foreach ($columns as $column) {
@@ -143,7 +143,9 @@ function crmClosureRequireWorkflowSchema($conn) {
             if ($result->num_rows === 0) {
                 $migration = $table === 'crm_lead_closure_forms' && $column === 'username'
                     ? 'backend/migrations/crm_lead_converter_customer_number.sql'
-                    : 'backend/migrations/crm_lead_outcome_workflow.sql';
+                    : ($table === 'crm_lead_closure_forms' && $column === 'validity_months'
+                        ? 'backend/migrations/crm_lead_converter_validity.sql'
+                        : 'backend/migrations/crm_lead_outcome_workflow.sql');
                 sendResponse(
                     false,
                     "Lead outcome workflow requires {$table}.{$column}. Review and apply {$migration}.",

@@ -176,6 +176,11 @@ function saveRenewalPaymentEntries(mysqli $conn, int $historyId, array $entries,
         $sharedTransactionId = null;
 
         if ($transactionType === 'shared_new') {
+            if (renewalSharedTransactionDetails($conn, $transactionId, true)) {
+                throw new InvalidArgumentException(
+                    'This transaction ID already exists. Select Existing Transaction to allocate its remaining balance.'
+                );
+            }
             $originalAmount = renewalPaymentAmountToCents(
                 $entry['original_transaction_amount'] ?? null,
                 'Original transaction amount'

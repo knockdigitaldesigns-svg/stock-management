@@ -241,6 +241,227 @@ const flattenDeleteSnapshot = (snapshot, prefix = '') => {
     });
 };
 
+const CUSTOMER_EXPORT_FIELDS = [
+    { label: 'Vehicle No', keys: ['vehicle_no'] },
+    { label: 'IMEI No', keys: ['imei_no'] },
+    { label: 'SIM No', keys: ['sim_no', 'sim_no_1', 'sim_no_2'] },
+    { label: 'Validity', keys: ['validity_months', 'vehicle_validity_months', 'sim_validity_months', 'current_validity_months'] },
+    { label: 'Mobile No', keys: ['primary_mobile_no', 'mobile_no', 'secondary_mobile_no'] },
+    { label: 'Installation Date', keys: ['installation_date', 'current_installation_date'] },
+    { label: 'Installation Person', keys: ['installation_person', 'installation_person_name', 'installation_person_type'] },
+    { label: 'Payment Status', keys: ['payment_status'] },
+    { label: 'Lead Closure', keys: ['lead_closure', 'lead_closure_name', 'lead_closure_by_user', 'lead_closure_by_technician', 'lead_closure_by_type'] }
+];
+
+const customerSnapshotExportDetails = (snapshot) => {
+    const valuesByKey = new Map(CUSTOMER_EXPORT_FIELDS.flatMap(({ keys }) => keys.map((key) => [key, []])));
+    const collect = (value) => {
+        if (Array.isArray(value)) {
+            value.forEach(collect);
+            return;
+        }
+        if (!value || typeof value !== 'object') return;
+        Object.entries(value).forEach(([key, child]) => {
+            if (valuesByKey.has(key) && (typeof child !== 'object' || child === null) && isMeaningfulExportValue(child)) {
+                const values = valuesByKey.get(key);
+                const formatted = displayValue(child, key);
+                if (!values.includes(formatted)) values.push(formatted);
+            }
+            if (child && typeof child === 'object') collect(child);
+        });
+    };
+    collect(normalizeSnapshot(snapshot));
+    return CUSTOMER_EXPORT_FIELDS.flatMap(({ label, keys }) => {
+        const values = [...new Set(keys.flatMap((key) => valuesByKey.get(key) || []))];
+        return values.length ? [`${label}: ${values.join(', ')}`] : [];
+    });
+};
+
+const customerNameFromSnapshot = (snapshot) => {
+    const names = [];
+    const collect = (value) => {
+        if (Array.isArray(value)) {
+            value.forEach(collect);
+            return;
+        }
+        if (!value || typeof value !== 'object') return;
+        Object.entries(value).forEach(([key, child]) => {
+            if (['customer_name', 'customer', 'username'].includes(key)
+                && (typeof child !== 'object' || child === null)
+                && isMeaningfulExportValue(child)) {
+                const name = displayValue(child, key);
+                if (!names.includes(name)) names.push(name);
+            }
+            if (child && typeof child === 'object') collect(child);
+        });
+    };
+    collect(normalizeSnapshot(snapshot));
+    return names[0] || '';
+};
+
+const customerNameForGroup = (group, snapshot) => {
+    if (isMeaningfulExportValue(group.customer_name)) return group.customer_name;
+    const snapshotName = customerNameFromSnapshot(snapshot);
+    if (snapshotName) return snapshotName;
+    const customerRecord = (group.records || []).find((record) =>
+        ['customer', 'customer_id', 'customer_name', 'username'].includes(record.field_changed)
+    );
+    const recordName = customerRecord?.new_display_value || customerRecord?.old_display_value || '';
+    return isMeaningfulExportValue(recordName) ? recordName : '';
+};
+
+const findSnapshotFieldValues = (value, field, found = []) => {
+    if (Array.isArray(value)) {
+        value.forEach((item) => findSnapshotFieldValues(item, field, found));
+    } else if (value && typeof value === 'object') {
+        Object.entries(value).forEach(([key, item]) => {
+            if (key === field && item !== null && item !== undefined && item !== '') {
+                found.push(item);
+            } else {
+                findSnapshotFieldValues(item, field, found);
+            }
+        });
+    }
+    return found;
+};
+
+const customerAuditIdentity = (group, snapshot) => {
+    const records = group.records || [];
+    const snapshotValues = records
+        .filter((record) => record.field_changed === 'record_snapshot')
+        .flatMap((record) => [record.new_value, record.old_value])
+        .map((value) => parseValue(value));
+    if (snapshot) snapshotValues.push(snapshot);
+
+    const fieldValue = (field) => {
+        const fromSnapshot = snapshotValues
+            .flatMap((value) => findSnapshotFieldValues(value, field));
+        if (fromSnapshot.length) return fromSnapshot[0];
+        const record = records.find((item) => item.field_changed === field);
+        return record ? (record.new_value ?? record.old_value) : null;
+    };
+    const module = String(group.module || '').toLowerCase();
+    const customerIdValue = fieldValue('customer_id')
+        ?? (module === 'customer' || module === 'customer details' ? group.customer_id : null);
+    const vehicleIdValue = fieldValue('vehicle_id')
+        ?? (module === 'customer vehicle details' ? group.customer_id : null);
+    const customerId = Number(parseValue(customerIdValue));
+    const vehicleId = Number(parseValue(vehicleIdValue));
+
+    return {
+        __customerId: Number.isInteger(customerId) && customerId > 0 ? customerId : 0,
+        __vehicleId: Number.isInteger(vehicleId) && vehicleId > 0 ? vehicleId : 0
+    };
+};
+
+const mergeCustomerExportRows = (rows) => {
+    const namesByCustomerId = new Map();
+    const namesByDateAndActor = new Map();
+    const namesByDate = new Map();
+    rows.forEach((row) => {
+        if (row.Module !== 'Customer Details' || !isMeaningfulExportValue(row.Customer)) return;
+        if (row.__customerId) namesByCustomerId.set(row.__customerId, row.Customer);
+        const actorKey = `${row.Date}|${row['Changed By']}`;
+        if (!namesByDateAndActor.has(actorKey)) namesByDateAndActor.set(actorKey, new Set());
+        namesByDateAndActor.get(actorKey).add(row.Customer);
+        if (!namesByDate.has(row.Date)) namesByDate.set(row.Date, new Set());
+        namesByDate.get(row.Date).add(row.Customer);
+    });
+
+    const rowsByVehicle = new Map();
+    const generalRows = [];
+    const otherRows = [];
+    const vehicleIdentifier = (row) => {
+        if (row.__vehicleId) return `id:${row.__vehicleId}`;
+        const match = String(row.Changes || '').match(
+            /(?:Vehicle(?: No| Number)?|IMEI(?: No)?)\s*:\s*([^\n|]+)/i
+        );
+        if (!match) return '';
+        const value = match[1].split('->').pop().trim().replace(/^Created Record:\s*/i, '');
+        return value && value !== '-' ? `value:${value.toLowerCase()}` : '';
+    };
+    const mergeRow = (existing, current) => {
+        const actions = new Set(existing.Action.split(', '));
+        actions.add(current.Action);
+        existing.Action = [...actions].join(', ');
+        const changedBy = new Set([existing['Changed By'], current['Changed By']].filter(Boolean));
+        existing['Changed By'] = [...changedBy].join(', ');
+
+        const times = [existing.Time, current.Time]
+            .filter((time) => isMeaningfulExportValue(time))
+            .sort();
+        existing.Time = times.length > 1 && times[0] !== times[times.length - 1]
+            ? `${times[0]} - ${times[times.length - 1]}`
+            : (times[0] || '-');
+
+        const changes = new Set(
+            existing.Changes.split('\n').concat(current.Changes.split('\n'))
+                .flatMap((line) => line.split(' | '))
+                .map((line) => line.replace(/^Created Record:\s*/, '').trim())
+                .filter(Boolean)
+        );
+        existing.Changes = [...changes].join('\n');
+    };
+
+    rows.forEach((row, index) => {
+        let currentRow = { ...row, __order: index };
+        if (row.Module === 'Customer Details' && !isMeaningfulExportValue(row.Customer)) {
+            const customerName = namesByCustomerId.get(row.__customerId);
+            const names = namesByDateAndActor.get(`${row.Date}|${row['Changed By']}`);
+            const dateNames = namesByDate.get(row.Date);
+            if (customerName) currentRow = { ...currentRow, Customer: customerName };
+            else if (names?.size === 1) currentRow = { ...currentRow, Customer: [...names][0] };
+            else if (dateNames?.size === 1) currentRow = { ...currentRow, Customer: [...dateNames][0] };
+        }
+        if (currentRow.Module !== 'Customer Details') {
+            otherRows.push(currentRow);
+            return;
+        }
+
+        const vehicleKey = vehicleIdentifier(currentRow);
+        if (!vehicleKey) {
+            generalRows.push(currentRow);
+            return;
+        }
+
+        const customerKey = isMeaningfulExportValue(currentRow.Customer)
+            ? String(currentRow.Customer).toLowerCase()
+            : `id:${currentRow.__customerId}`;
+        const key = currentRow.Action === 'Edited'
+            ? `${currentRow.Date}|${customerKey}|${currentRow.Action}`
+            : vehicleKey.startsWith('id:')
+                ? `${currentRow.Date}|${vehicleKey}|${currentRow.Action}`
+                : `${currentRow.Date}|${customerKey}|${vehicleKey}|${currentRow.Action}`;
+        const existing = rowsByVehicle.get(key);
+        if (existing) mergeRow(existing, currentRow);
+        else rowsByVehicle.set(key, { ...currentRow });
+    });
+
+    const generalRowsByCustomer = new Map();
+    rowsByVehicle.forEach((row) => {
+        const customerKey = isMeaningfulExportValue(row.Customer)
+            ? String(row.Customer).toLowerCase()
+            : `id:${row.__customerId}`;
+        const groupKey = `${row.Date}|${customerKey}|${row.Action}`;
+        if (!generalRowsByCustomer.has(groupKey)) generalRowsByCustomer.set(groupKey, []);
+        generalRowsByCustomer.get(groupKey).push(row);
+    });
+    generalRows.forEach((row) => {
+        const customerKey = isMeaningfulExportValue(row.Customer)
+            ? String(row.Customer).toLowerCase()
+            : `id:${row.__customerId}`;
+        const matchingVehicles = generalRowsByCustomer.get(
+            `${row.Date}|${customerKey}|${row.Action}`
+        ) || [];
+        if (matchingVehicles.length) matchingVehicles.forEach((vehicleRow) => mergeRow(vehicleRow, row));
+        else otherRows.push(row);
+    });
+
+    return [...otherRows, ...rowsByVehicle.values()]
+        .sort((first, second) => first.__order - second.__order)
+        .map(({ __customerId, __vehicleId, __order, ...row }) => row);
+};
+
 const extractCreateSummary = (group, records) => {
     const module = String(group.module || '');
     const directPriority = {
@@ -459,26 +680,50 @@ const HistoryPage = () => {
             'lead_closure_id'
         ]);
 
-        return groups.flatMap((group) => {
+        const exportRows = groups.flatMap((group) => {
             const action = String(group.action || '').toLowerCase();
             const records = (group.records || []).filter((record) =>
                 record.field_changed !== 'record_snapshot'
             );
             if (action === 'create') {
                 const summary = extractCreateSummary(group, group.records || []);
-                if (!summary) return [];
-                const { date, time } = splitDateTime(group.changed_at);
+                const snapshotRecord = (group.records || []).find(
+                    (record) => record.field_changed === 'record_snapshot'
+                );
+                const createSnapshot = snapshotRecord?.new_display_snapshot
+                    || snapshotRecord?.new_value;
                 const isCustomerChange = customerModules.has(group.module);
+                const identity = isCustomerChange
+                    ? customerAuditIdentity(group, createSnapshot)
+                    : {};
+                const detailLines = isCustomerChange
+                    ? customerSnapshotExportDetails(createSnapshot)
+                    : [];
+                if (!summary && !detailLines.length) return [];
+                const { date, time } = splitDateTime(group.changed_at);
+                const summaryParts = summary.split(' | ').filter((part) => {
+                    const value = part.slice(part.indexOf(':') + 1).trim().toLowerCase();
+                    return !value || !detailLines.some((line) =>
+                        line.slice(line.indexOf(':') + 1).trim().toLowerCase() === value
+                    );
+                });
+                const summaryLine = summaryParts.length
+                    ? `Created Record: ${summaryParts.join(' | ')}`
+                    : '';
                 return [{
                     Date: date,
                     Time: time,
                     Customer: isCustomerChange
-                        ? (group.customer_name || '-')
+                        ? (customerNameForGroup(group, createSnapshot) || '-')
                         : '-',
                     Module: isCustomerChange ? 'Customer Details' : (group.module || '-'),
                     Action: 'Added',
-                    Changes: `Created Record: ${summary}`,
-                    'Changed By': changedByLabel(group)
+                    Changes: [
+                        summaryLine,
+                        ...detailLines
+                    ].filter(Boolean).join('\n'),
+                    'Changed By': changedByLabel(group),
+                    ...identity
                 }];
             }
             if (action === 'delete') {
@@ -497,16 +742,20 @@ const HistoryPage = () => {
                 }
                 const { date, time } = splitDateTime(group.changed_at);
                 const isCustomerChange = customerModules.has(group.module);
+                const identity = isCustomerChange
+                    ? customerAuditIdentity(group, snapshot)
+                    : {};
                 return [{
                     Date: date,
                     Time: time,
                     Customer: isCustomerChange
-                        ? (group.customer_name || '-')
+                        ? (customerNameForGroup(group, snapshot) || '-')
                         : '-',
                     Module: isCustomerChange ? 'Customer Details' : (group.module || '-'),
                     Action: 'Deleted',
                     Changes: deletedFields.map((item) => `${item.field}: ${item.value} -> -`).join('\n'),
-                    'Changed By': changedByLabel(group)
+                    'Changed By': changedByLabel(group),
+                    ...identity
                 }];
             }
             if (action === 'verification submitted') {
@@ -521,7 +770,7 @@ const HistoryPage = () => {
                 return [{
                     Date: date,
                     Time: time,
-                    Customer: group.customer_name || '-',
+                    Customer: customerNameForGroup(group, payload) || '-',
                     Module: 'Renewal Verification',
                     Action: 'Verification Submitted',
                     Changes: formatFullPayloadForExport(payload),
@@ -545,6 +794,9 @@ const HistoryPage = () => {
                     ?? newSnapshot.assigned_user_id
                     ?? '-';
                 const { date, time } = splitDateTime(group.changed_at);
+                const identity = customerModules.has(group.module)
+                    ? customerAuditIdentity(group, newSnapshot)
+                    : {};
                 return [{
                     Date: date,
                     Time: time,
@@ -552,7 +804,8 @@ const HistoryPage = () => {
                     Module: group.module || '-',
                     Action: actionLabel(group.action || 'Edit'),
                     Changes: `Assigned User: ${oldAssignee} -> ${newAssignee}`,
-                    'Changed By': changedByLabel(group)
+                    'Changed By': changedByLabel(group),
+                    ...identity
                 }];
             }
             const allowedFields = MEANINGFUL_EDIT_FIELDS[group.module];
@@ -573,13 +826,9 @@ const HistoryPage = () => {
                     snapshotDetails = parsed;
                 }
             }
-            const snapshotChangeDetails = [
-                ['Vehicle No', snapshotDetails.vehicle_no],
-                ['IMEI No', snapshotDetails.imei_no],
-                ['SIM No', snapshotDetails.sim_no_1],
-                ['SIM No 2', snapshotDetails.sim_no_2]
-            ].filter(([, value]) => isMeaningfulExportValue(value))
-                .map(([label, value]) => `${label}: ${displayValue(value, label)}`);
+            const snapshotChangeDetails = customerModules.has(group.module)
+                ? customerSnapshotExportDetails(snapshotDetails)
+                : [];
             const changes = records.flatMap((record) => {
                 const field = String(record.field_changed || '');
                 if (ignoredFields.has(field) || field.startsWith('_')) return [];
@@ -643,8 +892,11 @@ const HistoryPage = () => {
             const isCustomerChange = customerModules.has(group.module)
                 || renewalModules.has(group.module);
             const customerName = isCustomerChange
-                ? (group.customer_name || '-')
+                ? (customerNameForGroup(group, snapshotDetails) || '-')
                 : '-';
+            const identity = customerModules.has(group.module)
+                ? customerAuditIdentity(group, snapshotDetails)
+                : {};
             return [{
                 Date: date,
                 Time: time,
@@ -656,9 +908,11 @@ const HistoryPage = () => {
                         : (group.module || '-'),
                 Action: actionLabel(group.action || 'Edit'),
                 Changes: allChanges.join('\n'),
-                'Changed By': changedByLabel(group)
+                'Changed By': changedByLabel(group),
+                ...identity
             }];
         });
+        return mergeCustomerExportRows(exportRows);
     };
 
     const handleExport = async (fileType) => {

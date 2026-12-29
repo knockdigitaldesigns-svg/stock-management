@@ -284,7 +284,7 @@ writeCreatedFields($conn, $id, 'CRM Lead', [
     'priority' => $priority,
     'pipeline_id' => $pipelineId,
     'campaign_id' => $campaignId,
-    'lead_status_id' => $leadStatusId,
+    'lead_status_id' => null,
     'lead_stage_id' => $leadStageId,
     'assigned_user_id' => $assignedUserId ?: null
 ], $currentUser);

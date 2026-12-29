@@ -117,6 +117,26 @@ try {
     ]], 1, 1);
     $conn->commit();
 
+    $duplicateSharedHistoryId = createRenewalPaymentTestHistory($conn);
+    $conn->begin_transaction();
+    try {
+        saveRenewalPaymentEntries($conn, $duplicateSharedHistoryId, [[
+            'transaction_type' => 'shared_new',
+            'transaction_id' => '410001',
+            'original_transaction_amount' => 100,
+            'amount' => 40,
+            'payment_mode' => 'UPI',
+            'payment_date' => '2026-12-18'
+        ]], 1, 1);
+        throw new RuntimeException('An existing shared renewal transaction was accepted as new.');
+    } catch (InvalidArgumentException $error) {
+        $conn->rollback();
+        assertRenewalPaymentTest(
+            strpos($error->getMessage(), 'Select Existing Transaction') !== false,
+            'An existing shared transaction did not return an actionable error.'
+        );
+    }
+
     $secondHistoryId = createRenewalPaymentTestHistory($conn);
     $conn->begin_transaction();
     saveRenewalPaymentEntries($conn, $secondHistoryId, [[

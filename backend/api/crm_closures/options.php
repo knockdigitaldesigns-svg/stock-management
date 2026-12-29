@@ -73,6 +73,25 @@ while ($row = $deviceResult->fetch_assoc()) {
     $deviceTypes[] = $row['device_type'];
 }
 
+$validityResult = $conn->query(
+    "SELECT id, months
+     FROM sim_validities
+     WHERE status = 'active'
+     ORDER BY months ASC, id ASC"
+);
+if (!$validityResult) {
+    $error = $conn->error;
+    $conn->close();
+    sendResponse(false, 'Unable to load SIM validities: ' . $error, [], [], 500);
+}
+$validities = [];
+while ($row = $validityResult->fetch_assoc()) {
+    $validities[] = [
+        'id' => (int) $row['id'],
+        'months' => (int) $row['months']
+    ];
+}
+
 $deviceTypePrices = [];
 foreach ($deviceTypes as $deviceType) {
     $deviceTypePrices[$deviceType] = [];
@@ -105,6 +124,7 @@ sendResponse(true, 'Lead converter options loaded successfully.', [
     'platforms' => $platforms,
     'vehicle_types' => $vehicleTypes,
     'device_types' => $deviceTypes,
+    'validities' => $validities,
     'device_type_prices' => $deviceTypePrices
 ]);
 ?>

@@ -10,6 +10,9 @@ const PendingPayments = () => {
     const [rows, setRows] = useState([]);
     const [allocationRows, setAllocationRows] = useState([]);
     const [customerRows, setCustomerRows] = useState([]);
+    const [renewalRows, setRenewalRows] = useState([]);
+    const [cashCollectionRows, setCashCollectionRows] = useState([]);
+    const [courierRows, setCourierRows] = useState([]);
     const [loading, setLoading] = useState(true);
 
     const [search, setSearch] = useState('');
@@ -30,16 +33,25 @@ const PendingPayments = () => {
                 setRows(response.data.data?.rows || []);
                 setAllocationRows(response.data.data?.allocation_rows || []);
                 setCustomerRows(response.data.data?.customer_rows || []);
+                setRenewalRows(response.data.data?.renewal_rows || []);
+                setCashCollectionRows(response.data.data?.cash_collection_rows || []);
+                setCourierRows(response.data.data?.courier_rows || []);
             } else {
                 setRows([]);
                 setAllocationRows([]);
                 setCustomerRows([]);
+                setRenewalRows([]);
+                setCashCollectionRows([]);
+                setCourierRows([]);
             }
         } catch (error) {
             console.error('Failed to fetch pending payments:', error);
             setRows([]);
             setAllocationRows([]);
             setCustomerRows([]);
+            setRenewalRows([]);
+            setCashCollectionRows([]);
+            setCourierRows([]);
         } finally {
             setLoading(false);
         }
@@ -88,7 +100,13 @@ const PendingPayments = () => {
 
     const summaryTotals = useMemo(() => {
         const text = search.trim().toLowerCase();
-        const matchingRows = [...customerRows, ...allocationRows].filter((row) => {
+        const matchingRows = [
+            ...customerRows,
+            ...allocationRows,
+            ...renewalRows,
+            ...cashCollectionRows,
+            ...courierRows
+        ].filter((row) => {
             const matchesSearch =
                 !text ||
                 String(row.name || '').toLowerCase().includes(text) ||
@@ -110,7 +128,7 @@ const PendingPayments = () => {
             },
             { total: 0, paid: 0, pending: 0 }
         );
-    }, [customerRows, allocationRows, search, category, dateFrom, dateTo]);
+    }, [customerRows, allocationRows, renewalRows, cashCollectionRows, courierRows, search, category, dateFrom, dateTo]);
 
     const resetFilters = () => {
         setPage(1);
@@ -222,7 +240,7 @@ const PendingPayments = () => {
                 <div>
                     <h2>Pending Payments</h2>
                     <p className="page-subtitle" style={{ marginTop: '5px' }}>
-                        Track customer, dealer and technician payments, including linked SIM renewals.
+                        Track customer payments, SIM renewals, dealer and technician balances, cash collections, and courier charges.
                     </p>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
@@ -263,7 +281,7 @@ const PendingPayments = () => {
                         ₹{summaryTotals.total.toLocaleString('en-IN')}
                     </div>
                     <div style={{ color: 'var(--text-secondary)', fontSize: '12px', marginTop: '6px' }}>
-                        Includes completed payments and SIM renewals
+                        Includes customer, renewal, allocation, cash collection, and courier payments
                     </div>
                 </div>
 
@@ -317,6 +335,9 @@ const PendingPayments = () => {
                             <option value="Customer">Customer</option>
                             <option value="Dealer">Dealer</option>
                             <option value="Technician">Technician</option>
+                            <option value="Renewal">Renewal</option>
+                            <option value="Cash Collection">Cash Collection</option>
+                            <option value="Courier">Courier</option>
                         </select>
                     </div>
 

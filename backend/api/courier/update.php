@@ -58,6 +58,16 @@ if (!$existing) {
     $conn->close();
     sendResponse(false, "Courier request not found", [], [], 404);
 }
+if (($existing['recipient_verification_status'] ?? null) === 'Pending') {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, 'Courier details cannot be edited while recipient verification is pending.', [], [], 409);
+}
+if (($existing['recipient_verification_status'] ?? null) === 'Rejected') {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, 'A courier rejected during recipient verification cannot be edited or allocated again.', [], [], 409);
+}
 if ($existing['approval_status'] !== 'Approved' && !$canEditCourier) {
     $conn->rollback();
     $conn->close();

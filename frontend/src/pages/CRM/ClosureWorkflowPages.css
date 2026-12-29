@@ -259,6 +259,33 @@
     color: var(--text-secondary);
 }
 
+.installer-job-header-actions,
+.installer-device-header-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.installer-collapse-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 34px;
+    padding: 0.35rem 0.65rem;
+    white-space: nowrap;
+}
+
+.installer-job-card.is-collapsed,
+.installer-device-card.is-collapsed {
+    background: var(--background-secondary, #f8fafc);
+}
+
+.installer-job-card.is-collapsed {
+    padding-bottom: 0.75rem;
+}
+
 .installer-job-status {
     flex: 0 0 auto;
     border-radius: 999px;
@@ -363,6 +390,31 @@
 .installer-device-pending {
     margin: 0;
     color: var(--text-secondary);
+}
+
+.installer-technician-rejection {
+    display: grid;
+    gap: 0.6rem;
+    margin-top: 0.75rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border-color);
+}
+
+.installer-technician-rejection label {
+    display: grid;
+    gap: 0.35rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+
+.installer-technician-rejection .btn {
+    justify-self: start;
+}
+
+.installer-technician-actions {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
 }
 
 .closure-completion-form.closure-device-form {

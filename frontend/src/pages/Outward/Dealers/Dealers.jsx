@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
-import { Plus, Eye, Trash2, Edit, PackagePlus, Upload } from 'lucide-react';
+import { Plus, Eye, Trash2, Edit, PackagePlus, Upload, Download } from 'lucide-react';
 import api from '../../../services/api';
 import { formatDate } from '../../../utils/date';
+import { exportToExcel, exportToPDF } from '../../../utils/export';
 import AddDealerModal from './AddDealerModal';
 import EditDealerModal from './EditDealerModal';
 import DealerExcelUploadModal from './DealerExcelUploadModal';
@@ -21,6 +22,7 @@ const Dealers = () => {
     const canManagePayments = hasPermission('dealers.edit') || hasPermission('stock.update');
     const [dealers, setDealers] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [isExporting, setIsExporting] = useState(false);
     const [loadError, setLoadError] = useState('');
     const [filters, setFilters] = useState(emptyTableFilters);
     const [page, setPage] = useState(1);
@@ -44,23 +46,27 @@ const Dealers = () => {
         dealers: []
     });
 
+    const getDealerListParams = (targetFilters = filters) => ({
+        search: targetFilters.search || '',
+        platform: targetFilters.platform || '',
+        device_model: targetFilters.deviceModel || '',
+        sim_type: targetFilters.simType || '',
+        sim_validity: targetFilters.simValidity || '',
+        installation_status: targetFilters.installationStatus || '',
+        payment_status: targetFilters.paymentStatus || '',
+        dealer_id: targetFilters.dealer_id || '',
+        year: targetFilters.year || '',
+        month: targetFilters.month || '',
+        date_from: targetFilters.date_from || '',
+        date_to: targetFilters.date_to || ''
+    });
+
     const fetchDealers = async () => {
         setLoading(true);
         setLoadError('');
         try {
             const params = {
-                search: filters.search || '',
-                platform: filters.platform || '',
-                device_model: filters.deviceModel || '',
-                sim_type: filters.simType || '',
-                sim_validity: filters.simValidity || '',
-                installation_status: filters.installationStatus || '',
-                payment_status: filters.paymentStatus || '',
-                dealer_id: filters.dealer_id || '',
-                year: filters.year || '',
-                month: filters.month || '',
-                date_from: filters.date_from || '',
-                date_to: filters.date_to || '',
+                ...getDealerListParams(),
                 page,
                 page_size: pageSize
             };
@@ -80,6 +86,39 @@ const Dealers = () => {
             setLoadError(error.response?.data?.message || 'Failed to load dealers.');
         } finally {
             setLoading(false);
+        }
+    };
+
+    const exportDealers = async (format) => {
+        setIsExporting(true);
+        try {
+            const records = await fetchAllPaginatedRecords('/dealers/list.php', 'dealers', {
+                params: getDealerListParams()
+            });
+            const rows = records.map((dealer) => ({
+                'Dealer ID': dealer.dealer_code,
+                'Dealer Name': dealer.dealer_name,
+                'Mobile No': dealer.mobile_no,
+                'Device Count': dealer.available_device_count ?? dealer.device_count ?? 0,
+                'SIM Count': dealer.available_sim_count ?? dealer.sim_count ?? 0
+            }));
+            if (format === 'excel') {
+                exportToExcel(rows, 'Dealer_Management', 'Dealers');
+            } else {
+                const columns = [
+                    { header: 'Dealer ID', key: 'Dealer ID' },
+                    { header: 'Dealer Name', key: 'Dealer Name' },
+                    { header: 'Mobile No', key: 'Mobile No' },
+                    { header: 'Device Count', key: 'Device Count' },
+                    { header: 'SIM Count', key: 'SIM Count' }
+                ];
+                exportToPDF(rows, 'Dealer_Management', 'DEALER MANAGEMENT', columns, { orientation: 'landscape' });
+            }
+        } catch (error) {
+            console.error('Failed to export dealers', error);
+            showGlobalError(error.response?.data?.message || error.message || 'Failed to export dealers.');
+        } finally {
+            setIsExporting(false);
         }
     };
 
@@ -170,6 +209,12 @@ const Dealers = () => {
                     <p className="page-subtitle">Manage dealer profiles, contact details, and allocated stock.</p>
                 </div>
                 <div className="header-actions">
+                    <button className="btn btn-outline" disabled={isExporting || pagination.total === 0} onClick={() => exportDealers('excel')}>
+                        <Download size={16} /> Export Excel
+                    </button>
+                    <button className="btn btn-outline" disabled={isExporting || pagination.total === 0} onClick={() => exportDealers('pdf')}>
+                        <Download size={16} /> Export PDF
+                    </button>
                     <button className="btn btn-outline" onClick={() => setIsAddStockModalOpen(true)}>
                         <PackagePlus size={16} /> Add Device / SIM
                     </button>

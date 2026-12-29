@@ -1,0 +1,76 @@
+.courier-recipient-verification .page-header h2 {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.courier-recipient-verification-card {
+    padding: 1rem;
+}
+
+.courier-recipient-verification-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.courier-recipient-verification-table {
+    width: 100%;
+    min-width: 1050px;
+    border-collapse: collapse;
+}
+
+.courier-recipient-verification-table th,
+.courier-recipient-verification-table td {
+    padding: 0.75rem;
+    border-bottom: 1px solid var(--border-color, #e2e8f0);
+    text-align: left;
+    vertical-align: middle;
+}
+
+.courier-recipient-verification-table th {
+    color: var(--text-secondary, #64748b);
+    font-size: 0.8rem;
+    font-weight: 600;
+    text-transform: uppercase;
+}
+
+.courier-recipient-verification-table td small {
+    display: block;
+    margin-top: 0.25rem;
+    color: var(--text-secondary, #64748b);
+}
+
+.courier-recipient-code {
+    font-family: monospace;
+    white-space: nowrap;
+}
+
+.courier-recipient-empty {
+    padding: 2rem !important;
+    text-align: center !important;
+    color: var(--text-secondary, #64748b);
+}
+
+.courier-recipient-actions,
+.courier-recipient-confirm-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.courier-recipient-confirm {
+    padding: 0.5rem;
+}
+
+.courier-recipient-confirm-assets {
+    display: grid;
+    gap: 0.4rem;
+    padding: 0.8rem;
+    margin-bottom: 1rem;
+    background: var(--background-secondary, #f8fafc);
+    border-radius: 0.5rem;
+}
+
+.courier-recipient-confirm-actions {
+    justify-content: flex-end;
+}

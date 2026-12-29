@@ -1,6 +1,8 @@
 import { useState, useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Truck, Eye, Edit, Trash2, CheckCircle, XCircle, Plus, RefreshCw, AlertCircle } from 'lucide-react';
+import { Truck, Eye, Edit, Trash2, CheckCircle, XCircle, Plus, RefreshCw, AlertCircle, FileDown } from 'lucide-react';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import api from '../../services/api';
 import Pagination from '../../components/Pagination/Pagination';
 import DateInput from '../../components/DateInput';
@@ -36,6 +38,7 @@ const CourierPage = () => {
     // Filters
     const [search, setSearch]                   = useState('');
     const [courierToFilter, setCourierToFilter] = useState('');
+    const [assetTypeFilter, setAssetTypeFilter] = useState('');
     const [approvalStatusFilter, setApprovalStatusFilter] = useState('');
     const [courierStatusFilter, setCourierStatusFilter]   = useState('');
     const [dateFrom, setDateFrom]               = useState('');
@@ -62,31 +65,38 @@ const CourierPage = () => {
     const [deleteTarget, setDeleteTarget]       = useState(null);
 
     const [processing, setProcessing]           = useState(false);
+    const [exporting, setExporting] = useState(false);
+    const [exportNotice, setExportNotice] = useState('');
 
     // --------------------------------------------------
     // FETCH DATA
     // --------------------------------------------------
+    const buildRequestParams = useCallback((targetPage, targetPageSize) => {
+        const params = new URLSearchParams();
+        if (search) params.append('search', search);
+        if (courierToFilter) params.append('courier_to_person', courierToFilter);
+        if (assetTypeFilter) params.append('asset_type', assetTypeFilter);
+
+        if (activeTab === 'pending') {
+            params.append('approval_status', 'Pending Approval');
+        } else if (activeTab === 'activate_later') {
+            params.append('activate_later', '1');
+        } else if (approvalStatusFilter) {
+            params.append('approval_status', approvalStatusFilter);
+        }
+
+        if (courierStatusFilter) params.append('courier_status', courierStatusFilter);
+        if (dateFrom) params.append('date_from', dateFrom);
+        if (dateTo) params.append('date_to', dateTo);
+        params.append('page', targetPage);
+        params.append('page_size', targetPageSize);
+        return params;
+    }, [search, courierToFilter, assetTypeFilter, activeTab, approvalStatusFilter, courierStatusFilter, dateFrom, dateTo]);
+
     const fetchRequests = useCallback(async () => {
         setLoading(true);
         try {
-            const params = new URLSearchParams();
-            if (search) params.append('search', search);
-            if (courierToFilter) params.append('courier_to_person', courierToFilter);
-            
-            if (activeTab === 'pending') {
-                params.append('approval_status', 'Pending Approval');
-            } else if (activeTab === 'activate_later') {
-                params.append('activate_later', '1');
-            } else if (approvalStatusFilter) {
-                params.append('approval_status', approvalStatusFilter);
-            }
-
-            if (courierStatusFilter) params.append('courier_status', courierStatusFilter);
-            if (dateFrom) params.append('date_from', dateFrom);
-            if (dateTo) params.append('date_to', dateTo);
-            params.append('page', page);
-            params.append('page_size', pageSize);
-
+            const params = buildRequestParams(page, pageSize);
             const res = await api.get(`/courier/list.php?${params.toString()}`, { skipGlobalError: true });
             if (res.data?.success) {
                 setRequests(res.data.data?.requests || []);
@@ -107,7 +117,7 @@ const CourierPage = () => {
         } finally {
             setLoading(false);
         }
-    }, [search, courierToFilter, activeTab, approvalStatusFilter, courierStatusFilter, dateFrom, dateTo, page, pageSize]);
+    }, [buildRequestParams, page, pageSize]);
 
     useEffect(() => {
         if (approvalPermissionResolved && !canApprove && activeTab === 'pending') {
@@ -231,10 +241,114 @@ const CourierPage = () => {
     const resetFilters = () => {
         updateFilter(setSearch, '');
         updateFilter(setCourierToFilter, '');
+        updateFilter(setAssetTypeFilter, '');
         updateFilter(setApprovalStatusFilter, '');
         updateFilter(setCourierStatusFilter, '');
         updateFilter(setDateFrom, '');
         updateFilter(setDateTo, '');
+    };
+
+    const exportCourierPdf = async () => {
+        if (dateFrom && dateTo && dateFrom > dateTo) {
+            setExportNotice('Courier From Date must be on or before Courier To Date.');
+            return;
+        }
+        setExporting(true);
+        setExportNotice('');
+        try {
+            const records = [];
+            let targetPage = 1;
+            let totalPages = 1;
+            do {
+                const params = buildRequestParams(targetPage, 100);
+                const response = await api.get(`/courier/list.php?${params.toString()}`, { skipGlobalError: true });
+                if (!response.data?.success) {
+                    throw new Error(response.data?.message || 'Unable to load courier report records.');
+                }
+                const data = response.data.data || {};
+                records.push(...(Array.isArray(data.requests) ? data.requests : []));
+                totalPages = Math.max(1, Number(data.pagination?.total_pages) || 1);
+                targetPage += 1;
+            } while (targetPage <= totalPages);
+
+            if (records.length === 0) {
+                setExportNotice('No courier records match the selected filters.');
+                return;
+            }
+
+            const headers = [
+                'S.No',
+                'Request ID',
+                'Courier Date',
+                'Recipient Type',
+                'Recipient Name',
+                'Asset Type',
+                'Device Model',
+                'Device IMEI',
+                'SIM Type',
+                'SIM Number',
+                'Courier Status',
+                'Approval / Verification',
+                'Courier Via',
+                'Tracking ID'
+            ];
+            const body = records.map((record, index) => [
+                index + 1,
+                record.request_code || '',
+                record.courier_date ? formatDate(record.courier_date) : '-',
+                record.courier_to_person || '-',
+                record.recipient_name || record.dealer_name || record.technician_name || record.customer_name || '-',
+                getAssetTypeDisplay(record),
+                record.device_model || '-',
+                record.imei_no || '-',
+                record.sim_type || '-',
+                record.sim_no || '-',
+                record.courier_status || 'Pending',
+                record.recipient_verification_status || record.approval_status || '-',
+                record.courier_send_via || '-',
+                record.tracking_id || '-'
+            ]);
+            const now = new Date();
+            const fileDate = [
+                now.getFullYear(),
+                String(now.getMonth() + 1).padStart(2, '0'),
+                String(now.getDate()).padStart(2, '0')
+            ].join('');
+            const doc = new jsPDF({ orientation: 'landscape', format: 'a3' });
+            doc.setFontSize(14);
+            doc.text('Courier Report', 14, 11);
+            doc.setFontSize(7);
+            const filterSummary = [
+                `Courier Date: ${dateFrom ? formatDate(dateFrom) : 'Any'} to ${dateTo ? formatDate(dateTo) : 'Any'}`,
+                `Recipient: ${courierToFilter || 'All'}`,
+                `Search: ${search || 'All'}`,
+                `Asset: ${assetTypeFilter || 'All'}`,
+                `Courier Status: ${courierStatusFilter || 'All'}`,
+                `Approval Status: ${activeTab === 'pending' ? 'Pending Approval' : approvalStatusFilter || 'All'}`
+            ].join(' | ');
+            const filterLines = doc.splitTextToSize(filterSummary, doc.internal.pageSize.getWidth() - 28);
+            doc.text(filterLines, 14, 16);
+            doc.text(`Generated: ${now.toLocaleString()} | Records: ${records.length}`, 14, 17 + filterLines.length * 3);
+            autoTable(doc, {
+                head: [headers],
+                body,
+                startY: 22 + filterLines.length * 3,
+                showHead: 'everyPage',
+                styles: { fontSize: 6, cellPadding: 1.5, overflow: 'linebreak' },
+                headStyles: { fillColor: [37, 99, 235] },
+                margin: { left: 10, right: 10 },
+                didDrawPage: () => {
+                    doc.setFontSize(8);
+                    doc.text(`Page ${doc.getNumberOfPages()}`, doc.internal.pageSize.getWidth() - 20, doc.internal.pageSize.getHeight() - 7);
+                }
+            });
+            doc.save(`Courier_Report_${fileDate}.pdf`);
+            setExportNotice(`Exported ${records.length} courier records to PDF.`);
+        } catch (error) {
+            showGlobalError(error.response?.data?.message || error.message || 'Failed to export courier report.');
+        } finally {
+            setExporting(false);
+        }
     };
 
     // Helper to determine and format asset type display (DEVICE, SIM, BOTH)
@@ -269,6 +383,14 @@ const CourierPage = () => {
                 <div className="header-actions">
                     <button
                         className="btn btn-outline"
+                        onClick={exportCourierPdf}
+                        disabled={exporting}
+                        title="Download a PDF report using the selected filters"
+                    >
+                        <FileDown size={16} /> {exporting ? 'Preparing PDF...' : 'Download PDF'}
+                    </button>
+                    <button
+                        className="btn btn-outline"
                         onClick={fetchRequests}
                         title="Refresh"
                     >
@@ -285,6 +407,7 @@ const CourierPage = () => {
                     )}
                 </div>
             </div>
+            {exportNotice && <div className="alert alert-info" role="status">{exportNotice}</div>}
 
             {/* Navigation Tabs */}
             <div className="tabs-container">
@@ -323,15 +446,15 @@ const CourierPage = () => {
             <div className="card courier-filter-card">
                 <div className="courier-filter-section">
                     
-                    {/* ROW 1: [ Search ] [ Courier To ] [ Approval Status ] */}
+                    {/* ROW 1: [ Recipient Search ] [ Recipient Type ] [ Asset Type ] */}
                     <div className="courier-filter-row">
                         {/* Search */}
                         <div className="courier-filter-col">
-                            <label className="courier-filter-label">Search</label>
+                            <label className="courier-filter-label">Recipient / Asset Search</label>
                             <input
                                 type="text"
                                 className="courier-filter-control"
-                                placeholder="Search dealer, technician, IMEI, SIM, tracking ID..."
+                                placeholder="Search dealer, technician, customer, IMEI, SIM, tracking ID..."
                                 value={search}
                                 onChange={(e) => updateFilter(setSearch, e.target.value)}
                             />
@@ -339,7 +462,7 @@ const CourierPage = () => {
 
                         {/* Courier To Filter */}
                         <div className="courier-filter-col">
-                            <label className="courier-filter-label">Courier To</label>
+                            <label className="courier-filter-label">Recipient Type</label>
                             <select
                                 className="courier-filter-control"
                                 value={courierToFilter}
@@ -352,25 +475,19 @@ const CourierPage = () => {
                             </select>
                         </div>
 
-                        {/* Approval Status Filter */}
+                        {/* Asset Type Filter */}
                         <div className="courier-filter-col">
-                            {activeTab === 'all' ? (
-                                <>
-                                    <label className="courier-filter-label">Approval Status</label>
-                                    <select
-                                        className="courier-filter-control"
-                                        value={approvalStatusFilter}
-                                        onChange={(e) => updateFilter(setApprovalStatusFilter, e.target.value)}
-                                    >
-                                        <option value="">All Approval Statuses</option>
-                                        {canApprove && <option value="Pending Approval">Pending Approval</option>}
-                                        <option value="Approved">Approved</option>
-                                        <option value="Rejected">Rejected</option>
-                                    </select>
-                                </>
-                            ) : (
-                                <div className="courier-filter-col-placeholder" aria-hidden="true" />
-                            )}
+                            <label className="courier-filter-label">Asset Type</label>
+                            <select
+                                className="courier-filter-control"
+                                value={assetTypeFilter}
+                                onChange={(e) => updateFilter(setAssetTypeFilter, e.target.value)}
+                            >
+                                <option value="">All Asset Types</option>
+                                <option value="device">Device Only</option>
+                                <option value="sim">SIM Only</option>
+                                <option value="both">Both</option>
+                            </select>
                         </div>
                     </div>
 
@@ -412,15 +529,37 @@ const CourierPage = () => {
                         </div>
                     </div>
 
-                    {/* ROW 3: [ Reset Filters ] */}
-                    <div className="courier-filter-row-reset" style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                        <button
-                            type="button"
-                            className="courier-filter-reset-btn"
-                            onClick={resetFilters}
-                        >
-                            Reset Filters
-                        </button>
+                    {/* ROW 3: [ Approval Status ] [ Reset Filters ] */}
+                    <div className="courier-filter-row">
+                        <div className="courier-filter-col">
+                            {activeTab === 'all' ? (
+                                <>
+                                    <label className="courier-filter-label">Approval Status</label>
+                                    <select
+                                        className="courier-filter-control"
+                                        value={approvalStatusFilter}
+                                        onChange={(e) => updateFilter(setApprovalStatusFilter, e.target.value)}
+                                    >
+                                        <option value="">All Approval Statuses</option>
+                                        {canApprove && <option value="Pending Approval">Pending Approval</option>}
+                                        <option value="Approved">Approved</option>
+                                        <option value="Rejected">Rejected</option>
+                                    </select>
+                                </>
+                            ) : (
+                                <div className="courier-filter-col-placeholder" aria-hidden="true" />
+                            )}
+                        </div>
+                        <div className="courier-filter-col-placeholder" aria-hidden="true" />
+                        <div className="courier-filter-row-reset" style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                            <button
+                                type="button"
+                                className="courier-filter-reset-btn"
+                                onClick={resetFilters}
+                            >
+                                Reset Filters
+                            </button>
+                        </div>
                     </div>
 
                 </div>
@@ -536,11 +675,15 @@ const CourierPage = () => {
                                                 row.approval_status === 'Rejected' ? 'badge-danger' :
                                                 'badge-warning'
                                             }`}>
-                                                {row.activate_later
-                                                    ? 'Activate Later'
-                                                    : (row.requires_customer_verification && row.approval_status === 'Pending Approval'
-                                                    ? 'Pending Verification'
-                                                    : (row.approval_status || 'Pending Approval'))}
+                                                {row.recipient_verification_status === 'Pending'
+                                                    ? 'Awaiting Recipient Verification'
+                                                    : row.recipient_verification_status === 'Rejected'
+                                                        ? 'Recipient Verification Rejected'
+                                                        : row.activate_later
+                                                            ? 'Activate Later'
+                                                            : (row.requires_customer_verification && row.approval_status === 'Pending Approval'
+                                                                ? 'Pending Verification'
+                                                                : (row.approval_status || 'Pending Approval'))}
                                             </span>
                                         </td>
                                         <td className="col-requested-by">
@@ -626,7 +769,7 @@ const CourierPage = () => {
                                                         <Edit size={16} />
                                                     </button>
                                                 )}
-                                                {!row.activate_later && (row.approval_status === 'Approved' ? canEdit || canApprove : canEdit) && !(
+                                                {!row.activate_later && !['Pending', 'Rejected'].includes(row.recipient_verification_status) && (row.approval_status === 'Approved' ? canEdit || canApprove : canEdit) && !(
                                                     row.requires_customer_verification && row.approval_status === 'Rejected'
                                                 ) && (
                                                     <button
@@ -642,7 +785,7 @@ const CourierPage = () => {
                                                 )}
 
                                                 {/* Delete Icon */}
-                                                {canDelete && (
+                                                {canDelete && row.recipient_verification_status !== 'Pending' && (
                                                     <button
                                                         type="button"
                                                         className="courier-action-btn delete"
@@ -969,6 +1112,8 @@ const CourierPage = () => {
                         { label: 'Courier Status', key: 'courier_status' },
                         { label: 'Courier Reason', key: 'courier_reason' },
                         { label: 'Approval Status', key: 'approval_status' },
+                        { label: 'Recipient Verification Status', key: 'recipient_verification_status' },
+                        { label: 'Recipient Verified At', key: 'recipient_verified_at', format: formatDate },
                         { label: 'Requested By', key: 'requested_by_name' },
                         { label: 'Date & Time Created', key: 'created_at', format: formatDate },
                         { label: 'Notes', key: 'notes' }
@@ -992,7 +1137,9 @@ const CourierPage = () => {
                             Are you sure you want to approve Courier Request <strong>{approveTarget.request_code}</strong> for {approveTarget.is_new_customer ? 'NEW CUSTOMER' : (approveTarget.courier_to_person || 'Dealer')} <strong>{approveTarget.recipient_name || approveTarget.dealer_name || approveTarget.technician_name}</strong>?
                         </p>
                         <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '1.5rem' }}>
-                            {approveTarget.is_new_customer
+                            {approveTarget.courier_to_person === 'Dealer' || approveTarget.courier_to_person === 'Technician'
+                                ? `This approves the shipment only. The reserved Device (${approveTarget.imei_no || 'N/A'}) / SIM (${approveTarget.sim_no || 'N/A'}) will be allocated to the ${approveTarget.courier_to_person} only after it is marked Reached and recipient verification is approved.`
+                                : approveTarget.is_new_customer
                                 ? `Approving will create the customer record (${approveTarget.recipient_name}), link their vehicle/installation/payment details, finalize the Device (${approveTarget.imei_no || 'N/A'}) / SIM (${approveTarget.sim_no || 'N/A'}) allocation, and approve this courier request.`
                                 : `Approving will permanently allocate the reserved Device (${approveTarget.imei_no || 'N/A'}) / SIM (${approveTarget.sim_no || 'N/A'}) to the selected ${approveTarget.courier_to_person || 'Dealer'} and update their stock count.`}
                         </p>

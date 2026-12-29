@@ -24,6 +24,11 @@ $pageSize = min(100, max(1, (int) ($_GET['page_size'] ?? 10)));
 $locationFilter = trim((string) ($_GET['location'] ?? ''));
 $locationSql = $locationFilter === '' ? '' : ' AND cf.location LIKE ?';
 $locationLike = '%' . $locationFilter . '%';
+$customerSearch = trim((string) ($_GET['search'] ?? ''));
+$customerSearchSql = $customerSearch === ''
+    ? ''
+    : ' AND (cf.username LIKE ? OR cf.customer_number LIKE ? OR l.lead_name LIKE ? OR l.mobile_no LIKE ?)';
+$customerSearchLike = '%' . $customerSearch . '%';
 $countStmt = $conn->prepare(
     "SELECT COUNT(*) AS total
      FROM crm_lead_closure_forms cf
@@ -33,15 +38,32 @@ $countStmt = $conn->prepare(
      LEFT JOIN platforms p ON p.id = cf.platform_id
      LEFT JOIN users submitter ON submitter.id = cf.submitted_by_user_id
      LEFT JOIN users assignee ON assignee.id = l.assigned_user_id
-     WHERE cf.submission_status = 'Pending Approval'{$locationSql}"
+     WHERE cf.submission_status = 'Pending Approval'{$locationSql}{$customerSearchSql}"
 );
 if (!$countStmt) {
     $error = $conn->error;
     $conn->close();
     sendResponse(false, 'Unable to prepare closure approval count: ' . $error, [], [], 500);
 }
-if ($locationFilter !== '') {
+if ($locationFilter !== '' && $customerSearch !== '') {
+    $countStmt->bind_param(
+        'sssss',
+        $locationLike,
+        $customerSearchLike,
+        $customerSearchLike,
+        $customerSearchLike,
+        $customerSearchLike
+    );
+} elseif ($locationFilter !== '') {
     $countStmt->bind_param('s', $locationLike);
+} elseif ($customerSearch !== '') {
+    $countStmt->bind_param(
+        'ssss',
+        $customerSearchLike,
+        $customerSearchLike,
+        $customerSearchLike,
+        $customerSearchLike
+    );
 }
 if (!$countStmt->execute()) {
     $error = $countStmt->error;
@@ -72,7 +94,7 @@ while ($locationRow = $locationResult->fetch_assoc()) {
 $sql =
     "SELECT cf.id, cf.lead_id, cf.platform_id, cf.customer_number, cf.username,
             cf.vehicle_type, cf.vehicle_number, cf.commitment_date,
-            cf.location, cf.pincode, cf.device_type, cf.device_count,
+            cf.location, cf.pincode, cf.device_type, cf.validity_months, cf.device_count,
             cf.amount, cf.amount_status, cf.amount_paid,
             cf.installation_person_type, cf.installation_person_id,
             cf.installation_person_user_id, cf.installation_assigned_at,
@@ -90,7 +112,7 @@ $sql =
      LEFT JOIN platforms p ON p.id = cf.platform_id
      LEFT JOIN users submitter ON submitter.id = cf.submitted_by_user_id
      LEFT JOIN users assignee ON assignee.id = l.assigned_user_id
-     WHERE cf.submission_status = 'Pending Approval'{$locationSql}
+     WHERE cf.submission_status = 'Pending Approval'{$locationSql}{$customerSearchSql}
      ORDER BY cf.submitted_at ASC, cf.id ASC
      LIMIT ? OFFSET ?";
 $stmt = $conn->prepare($sql);
@@ -99,9 +121,30 @@ if (!$stmt) {
     $conn->close();
     sendResponse(false, 'Unable to load approval queue: ' . $error, [], [], 500);
 }
-$bindOk = $locationFilter !== ''
-    ? $stmt->bind_param('sii', $locationLike, $pageSize, $offset)
-    : $stmt->bind_param('ii', $pageSize, $offset);
+$bindOk = $locationFilter !== '' && $customerSearch !== ''
+    ? $stmt->bind_param(
+        'sssssii',
+        $locationLike,
+        $customerSearchLike,
+        $customerSearchLike,
+        $customerSearchLike,
+        $customerSearchLike,
+        $pageSize,
+        $offset
+    )
+    : ($locationFilter !== ''
+        ? $stmt->bind_param('sii', $locationLike, $pageSize, $offset)
+        : ($customerSearch !== ''
+            ? $stmt->bind_param(
+                'ssssii',
+                $customerSearchLike,
+                $customerSearchLike,
+                $customerSearchLike,
+                $customerSearchLike,
+                $pageSize,
+                $offset
+            )
+            : $stmt->bind_param('ii', $pageSize, $offset)));
 if (!$bindOk) {
     $error = $stmt->error;
     $stmt->close();

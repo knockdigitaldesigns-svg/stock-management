@@ -2,6 +2,111 @@
 
 require_once __DIR__ . '/common.php';
 
+function crmClosureLoadAvailableInstallerStock($conn, string $ownerType, int $ownerId): array
+{
+    $availableDevices = [];
+    $availableSims = [];
+    $deviceStmt = $conn->prepare(
+        "SELECT d.id, d.imei_no, dt.device_type
+         FROM devices d
+         INNER JOIN stock_allocations sa ON sa.id = (
+             SELECT sa_latest.id
+             FROM stock_allocations sa_latest
+             WHERE sa_latest.device_id = d.id
+             ORDER BY sa_latest.created_at DESC, sa_latest.id DESC
+             LIMIT 1
+         )
+         LEFT JOIN device_types dt ON dt.id = d.device_model_id
+         WHERE sa.owner_type = ? AND sa.owner_id = ?
+           AND LOWER(COALESCE(d.status, '')) = 'allocated'
+           AND d.deleted_at IS NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM stock_transactions st
+               WHERE st.device_id = d.id AND st.transaction_type = 'USE'
+           )
+           AND NOT EXISTS (
+               SELECT 1 FROM customer_vehicle_details cvd
+               WHERE cvd.device_id = d.id
+                  OR BINARY cvd.imei_no = BINARY d.imei_no
+           )
+           AND NOT EXISTS (
+               SELECT 1 FROM crm_closure_installation_devices cid
+               WHERE cid.device_id = d.id
+                  OR BINARY cid.imei_no = BINARY d.imei_no
+           )
+         ORDER BY d.imei_no ASC"
+    );
+    if (!$deviceStmt) {
+        throw new RuntimeException('Unable to prepare available device stock lookup: ' . $conn->error);
+    }
+    $deviceStmt->bind_param('si', $ownerType, $ownerId);
+    if (!$deviceStmt->execute()) {
+        $error = $deviceStmt->error;
+        $deviceStmt->close();
+        throw new RuntimeException('Unable to load available device stock: ' . $error);
+    }
+    $deviceResult = $deviceStmt->get_result();
+    while ($option = $deviceResult->fetch_assoc()) {
+        $availableDevices[] = [
+            'id' => (int) $option['id'],
+            'imei_no' => (string) $option['imei_no'],
+            'device_type' => (string) ($option['device_type'] ?? '')
+        ];
+    }
+    $deviceStmt->close();
+
+    $simStmt = $conn->prepare(
+        "SELECT s.id, s.sim_no
+         FROM sims s
+         INNER JOIN stock_allocations sa ON sa.id = (
+             SELECT sa_latest.id
+             FROM stock_allocations sa_latest
+             WHERE sa_latest.sim_id = s.id
+             ORDER BY sa_latest.created_at DESC, sa_latest.id DESC
+             LIMIT 1
+         )
+         WHERE sa.owner_type = ? AND sa.owner_id = ?
+           AND LOWER(COALESCE(s.status, '')) = 'allocated'
+           AND s.deleted_at IS NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM stock_transactions st
+               WHERE st.sim_id = s.id AND st.transaction_type = 'USE'
+           )
+           AND NOT EXISTS (
+               SELECT 1 FROM customer_vehicle_details cvd
+               WHERE cvd.sim_id_1 = s.id OR cvd.sim_id_2 = s.id
+                  OR BINARY cvd.sim_no_1 = BINARY s.sim_no
+                  OR BINARY cvd.sim_no_2 = BINARY s.sim_no
+           )
+           AND NOT EXISTS (
+               SELECT 1 FROM crm_closure_installation_devices cid
+               WHERE cid.sim_id_1 = s.id OR cid.sim_id_2 = s.id
+                  OR BINARY cid.sim_no_1 = BINARY s.sim_no
+                  OR BINARY cid.sim_no_2 = BINARY s.sim_no
+           )
+         ORDER BY s.sim_no ASC"
+    );
+    if (!$simStmt) {
+        throw new RuntimeException('Unable to prepare available SIM stock lookup: ' . $conn->error);
+    }
+    $simStmt->bind_param('si', $ownerType, $ownerId);
+    if (!$simStmt->execute()) {
+        $error = $simStmt->error;
+        $simStmt->close();
+        throw new RuntimeException('Unable to load available SIM stock: ' . $error);
+    }
+    $simResult = $simStmt->get_result();
+    while ($option = $simResult->fetch_assoc()) {
+        $availableSims[] = [
+            'id' => (int) $option['id'],
+            'sim_no' => (string) $option['sim_no']
+        ];
+    }
+    $simStmt->close();
+
+    return ['devices' => $availableDevices, 'sims' => $availableSims];
+}
+
 handlePreflight();
 
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
@@ -44,7 +149,14 @@ if (!$roleStmt->execute()) {
 $viewerRole = (string) ($roleStmt->get_result()->fetch_assoc()['role_name'] ?? '');
 $roleStmt->close();
 $isSuperAdmin = isSuperAdminUser(null, $viewerRole);
-$installerFilter = $isSuperAdmin ? '' : ' AND cf.installation_person_user_id = ?';
+$installerFilter = $isSuperAdmin
+    ? ''
+    : ' AND (cf.installation_person_user_id = ? OR EXISTS (
+          SELECT 1
+          FROM crm_closure_installation_devices assigned_item
+          WHERE assigned_item.closure_id = cf.id
+            AND assigned_item.installation_person_user_id = ?
+      ))';
 
 $page = max(1, (int) ($_GET['page'] ?? 1));
 $pageSize = min(100, max(1, (int) ($_GET['page_size'] ?? 10)));
@@ -53,7 +165,7 @@ $countStmt = $conn->prepare(
      FROM crm_lead_closure_forms cf
      INNER JOIN crm_leads l ON l.id = cf.lead_id
      WHERE cf.submission_status IN ('Approved', 'Installation In Progress', 'Installation Completed', 'Customer Handoff Completed')
-       AND cf.installation_person_user_id IS NOT NULL" . $installerFilter
+       " . $installerFilter
 );
 if (!$countStmt) {
     $error = $conn->error;
@@ -61,7 +173,7 @@ if (!$countStmt) {
     sendResponse(false, 'Unable to prepare assigned installation count: ' . $error, [], [], 500);
 }
 if (!$isSuperAdmin) {
-    $countStmt->bind_param('i', $userId);
+    $countStmt->bind_param('ii', $userId, $userId);
 }
 if (!$countStmt->execute()) {
     $error = $countStmt->error;
@@ -77,7 +189,7 @@ $stmt = $conn->prepare(
     "SELECT cf.id AS closure_id, cf.lead_id, cf.platform_id, cf.customer_id,
             cf.customer_number, cf.username, cf.vehicle_type, cf.vehicle_number,
             cf.commitment_date, cf.location, cf.pincode, cf.device_type,
-            cf.device_count, cf.amount, cf.amount_status, cf.amount_paid,
+            cf.validity_months, cf.device_count, cf.amount, cf.amount_status, cf.amount_paid,
             cf.installation_person_type, cf.installation_person_id,
             cf.installation_assigned_at, cf.installation_priority, cf.installation_due_at,
             cf.submission_status,
@@ -110,7 +222,7 @@ $stmt = $conn->prepare(
      LEFT JOIN users closure_submitter ON closure_submitter.id = cf.submitted_by_user_id
      LEFT JOIN users lead_owner ON lead_owner.id = l.assigned_user_id
      WHERE cf.submission_status IN ('Approved', 'Installation In Progress', 'Installation Completed', 'Customer Handoff Completed')
-       AND cf.installation_person_user_id IS NOT NULL" . $installerFilter . "
+       " . $installerFilter . "
      ORDER BY cf.installation_assigned_at DESC, cf.id DESC
      LIMIT ? OFFSET ?"
 );
@@ -122,7 +234,7 @@ if (!$stmt) {
 if ($isSuperAdmin) {
     $stmt->bind_param('ii', $pageSize, $offset);
 } else {
-    $stmt->bind_param('iii', $userId, $pageSize, $offset);
+    $stmt->bind_param('iiii', $userId, $userId, $pageSize, $offset);
 }
 if (!$stmt->execute()) {
     $error = $stmt->error;
@@ -140,22 +252,41 @@ while ($row = $result->fetch_assoc()) {
                 item.customer_id, customer.username AS customer_username,
                 customer.primary_mobile_no AS customer_primary_mobile_no,
                 item.installation_status, item.vehicle_number, item.sale_amount,
-                item.imei_no, item.sim_no_1, item.sim_no_2, item.validity_months,
+                item.imei_no, item.sim_no_1, item.sim_no_2,
+                COALESCE(NULLIF(item.validity_months, 0), NULLIF(cf.validity_months, 0)) AS validity_months,
                 item.installation_datetime, item.installation_remarks,
                 item.completion_evidence, item.installation_verified,
                 item.verification_submission_id, item.verification_status,
                 item.verification_rejection_reason,
+                item.technician_rejection_status, item.technician_rejection_note,
+                item.technician_rejected_at,
+                item.installation_person_type AS device_installation_person_type,
+                item.installation_person_id AS device_installation_person_id,
+                item.installation_person_user_id AS device_installation_person_user_id,
+                COALESCE(NULLIF(TRIM(device_technician.technician_name), \'\'),
+                         NULLIF(TRIM(device_dealer.dealer_name), \'\')) AS device_installation_person_name,
                 item.customer_vehicle_id, item.customer_installation_id, item.device_id,
                 payment.total_amount, payment.amount_paid, payment.amount_pending,
                 payment.payment_status, payment.payment_mode, payment.transaction_id,
                 vehicle_type.vehicle_type, device_type.device_type
          FROM crm_closure_installation_devices item
+         INNER JOIN crm_lead_closure_forms cf ON cf.id = item.closure_id
          LEFT JOIN customers customer ON customer.id = item.customer_id
          LEFT JOIN customer_payments payment ON payment.vehicle_id = item.customer_vehicle_id
          LEFT JOIN vehicle_types vehicle_type ON vehicle_type.id = item.vehicle_type_id
          LEFT JOIN device_types device_type ON device_type.id = item.device_model_id
-         WHERE item.closure_id = ?
-         ORDER BY item.device_sequence ASC'
+         LEFT JOIN technicians device_technician
+           ON COALESCE(item.installation_person_type, cf.installation_person_type) = \'Technician\'
+          AND device_technician.id = COALESCE(item.installation_person_id, cf.installation_person_id)
+         LEFT JOIN dealers device_dealer
+           ON COALESCE(item.installation_person_type, cf.installation_person_type)
+                IN (\'Onsite Dealer\', \'Offsite Dealer\')
+          AND device_dealer.id = COALESCE(item.installation_person_id, cf.installation_person_id)
+         WHERE item.closure_id = ?' . ($isSuperAdmin
+            ? ''
+            : " AND COALESCE(item.installation_person_user_id, cf.installation_person_user_id) = ?
+                 AND COALESCE(item.technician_rejection_status, 'Not Rejected') <> 'Rejected'") . "
+         ORDER BY item.device_sequence ASC"
     );
     if (!$deviceStmt) {
         $error = $conn->error;
@@ -164,7 +295,11 @@ while ($row = $result->fetch_assoc()) {
         sendResponse(false, 'Unable to prepare per-device installation list: ' . $error, [], [], 500);
     }
     $closureId = (int) $row['closure_id'];
-    $deviceStmt->bind_param('i', $closureId);
+    if ($isSuperAdmin) {
+        $deviceStmt->bind_param('i', $closureId);
+    } else {
+        $deviceStmt->bind_param('ii', $closureId, $userId);
+    }
     if (!$deviceStmt->execute()) {
         $error = $deviceStmt->error;
         $deviceStmt->close();
@@ -187,9 +322,157 @@ while ($row = $result->fetch_assoc()) {
         ) {
             $device['vehicle_number'] = $submittedVehicleNumbers[$deviceSequence - 1];
         }
+        if (empty($device['device_installation_person_name'])) {
+            $device['device_installation_person_name'] = $row['installation_person_name'];
+        }
         $devices[] = $device;
     }
     $deviceStmt->close();
+    if (!$isSuperAdmin && isset($devices[0]['device_installation_person_name'])) {
+        $row['installation_person_name'] = $devices[0]['device_installation_person_name'];
+    }
+
+    $availableDevices = [];
+    $availableSims = [];
+    if (!$isSuperAdmin &&
+        in_array((string) $row['installation_person_type'], ['Technician', 'Onsite Dealer', 'Offsite Dealer'], true)) {
+        $ownerType = $row['installation_person_type'] === 'Technician' ? 'technician' : 'dealer';
+        $ownerId = (int) $row['installation_person_id'];
+
+        $deviceOptionsStmt = $conn->prepare(
+            "SELECT d.id, d.imei_no, dt.device_type
+             FROM devices d
+             INNER JOIN stock_allocations sa ON sa.id = (
+                 SELECT sa_latest.id
+                 FROM stock_allocations sa_latest
+                 WHERE sa_latest.device_id = d.id
+                 ORDER BY sa_latest.created_at DESC, sa_latest.id DESC
+                 LIMIT 1
+             )
+             LEFT JOIN device_types dt ON dt.id = d.device_model_id
+             WHERE sa.owner_type = ? AND sa.owner_id = ?
+               AND LOWER(COALESCE(d.status, '')) = 'allocated'
+               AND d.deleted_at IS NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM stock_transactions st
+                   WHERE st.device_id = d.id AND st.transaction_type = 'USE'
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM customer_vehicle_details cvd
+                   WHERE cvd.device_id = d.id
+                      OR BINARY cvd.imei_no = BINARY d.imei_no
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM crm_closure_installation_devices cid
+                   WHERE cid.device_id = d.id
+                      OR BINARY cid.imei_no = BINARY d.imei_no
+               )
+             ORDER BY d.imei_no ASC"
+        );
+        if ($deviceOptionsStmt) {
+            $deviceOptionsStmt->bind_param('si', $ownerType, $ownerId);
+            if ($deviceOptionsStmt->execute()) {
+                $deviceOptionsResult = $deviceOptionsStmt->get_result();
+                while ($option = $deviceOptionsResult->fetch_assoc()) {
+                    $availableDevices[] = [
+                        'id' => (int) $option['id'],
+                        'imei_no' => (string) $option['imei_no'],
+                        'device_type' => (string) ($option['device_type'] ?? '')
+                    ];
+                }
+            }
+            $deviceOptionsStmt->close();
+        }
+
+        $simOptionsStmt = $conn->prepare(
+            "SELECT s.id, s.sim_no
+             FROM sims s
+             INNER JOIN stock_allocations sa ON sa.id = (
+                 SELECT sa_latest.id
+                 FROM stock_allocations sa_latest
+                 WHERE sa_latest.sim_id = s.id
+                 ORDER BY sa_latest.created_at DESC, sa_latest.id DESC
+                 LIMIT 1
+             )
+             WHERE sa.owner_type = ? AND sa.owner_id = ?
+               AND LOWER(COALESCE(s.status, '')) = 'allocated'
+               AND s.deleted_at IS NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM stock_transactions st
+                   WHERE st.sim_id = s.id AND st.transaction_type = 'USE'
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM customer_vehicle_details cvd
+                   WHERE cvd.sim_id_1 = s.id OR cvd.sim_id_2 = s.id
+                      OR BINARY cvd.sim_no_1 = BINARY s.sim_no
+                      OR BINARY cvd.sim_no_2 = BINARY s.sim_no
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM crm_closure_installation_devices cid
+                   WHERE cid.sim_id_1 = s.id OR cid.sim_id_2 = s.id
+                      OR BINARY cid.sim_no_1 = BINARY s.sim_no
+                      OR BINARY cid.sim_no_2 = BINARY s.sim_no
+               )
+             ORDER BY s.sim_no ASC"
+        );
+        if ($simOptionsStmt) {
+            $simOptionsStmt->bind_param('si', $ownerType, $ownerId);
+            if ($simOptionsStmt->execute()) {
+                $simOptionsResult = $simOptionsStmt->get_result();
+                while ($option = $simOptionsResult->fetch_assoc()) {
+                    $availableSims[] = [
+                        'id' => (int) $option['id'],
+                        'sim_no' => (string) $option['sim_no']
+                    ];
+                }
+            }
+            $simOptionsStmt->close();
+        }
+    }
+
+    if (!$isSuperAdmin) {
+        $inventoryByOwner = [];
+        foreach ($devices as $deviceIndex => $device) {
+            $personType = trim((string) ($device['device_installation_person_type'] ?? ''));
+            if ($personType === '') {
+                $personType = (string) $row['installation_person_type'];
+            }
+            $personId = (int) ($device['device_installation_person_id'] ?? 0);
+            if ($personId <= 0) {
+                $personId = (int) $row['installation_person_id'];
+            }
+            if (!in_array($personType, ['Technician', 'Onsite Dealer', 'Offsite Dealer'], true) || $personId <= 0) {
+                $devices[$deviceIndex]['available_devices'] = [];
+                $devices[$deviceIndex]['available_sims'] = [];
+                continue;
+            }
+
+            if (
+                $personType === (string) $row['installation_person_type'] &&
+                $personId === (int) $row['installation_person_id']
+            ) {
+                $inventory = ['devices' => $availableDevices, 'sims' => $availableSims];
+            } else {
+                $ownerType = $personType === 'Technician' ? 'technician' : 'dealer';
+                $ownerKey = $ownerType . ':' . $personId;
+                if (!isset($inventoryByOwner[$ownerKey])) {
+                    try {
+                        $inventoryByOwner[$ownerKey] =
+                            crmClosureLoadAvailableInstallerStock($conn, $ownerType, $personId);
+                    } catch (Throwable $e) {
+                        $stmt->close();
+                        $conn->close();
+                        sendResponse(false, $e->getMessage(), [], [], 500);
+                    }
+                }
+                $inventory = $inventoryByOwner[$ownerKey];
+            }
+            $devices[$deviceIndex]['available_devices'] = $inventory['devices'];
+            $devices[$deviceIndex]['available_sims'] = $inventory['sims'];
+            $devices[$deviceIndex]['assigned_person_type'] = $personType;
+            $devices[$deviceIndex]['assigned_person_id'] = $personId;
+        }
+    }
 
     if (count($devices) === 0) {
         $deviceCount = max(1, (int) $row['device_count']);
@@ -217,6 +500,9 @@ while ($row = $result->fetch_assoc()) {
                 'verification_submission_id' => null,
                 'verification_status' => $legacyDeviceCompleted ? 'Approved' : 'Not Submitted',
                 'verification_rejection_reason' => null,
+                'technician_rejection_status' => 'Not Rejected',
+                'technician_rejection_note' => null,
+                'technician_rejected_at' => null,
                 'customer_vehicle_id' => $legacyDeviceCompleted ? $row['customer_vehicle_id'] : null,
                 'customer_installation_id' => $legacyDeviceCompleted ? $row['customer_installation_id'] : null,
                 'device_id' => $legacyDeviceCompleted ? $row['device_id'] : null,
@@ -244,12 +530,24 @@ while ($row = $result->fetch_assoc()) {
         $devices,
         static fn (array $device): bool => $device['verification_status'] === 'Rejected'
     ));
+    $technicianRejectedCount = count(array_filter(
+        $devices,
+        static fn (array $device): bool => ($device['technician_rejection_status'] ?? 'Not Rejected') === 'Rejected'
+    ));
     $row['devices'] = $devices;
     $row['total_devices'] = count($devices);
     $row['installed_devices'] = $installedCount;
-    $row['pending_devices'] = count($devices) - $installedCount;
+    $row['pending_devices'] = count(array_filter(
+        $devices,
+        static fn (array $device): bool =>
+            $device['installation_status'] !== 'Completed' &&
+            ($device['technician_rejection_status'] ?? 'Not Rejected') !== 'Rejected'
+    ));
+    $row['technician_rejected_devices'] = $technicianRejectedCount;
     $row['pending_verification_devices'] = $pendingVerificationCount;
     $row['rejected_verification_devices'] = $rejectedVerificationCount;
+    $row['available_devices'] = $availableDevices;
+    $row['available_sims'] = $availableSims;
     $jobs[] = $row;
 }
 $stmt->close();
@@ -298,31 +596,12 @@ while ($row = $deviceTypeResult->fetch_assoc()) {
     $deviceTypes[] = $row;
 }
 
-$validities = [];
-$validityResult = $conn->query(
-    "SELECT id, months
-     FROM sim_validities
-     WHERE LOWER(COALESCE(status, 'active')) = 'active'
-     ORDER BY months ASC"
-);
-if (!$validityResult) {
-    $error = $conn->error;
-    $conn->close();
-    sendResponse(false, 'Unable to load active SIM validity options: ' . $error, [], [], 500);
-}
-while ($row = $validityResult->fetch_assoc()) {
-    $row['id'] = (int) $row['id'];
-    $row['months'] = (int) $row['months'];
-    $validities[] = $row;
-}
-
 $conn->close();
 
 sendResponse(true, 'Assigned installation jobs loaded successfully.', [
     'jobs' => $jobs,
     'vehicle_types' => $vehicleTypes,
     'device_types' => $deviceTypes,
-    'validities' => $validities,
     'is_superadmin' => $isSuperAdmin,
     'payment_modes' => getPaymentModes(null, true),
     'total' => $total,

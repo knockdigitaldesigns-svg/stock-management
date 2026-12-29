@@ -826,7 +826,13 @@ const RenewalsPage = () => {
                 const available = response.data?.data?.available !== false;
                 setPaymentEntries((current) => current.map((item, entryIndex) => (
                     entryIndex === index
-                        ? { ...item, lookup: null, lookup_error: available ? '' : 'Transaction ID is already in use.' }
+                        ? {
+                            ...item,
+                            lookup: null,
+                            lookup_error: available
+                                ? ''
+                                : response.data?.message || 'This transaction ID already exists. Select Existing Transaction to allocate its remaining balance.'
+                        }
                         : item
                 )));
                 return;

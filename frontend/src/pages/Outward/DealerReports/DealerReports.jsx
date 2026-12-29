@@ -11,9 +11,10 @@ import { fetchAllPaginatedRecords } from '../../../utils/fetchAllPaginatedRecord
 const tabs = [
     { key: 'dealer-sim', label: 'Dealer SIM Report', owner: 'Dealer', type: 'SIM' },
     { key: 'dealer-device', label: 'Dealer Device Report', owner: 'Dealer', type: 'Device' },
-    { key: 'technician-sim', label: 'Technician SIM Report', owner: 'Technician', type: 'SIM' },
-    { key: 'technician-device', label: 'Technician Device Report', owner: 'Technician', type: 'Device' }
+    { key: 'technician-assets', label: 'Technician SIM & Device Report', owner: 'Technician', type: 'Combined' }
 ];
+
+const simStatusOptions = ['Available', 'Active', 'Renewed', 'Expired', 'Safe Custody', 'Deactive'];
 
 const DealerReports = () => {
     const [activeTab, setActiveTab] = useState('dealer-sim');
@@ -30,7 +31,9 @@ const DealerReports = () => {
     const [pageSize, setPageSize] = useState(10);
     const [totalItems, setTotalItems] = useState(0);
     const currentTab = tabs.find((tab) => tab.key === activeTab) || tabs[0];
+    const isTechnicianAssets = activeTab === 'technician-assets';
     const isDealerSim = activeTab === 'dealer-sim';
+    const isSim = currentTab.type === 'SIM';
     const ownerKey = currentTab.owner === 'Dealer' ? 'dealers' : 'technicians';
     const nameKey = currentTab.owner === 'Dealer' ? 'dealer_name' : 'technician_name';
 
@@ -64,7 +67,9 @@ const DealerReports = () => {
     useEffect(() => {
         const isSim = currentTab.type === 'SIM';
         const isTechnician = currentTab.owner === 'Technician';
-        const endpoint = isTechnician
+        const endpoint = isTechnicianAssets
+            ? '/reports/technician_assets.php'
+            : isTechnician
             ? isSim
                 ? '/reports/sim_technician.php'
                 : '/reports/device_technician.php'
@@ -77,9 +82,11 @@ const DealerReports = () => {
             search: filters.search || '',
             date_from: filters.date_from || '',
             date_to: filters.date_to || '',
-            sim_type: isSim ? filters.simType || '' : '',
-            sim_validity: isSim ? (filters.simValidity || '').replace(/\D/g, '') : '',
+            sim_type: isSim || isTechnicianAssets ? filters.simType || '' : '',
+            sim_validity: isSim || isTechnicianAssets ? (filters.simValidity || '').replace(/\D/g, '') : '',
+            sim_status: isDealerSim ? filters.status || '' : '',
             device_model: isSim ? '' : filters.deviceModel || '',
+            asset: isTechnicianAssets ? filters.asset || '' : '',
             page,
             page_size: pageSize
         };
@@ -100,21 +107,25 @@ const DealerReports = () => {
                 setTotalItems(0);
             })
             .finally(() => setLoading(false));
-    }, [activeTab, selectedOwner, currentTab, filters, page, pageSize]);
+    }, [activeTab, selectedOwner, currentTab, isTechnicianAssets, isDealerSim, filters, page, pageSize]);
 
     const getReportParams = () => ({
         [currentTab.owner === 'Technician' ? 'technician_id' : 'dealer_id']: selectedOwner,
         search: filters.search || '',
         date_from: filters.date_from || '',
         date_to: filters.date_to || '',
-        sim_type: currentTab.type === 'SIM' ? filters.simType || '' : '',
-        sim_validity: currentTab.type === 'SIM' ? (filters.simValidity || '').replace(/\D/g, '') : '',
-        device_model: currentTab.type === 'SIM' ? '' : filters.deviceModel || ''
+        sim_type: isSim || isTechnicianAssets ? filters.simType || '' : '',
+        sim_validity: isSim || isTechnicianAssets ? (filters.simValidity || '').replace(/\D/g, '') : '',
+        sim_status: isDealerSim ? filters.status || '' : '',
+        device_model: isSim ? '' : filters.deviceModel || '',
+        asset: isTechnicianAssets ? filters.asset || '' : ''
     });
 
     const fetchAllReportRows = async () => {
         const isTechnician = currentTab.owner === 'Technician';
-        const endpoint = isTechnician
+        const endpoint = isTechnicianAssets
+            ? '/reports/technician_assets.php'
+            : isTechnician
             ? currentTab.type === 'SIM' ? '/reports/sim_technician.php' : '/reports/device_technician.php'
             : currentTab.type === 'SIM' ? '/reports/sim_dealer.php' : '/reports/device_dealer.php';
         const rows = [];
@@ -136,33 +147,48 @@ const DealerReports = () => {
         return rows;
     };
 
-    const exportRows = (rows) =>
-        rows.map((row) =>
-            currentTab.type === 'SIM'
-                ? {
-                      [`${currentTab.owner} Name`]: row[nameKey],
-                      'SIM No': row.sim_no,
-                      'SIM Type': row.sim_type || '-',
-                      'SIM Validity': row.sim_validity_months ? `${row.sim_validity_months} Months` : '-',
-                      'SIM Status': row.sim_status || '-',
-                      'SIM Purchase Date': row.sim_purchase_date,
-                      ...(isDealerSim ? {
-                          'SIM Given Date': row.sim_given_date,
-                          'SIM Activation Date': row.sim_activation_date,
-                          'SIM Expiry Date': row.sim_expiry_date
-                      } : {}),
-                      'Allocation Date': row.allocation_date,
-                      Notes: row.notes || '-'
-                  }
-                : {
-                      [`${currentTab.owner} Name`]: row[nameKey],
-                      Model: row.model_name,
-                      'IMEI No': row.imei_no,
-                      'Device Purchase Date': row.device_purchase_date,
-                      'Allocation Date': row.allocation_date,
-                      Notes: row.notes || '-'
-                  }
-        );
+    const exportRows = (rows) => rows.map((row) => {
+        if (isTechnicianAssets) {
+            return {
+                'Technician Name': row.technician_name,
+                Asset: row.item_type,
+                'Device Model': row.model_name || '-',
+                'IMEI No': row.imei_no || '-',
+                'SIM No': row.sim_no || '-',
+                'SIM Type': row.sim_type || '-',
+                'SIM Validity': row.sim_validity_months ? `${row.sim_validity_months} Months` : '-',
+                'SIM Status': row.sim_status || '-',
+                'Purchase Date': row.purchase_date,
+                'Allocation Date': row.allocation_date,
+                Notes: row.notes || '-'
+            };
+        }
+        if (currentTab.type === 'SIM') {
+            return {
+                [`${currentTab.owner} Name`]: row[nameKey],
+                'SIM No': row.sim_no,
+                'SIM Type': row.sim_type || '-',
+                'SIM Validity': row.sim_validity_months ? `${row.sim_validity_months} Months` : '-',
+                'SIM Status': row.sim_status || '-',
+                'SIM Purchase Date': row.sim_purchase_date,
+                ...(isDealerSim ? {
+                    'SIM Given Date': row.sim_given_date,
+                    'SIM Activation Date': row.sim_activation_date,
+                    'SIM Expiry Date': row.sim_expiry_date
+                } : {}),
+                'Allocation Date': row.allocation_date,
+                Notes: row.notes || '-'
+            };
+        }
+        return {
+            [`${currentTab.owner} Name`]: row[nameKey],
+            Model: row.model_name,
+            'IMEI No': row.imei_no,
+            'Device Purchase Date': row.device_purchase_date,
+            'Allocation Date': row.allocation_date,
+            Notes: row.notes || '-'
+        };
+    });
 
     const handleExportExcel = async () => {
         try {
@@ -181,8 +207,21 @@ const DealerReports = () => {
             setReportError(error.response?.data?.message || 'Failed to export allocation report.');
             return;
         }
-        const columns =
-            currentTab.type === 'SIM'
+        const columns = isTechnicianAssets
+            ? [
+                { header: 'Technician Name', key: 'technician_name' },
+                { header: 'Asset', key: 'item_type' },
+                { header: 'Device Model', key: 'model_name' },
+                { header: 'IMEI No', key: 'imei_no' },
+                { header: 'SIM No', key: 'sim_no' },
+                { header: 'SIM Type', key: 'sim_type' },
+                { header: 'SIM Validity', key: 'sim_validity_months' },
+                { header: 'SIM Status', key: 'sim_status' },
+                { header: 'Purchase Date', key: 'purchase_date' },
+                { header: 'Allocation Date', key: 'allocation_date' },
+                { header: 'Notes', key: 'notes' }
+            ]
+            : currentTab.type === 'SIM'
                 ? [
                       { header: `${currentTab.owner} Name`, key: nameKey },
                       { header: 'SIM No', key: 'sim_no' },
@@ -209,7 +248,11 @@ const DealerReports = () => {
         exportToPDF(rows, `${currentTab.owner}_${currentTab.type}_Report`, currentTab.label, columns);
     };
 
-    const tableColSpan = currentTab.type === 'SIM' ? (isDealerSim ? 11 : 8) : 6;
+    const tableColSpan = isTechnicianAssets
+        ? 11
+        : currentTab.type === 'SIM'
+            ? (isDealerSim ? 11 : 8)
+            : 6;
 
     return (
         <div className="page-container">
@@ -294,11 +337,16 @@ const DealerReports = () => {
                         items={reportData}
                         dateKeys={['allocation_date']}
                         deviceModelOptions={currentTab.type !== 'SIM' ? deviceModels : undefined}
-                        simTypeOptions={currentTab.type === 'SIM' ? simTypes : undefined}
-                        simValidityOptions={currentTab.type === 'SIM' ? simValidities : undefined}
-                        showSimType={currentTab.type === 'SIM'}
-                        showSimValidity={currentTab.type === 'SIM'}
+                        simTypeOptions={isSim || isTechnicianAssets ? simTypes : undefined}
+                        simValidityOptions={isSim || isTechnicianAssets ? simValidities : undefined}
+                        showSimType={isSim || isTechnicianAssets}
+                        showSimValidity={isSim || isTechnicianAssets}
+                        statusOptions={isDealerSim ? simStatusOptions : undefined}
+                        statusLabel="SIM Status"
+                        statusPlaceholder="All SIM Statuses"
+                        showStatus={isDealerSim}
                         showDeviceModel={currentTab.type !== 'SIM'}
+                        showAsset={isTechnicianAssets}
                         searchPlaceholder="Search report results..."
                         gridCols={5}
                     />
@@ -312,7 +360,18 @@ const DealerReports = () => {
                         <thead>
                             <tr>
                                 <th>{currentTab.owner} Name</th>
-                                {currentTab.type === 'SIM' ? (
+                                {isTechnicianAssets ? (
+                                    <>
+                                        <th>Asset</th>
+                                        <th>Device Model</th>
+                                        <th>IMEI No</th>
+                                        <th>SIM No</th>
+                                        <th>SIM Type</th>
+                                        <th>SIM Validity</th>
+                                        <th>SIM Status</th>
+                                        <th>Purchase Date</th>
+                                    </>
+                                ) : currentTab.type === 'SIM' ? (
                                     <>
                                         <th>SIM No</th>
                                         <th>SIM Type</th>
@@ -353,7 +412,18 @@ const DealerReports = () => {
                                 reportData.map((row, index) => (
                                     <tr key={index}>
                                         <td className="truncate-cell" title={row[nameKey]}>{row[nameKey]}</td>
-                                        {currentTab.type === 'SIM' ? (
+                                        {isTechnicianAssets ? (
+                                            <>
+                                                <td>{row.item_type}</td>
+                                                <td className="truncate-cell" title={row.model_name || ''}>{row.model_name || '-'}</td>
+                                                <td className="truncate-cell" title={row.imei_no || ''}>{row.imei_no || '-'}</td>
+                                                <td className="truncate-cell" title={row.sim_no || ''}>{row.sim_no || '-'}</td>
+                                                <td>{row.sim_type || '-'}</td>
+                                                <td>{row.sim_validity_months ? `${row.sim_validity_months} Months` : '-'}</td>
+                                                <td>{row.sim_status || '-'}</td>
+                                                <td>{formatDate(row.purchase_date)}</td>
+                                            </>
+                                        ) : currentTab.type === 'SIM' ? (
                                             <>
                                                 <td className="truncate-cell" title={row.sim_no}>{row.sim_no}</td>
                                                 <td>{row.sim_type || '-'}</td>

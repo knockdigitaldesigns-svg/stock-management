@@ -43,6 +43,8 @@ import StockTransferPage
 
 import CourierPage
     from './pages/Courier/CourierPage';
+import CourierRecipientVerificationPage
+    from './pages/Courier/CourierRecipientVerificationPage';
 
 import ProtectedRoute
     from './components/ProtectedRoute/ProtectedRoute';
@@ -98,6 +100,8 @@ import LeadDistributionPage from './pages/CRM/LeadDistributionPage';
 import FollowupsPage from './pages/CRM/FollowupsPage';
 import LeadConverterPage from './pages/CRM/LeadConverterPage';
 import FormApprovalPage from './pages/CRM/FormApprovalPage';
+import RejectedVehiclesPage from './pages/CRM/RejectedVehiclesPage';
+import AssignedInstallationsPage from './pages/CRM/AssignedInstallationsPage';
 import InstallerJobsPage from './pages/CRM/InstallerJobsPage';
 
 
@@ -429,6 +433,14 @@ function App() {
                             </ProtectedRoute>
                         }
                     />
+                    <Route
+                        path="courier/recipient-verification"
+                        element={
+                            <ProtectedRoute permission="courier.approve">
+                                <CourierRecipientVerificationPage />
+                            </ProtectedRoute>
+                        }
+                    />
 
 
                     {/* =================================================
@@ -640,6 +652,24 @@ function App() {
                         element={
                             <ProtectedRoute permission="crm_closures.approve">
                                 <FormApprovalPage />
+                            </ProtectedRoute>
+                        }
+                    />
+
+                    <Route
+                        path="/crm/reject-list"
+                        element={
+                            <ProtectedRoute permission="crm_rejected_vehicles.view">
+                                <RejectedVehiclesPage />
+                            </ProtectedRoute>
+                        }
+                    />
+
+                    <Route
+                        path="/crm/assigned-installations"
+                        element={
+                            <ProtectedRoute permission={['crm_installations.assign', 'crm_installations.manage']}>
+                                <AssignedInstallationsPage />
                             </ProtectedRoute>
                         }
                     />

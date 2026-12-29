@@ -142,7 +142,11 @@ function setupCourierTables() {
         'payment_method' => 'VARCHAR(50) DEFAULT NULL',
         'payment_transaction_id' => 'VARCHAR(100) DEFAULT NULL',
         'payment_date' => 'DATE DEFAULT NULL',
-        'payment_notes' => 'TEXT DEFAULT NULL'
+        'payment_notes' => 'TEXT DEFAULT NULL',
+        'recipient_verification_status' => "ENUM('Pending', 'Approved', 'Rejected') DEFAULT NULL",
+        'recipient_verified_by_user_id' => 'INT DEFAULT NULL',
+        'recipient_verified_at' => 'DATETIME DEFAULT NULL',
+        'recipient_verification_reason' => 'TEXT DEFAULT NULL'
     ];
     foreach ($courierRequestColumns as $column => $definition) {
         $check = $conn->query("SHOW COLUMNS FROM courier_requests LIKE '" . $conn->real_escape_string($column) . "'");
