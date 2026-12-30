@@ -20,20 +20,40 @@ crmClosureRequireInstallationAssignmentSchema($conn);
 
 $page = max(1, (int) ($_GET['page'] ?? 1));
 $pageSize = min(100, max(1, (int) ($_GET['page_size'] ?? 10)));
-$countResult = $conn->query(
+$search = trim((string) ($_GET['search'] ?? ''));
+$searchLike = '%' . $search . '%';
+$searchCondition = " AND (? = '' OR CONCAT_WS(
+        ' ',
+        cf.username,
+        cf.customer_number,
+        l.lead_name,
+        l.mobile_no,
+        cf.vehicle_number,
+        cf.location,
+        cf.device_type
+    ) LIKE ?)";
+$countStmt = $conn->prepare(
     "SELECT COUNT(*) AS total
      FROM crm_lead_closure_forms cf
      INNER JOIN crm_leads l ON l.id = cf.lead_id
      WHERE cf.submission_status IN ('Approved', 'Installation In Progress')
        AND (cf.submission_status = 'Installation In Progress' OR cf.customer_id IS NULL)
-       AND cf.installation_person_user_id IS NOT NULL"
+       AND cf.installation_person_user_id IS NOT NULL
+       $searchCondition"
 );
-if (!$countResult) {
+if (!$countStmt) {
     $error = $conn->error;
     $conn->close();
     sendResponse(false, 'Unable to count installation assignments: ' . $error, [], [], 500);
 }
-$total = (int) ($countResult->fetch_assoc()['total'] ?? 0);
+if (!$countStmt->bind_param('ss', $search, $searchLike) || !$countStmt->execute()) {
+    $error = $countStmt->error;
+    $countStmt->close();
+    $conn->close();
+    sendResponse(false, 'Unable to count installation assignments: ' . $error, [], [], 500);
+}
+$total = (int) ($countStmt->get_result()->fetch_assoc()['total'] ?? 0);
+$countStmt->close();
 $offset = ($page - 1) * $pageSize;
 $stmt = $conn->prepare(
     "SELECT cf.id AS closure_id, cf.lead_id, cf.customer_id, cf.customer_number, cf.username,
@@ -51,6 +71,7 @@ $stmt = $conn->prepare(
      WHERE cf.submission_status IN ('Approved', 'Installation In Progress')
        AND (cf.submission_status = 'Installation In Progress' OR cf.customer_id IS NULL)
        AND cf.installation_person_user_id IS NOT NULL
+       $searchCondition
      ORDER BY cf.installation_assigned_at DESC, cf.id DESC
      LIMIT ? OFFSET ?"
 );
@@ -59,7 +80,7 @@ if (!$stmt) {
     $conn->close();
     sendResponse(false, 'Unable to prepare installation assignments: ' . $error, [], [], 500);
 }
-if (!$stmt->bind_param('ii', $pageSize, $offset) || !$stmt->execute()) {
+if (!$stmt->bind_param('ssii', $search, $searchLike, $pageSize, $offset) || !$stmt->execute()) {
     $error = $stmt->error;
     $stmt->close();
     $conn->close();

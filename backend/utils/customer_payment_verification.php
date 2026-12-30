@@ -110,6 +110,378 @@ function customerVerificationCount(mysqli $conn, string $sql, string $types, arr
     return $count;
 }
 
+function customerVerificationValuesMatch(array $left, array $right, array $columns): bool
+{
+    foreach ($columns as $column) {
+        if (!array_key_exists($column, $left) || !array_key_exists($column, $right)) {
+            return false;
+        }
+        $leftValue = $left[$column] ?? null;
+        $rightValue = $right[$column] ?? null;
+        if ($leftValue === null || $rightValue === null) {
+            if ($leftValue !== $rightValue) {
+                return false;
+            }
+        } elseif ((string) $leftValue !== (string) $rightValue) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function ensureCustomerVerificationAssetRollbackSafe(
+    mysqli $conn,
+    string $assetColumn,
+    int $previousAssetId,
+    int $currentAssetId,
+    ?string $previousAssetNumber,
+    ?string $currentAssetNumber,
+    int $vehicleId,
+    string $changedAt
+): void {
+    if (!in_array($assetColumn, ['device_id', 'sim_id_1', 'sim_id_2'], true)) {
+        throw new RuntimeException('The vehicle asset type cannot be safely restored.');
+    }
+    $assetTable = $assetColumn === 'device_id' ? 'devices' : 'sims';
+    $assetNumberColumn = $assetColumn === 'device_id' ? 'imei_no' : 'sim_no';
+    $transactionAssetColumn = $assetColumn === 'device_id' ? 'device_id' : 'sim_id';
+    $resolveAssetId = static function (int $assetId, ?string $assetNumber) use (
+        $conn,
+        $assetTable,
+        $assetNumberColumn
+    ): int {
+        if ($assetId > 0) {
+            $stmt = $conn->prepare("SELECT id FROM {$assetTable} WHERE id = ? FOR UPDATE");
+            if (!$stmt) {
+                throw new RuntimeException('Unable to lock a device or SIM before rejection.');
+            }
+            $stmt->bind_param('i', $assetId);
+        } elseif ($assetNumber !== null && trim($assetNumber) !== '') {
+            $stmt = $conn->prepare(
+                "SELECT id FROM {$assetTable} WHERE {$assetNumberColumn} = ? LIMIT 1 FOR UPDATE"
+            );
+            if (!$stmt) {
+                throw new RuntimeException('Unable to resolve a device or SIM before rejection.');
+            }
+            $stmt->bind_param('s', $assetNumber);
+        } else {
+            return 0;
+        }
+        if (!$stmt->execute()) {
+            $stmt->close();
+            throw new RuntimeException('Unable to verify a device or SIM before rejection.');
+        }
+        $resolvedId = (int) ($stmt->get_result()->fetch_assoc()['id'] ?? 0);
+        $stmt->close();
+        if ($assetId > 0 && $resolvedId <= 0) {
+            throw new RuntimeException('A device or SIM involved in this vehicle edit no longer exists.');
+        }
+        return $resolvedId;
+    };
+    $previousStockId = $resolveAssetId($previousAssetId, $previousAssetNumber);
+    $currentStockId = $resolveAssetId($currentAssetId, $currentAssetNumber);
+    $assetIdChanged = $previousStockId !== $currentStockId;
+
+    if ($assetIdChanged) {
+        foreach (array_unique(array_filter([$previousStockId, $currentStockId])) as $assetId) {
+            $linkedVehicleId = customerVerificationCount(
+                $conn,
+                "SELECT COUNT(*) AS total FROM customer_vehicle_details WHERE {$assetColumn} = ? AND id <> ?",
+                'ii',
+                [$assetId, $vehicleId]
+            );
+            if ($linkedVehicleId > 0) {
+                throw new RuntimeException('A device or SIM from this vehicle edit is now assigned elsewhere; rejection requires manual reconciliation.');
+            }
+        }
+    }
+
+    $assetNumbers = array_unique(array_filter([$previousAssetNumber, $currentAssetNumber], static function ($number): bool {
+        return $number !== null && trim($number) !== '';
+    }));
+    foreach ($assetNumbers as $assetNumber) {
+        if ($assetColumn === 'device_id') {
+            $assignedElsewhere = customerVerificationCount(
+                $conn,
+                'SELECT COUNT(*) AS total FROM customer_vehicle_details
+                 WHERE BINARY imei_no = BINARY ? AND id <> ?',
+                'si',
+                [$assetNumber, $vehicleId]
+            );
+            if ($assignedElsewhere > 0) {
+                throw new RuntimeException('A device identifier from this vehicle edit is now assigned elsewhere; rejection requires manual reconciliation.');
+            }
+        } else {
+            $assignedElsewhere = customerVerificationCount(
+                $conn,
+                'SELECT COUNT(*) AS total FROM customer_vehicle_details
+                 WHERE (BINARY TRIM(sim_no_1) = BINARY ? OR BINARY TRIM(sim_no_2) = BINARY ?) AND id <> ?',
+                'ssi',
+                [$assetNumber, $assetNumber, $vehicleId]
+            );
+            if ($assignedElsewhere > 0) {
+                throw new RuntimeException('A SIM number from this vehicle edit is now assigned elsewhere; rejection requires manual reconciliation.');
+            }
+        }
+    }
+
+    if (!$assetIdChanged) {
+        return;
+    }
+
+    if ($previousStockId > 0 && $assetIdChanged) {
+        $transactionStmt = $conn->prepare(
+            "SELECT transaction_type, notes, created_at
+             FROM stock_transactions
+             WHERE {$transactionAssetColumn} = ?
+             ORDER BY id DESC LIMIT 1 FOR UPDATE"
+        );
+        if (!$transactionStmt) {
+            throw new RuntimeException('Unable to verify the returned device or SIM before rejection.');
+        }
+        $transactionStmt->bind_param('i', $previousStockId);
+        if (!$transactionStmt->execute()) {
+            $error = $transactionStmt->error;
+            $transactionStmt->close();
+            throw new RuntimeException('Unable to verify the returned device or SIM before rejection: ' . $error);
+        }
+        $lastTransaction = $transactionStmt->get_result()->fetch_assoc();
+        $transactionStmt->close();
+        if (!$lastTransaction
+            || (string) $lastTransaction['transaction_type'] !== 'RETURN'
+            || (string) $lastTransaction['notes'] !== 'Returned to stock after customer vehicle assignment changed.'
+            || (string) $lastTransaction['created_at'] !== $changedAt) {
+            throw new RuntimeException('The previous device or SIM stock history has changed; rejection requires manual reconciliation.');
+        }
+    }
+
+    if ($currentStockId > 0 && $assetIdChanged) {
+        $laterTransactions = customerVerificationCount(
+            $conn,
+            "SELECT COUNT(*) AS total FROM stock_transactions
+             WHERE {$transactionAssetColumn} = ? AND created_at >= ?",
+            'is',
+            [$currentStockId, $changedAt]
+        );
+        if ($laterTransactions > 0) {
+            throw new RuntimeException('The replacement device or SIM has newer stock activity; rejection requires manual reconciliation.');
+        }
+    }
+}
+
+function restoreCustomerVerificationVehicleEdits(
+    mysqli $conn,
+    int $customerId,
+    array $submissionData,
+    array $vehicleIds
+): void {
+    $restoreColumns = [
+        'vehicle_no',
+        'is_relay',
+        'is_mines',
+        'is_ipl',
+        'vehicle_username',
+        'vehicle_platform_id',
+        'vehicle_type_id',
+        'device_id',
+        'device_model_id',
+        'imei_no',
+        'sim_id_1',
+        'sim_no_1',
+        'sim_id_2',
+        'sim_no_2',
+        'validity_months'
+    ];
+    $snapshotColumns = array_merge(['id', 'customer_id'], $restoreColumns);
+    $snapshots = $submissionData['_rejection_snapshot']['vehicle_details'] ?? [];
+    $vehicles = is_array($submissionData['vehicles'] ?? null)
+        ? $submissionData['vehicles']
+        : (!empty($submissionData['vehicle']) ? [$submissionData['vehicle']] : []);
+    $vehiclesById = [];
+    foreach ($vehicles as $vehicle) {
+        if (is_array($vehicle)) {
+            $vehicleId = (int) ($vehicle['vehicle_record_id'] ?? $vehicle['id'] ?? 0);
+            if ($vehicleId > 0) {
+                $vehiclesById[$vehicleId] = $vehicle;
+            }
+        }
+    }
+
+    foreach (array_values(array_unique($vehicleIds)) as $vehicleId) {
+        $vehicleSubmission = $vehiclesById[$vehicleId] ?? null;
+        if (!is_array($vehicleSubmission)) {
+            throw new RuntimeException('The edited vehicle is missing from the verification submission.');
+        }
+        $changed = is_array($vehicleSubmission['changed'] ?? null) ? $vehicleSubmission['changed'] : [];
+        if (!empty($changed['installation']) || !empty($changed['paymentPart1']) || !empty($changed['paymentPart2'])) {
+            throw new RuntimeException('This vehicle edit also changed installation or payment records that cannot be safely rolled back automatically.');
+        }
+
+        $currentStmt = $conn->prepare(
+            'SELECT * FROM customer_vehicle_details WHERE id = ? AND customer_id = ? FOR UPDATE'
+        );
+        if (!$currentStmt) {
+            throw new RuntimeException('Unable to lock the edited vehicle before rejection.');
+        }
+        $currentStmt->bind_param('ii', $vehicleId, $customerId);
+        if (!$currentStmt->execute()) {
+            $error = $currentStmt->error;
+            $currentStmt->close();
+            throw new RuntimeException('Unable to load the edited vehicle before rejection: ' . $error);
+        }
+        $current = $currentStmt->get_result()->fetch_assoc();
+        $currentStmt->close();
+        if (!$current) {
+            throw new RuntimeException('The edited vehicle no longer belongs to this customer.');
+        }
+
+        $auditStmt = $conn->prepare(
+            "SELECT old_value, new_value, changed_at
+             FROM history
+             WHERE customer_id = ? AND module = 'Customer Details' AND action = 'Edit'
+               AND field_changed = 'record_snapshot'
+             ORDER BY id DESC LIMIT 20 FOR UPDATE"
+        );
+        if (!$auditStmt) {
+            throw new RuntimeException('Unable to locate the vehicle edit audit snapshot.');
+        }
+        $auditStmt->bind_param('i', $vehicleId);
+        if (!$auditStmt->execute()) {
+            $error = $auditStmt->error;
+            $auditStmt->close();
+            throw new RuntimeException('Unable to read the vehicle edit audit snapshot: ' . $error);
+        }
+        $auditResult = $auditStmt->get_result();
+        $auditSnapshot = null;
+        $capturedSnapshot = $snapshots[(string) $vehicleId] ?? null;
+        $matchingTimestampSnapshots = 0;
+        while ($audit = $auditResult->fetch_assoc()) {
+            if ((string) ($audit['changed_at'] ?? '') !== (string) ($current['updated_at'] ?? '')) {
+                continue;
+            }
+            $matchingTimestampSnapshots++;
+            $oldAudit = json_decode((string) ($audit['old_value'] ?? ''), true);
+            $newAudit = json_decode((string) ($audit['new_value'] ?? ''), true);
+            if (!is_array($oldAudit) || !is_array($newAudit) || !$newAudit) {
+                continue;
+            }
+            $matchesCurrent = true;
+            foreach ($newAudit as $column => $value) {
+                if (!array_key_exists($column, $current)) {
+                    $matchesCurrent = false;
+                    break;
+                }
+                if (($column === 'vehicle_platform_id' && (int) $value === 0)
+                    || (in_array($column, ['vehicle_username', 'sim_no_2'], true) && $value === '')) {
+                    $value = null;
+                }
+                if ($column === 'validity_months' && is_numeric($value)) {
+                    $validityStmt = $conn->prepare('SELECT months FROM sim_validities WHERE id = ? LIMIT 1');
+                    if (!$validityStmt) {
+                        $auditStmt->close();
+                        throw new RuntimeException('Unable to verify the submitted vehicle validity.');
+                    }
+                    $validityId = (int) $value;
+                    $validityStmt->bind_param('i', $validityId);
+                    if (!$validityStmt->execute()) {
+                        $validityStmt->close();
+                        $auditStmt->close();
+                        throw new RuntimeException('Unable to verify the submitted vehicle validity.');
+                    }
+                    $actualMonths = $validityStmt->get_result()->fetch_assoc()['months'] ?? null;
+                    $validityStmt->close();
+                    $value = $actualMonths;
+                }
+                $currentValue = $current[$column] ?? null;
+                if ($currentValue === null || $value === null) {
+                    if ($currentValue !== $value) {
+                        $matchesCurrent = false;
+                        break;
+                    }
+                } elseif ((string) $currentValue !== (string) $value) {
+                    $matchesCurrent = false;
+                    break;
+                }
+            }
+            if ($matchesCurrent) {
+                $candidateSnapshot = [
+                    'old' => $oldAudit,
+                    'changed_at' => (string) $audit['changed_at']
+                ];
+                if (is_array($capturedSnapshot)) {
+                    if (customerVerificationValuesMatch($capturedSnapshot, $oldAudit, $snapshotColumns)) {
+                        $auditSnapshot = $candidateSnapshot;
+                        break;
+                    }
+                } elseif ($auditSnapshot === null) {
+                    $auditSnapshot = $candidateSnapshot;
+                }
+            }
+        }
+        $auditStmt->close();
+        if (!$auditSnapshot
+            || (!is_array($capturedSnapshot) && $matchingTimestampSnapshots !== 1)) {
+            throw new RuntimeException('The edited vehicle has changed since this application; rejection requires manual reconciliation.');
+        }
+
+        $snapshot = is_array($capturedSnapshot) ? $capturedSnapshot : $auditSnapshot['old'];
+        if (!is_array($snapshot)
+            || (int) ($snapshot['id'] ?? 0) !== $vehicleId
+            || (int) ($snapshot['customer_id'] ?? 0) !== $customerId
+            || !customerVerificationValuesMatch($snapshot, $auditSnapshot['old'], $snapshotColumns)) {
+            throw new RuntimeException('The vehicle rollback snapshot does not match the applied edit; rejection requires manual reconciliation.');
+        }
+
+        foreach (['device_id', 'sim_id_1', 'sim_id_2'] as $assetColumn) {
+            ensureCustomerVerificationAssetRollbackSafe(
+                $conn,
+                $assetColumn,
+                (int) ($snapshot[$assetColumn] ?? 0),
+                (int) ($current[$assetColumn] ?? 0),
+                $assetColumn === 'device_id'
+                    ? (string) ($snapshot['imei_no'] ?? '')
+                    : (string) ($snapshot[$assetColumn === 'sim_id_1' ? 'sim_no_1' : 'sim_no_2'] ?? ''),
+                $assetColumn === 'device_id'
+                    ? (string) ($current['imei_no'] ?? '')
+                    : (string) ($current[$assetColumn === 'sim_id_1' ? 'sim_no_1' : 'sim_no_2'] ?? ''),
+                $vehicleId,
+                $auditSnapshot['changed_at']
+            );
+        }
+
+        $setParts = array_map(static fn(string $column): string => $column . ' = ?', $restoreColumns);
+        $updateSql = 'UPDATE customer_vehicle_details SET ' . implode(', ', $setParts)
+            . ', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND customer_id = ?';
+        $restoreStmt = $conn->prepare($updateSql);
+        if (!$restoreStmt) {
+            throw new RuntimeException('Unable to prepare the vehicle rollback.');
+        }
+        $values = [];
+        foreach ($restoreColumns as $column) {
+            $values[] = $snapshot[$column] ?? null;
+        }
+        $values[] = $vehicleId;
+        $values[] = $customerId;
+        $textColumns = ['vehicle_no', 'vehicle_username', 'imei_no', 'sim_no_1', 'sim_no_2'];
+        $restoreTypes = '';
+        foreach ($restoreColumns as $column) {
+            $restoreTypes .= in_array($column, $textColumns, true) ? 's' : 'i';
+        }
+        $bindings = array_merge([$restoreTypes . 'ii'], $values);
+        $references = [];
+        foreach ($bindings as $index => $value) {
+            $references[$index] = &$bindings[$index];
+        }
+        call_user_func_array([$restoreStmt, 'bind_param'], $references);
+        if (!$restoreStmt->execute()) {
+            $error = $restoreStmt->error;
+            $restoreStmt->close();
+            throw new RuntimeException('Unable to restore the edited vehicle: ' . $error);
+        }
+        $restoreStmt->close();
+    }
+}
+
 function restoreCustomerVerificationSnapshot(mysqli $conn, int $customerId, array $submissionData): void
 {
     if (empty($submissionData['customer_changed'])) {
@@ -342,17 +714,7 @@ function rejectCustomerPaymentVerificationApplication(
     $vehiclesStmt->close();
 
     $ownedVehicleIds = array_map(static fn(array $vehicle): int => (int) $vehicle['id'], $vehiclesToRemove);
-    if (!$isCustomerVehicleAddition
-        && $linkedVehicleId > 0
-        && !in_array($linkedVehicleId, $ownedVehicleIds, true)
-        && in_array($linkedVehicleId, $existingVehicleEdits, true)) {
-        throw new RuntimeException('This submission modified an existing approved vehicle. Its device and SIM history cannot be safely rolled back automatically.');
-    }
-    foreach ($existingVehicleEdits as $vehicleId) {
-        if (!$isCustomerVehicleAddition && !in_array($vehicleId, $ownedVehicleIds, true)) {
-            throw new RuntimeException('This submission modified an existing approved vehicle. Its device and SIM history cannot be safely rolled back automatically.');
-        }
-    }
+    $vehicleEditsToRestore = array_values(array_diff(array_unique($existingVehicleEdits), $ownedVehicleIds));
     $vehicleMarkerSnapshot = $submissionData['_rejection_snapshot']['vehicles'] ?? null;
     if (!is_array($vehicleMarkerSnapshot)) {
         $vehicleMarkerSnapshot = [];
@@ -444,6 +806,14 @@ function rejectCustomerPaymentVerificationApplication(
             }
             $restoreMarkers->close();
         }
+    }
+    if ($vehicleEditsToRestore) {
+        restoreCustomerVerificationVehicleEdits(
+            $conn,
+            $customerId,
+            $submissionData,
+            $vehicleEditsToRestore
+        );
     }
     if (!$isCustomerVehicleAddition
         && $linkedVehicleId > 0

@@ -9,6 +9,7 @@ require_once '../../utils/payment_modes.php';
 require_once '../../utils/transaction_ids.php';
 require_once '../../utils/stock_allocation_payment.php';
 require_once '../../utils/renewal_undo.php';
+require_once '../../utils/sim_activation_provider.php';
 require_once '../../middleware/auth.php';
 
 handlePreflight();
@@ -60,7 +61,13 @@ try {
     ensureRenewalHistoryPaymentActionType($conn);
     $conn->begin_transaction();
 
-    $stmt = $conn->prepare("SELECT * FROM stock_allocations WHERE id = ? AND owner_type = 'dealer' AND sim_id IS NOT NULL FOR UPDATE");
+    $stmt = $conn->prepare(
+        "SELECT sa.*, s.sim_no AS provider_msisdn
+         FROM stock_allocations sa
+         INNER JOIN sims s ON s.id = sa.sim_id
+         WHERE sa.id = ? AND sa.owner_type = 'dealer' AND sa.sim_id IS NOT NULL
+         FOR UPDATE"
+    );
     $stmt->bind_param('i', $id);
     $stmt->execute();
     $oldAllocation = $stmt->get_result()->fetch_assoc();
@@ -69,6 +76,8 @@ try {
     if (!$oldAllocation) {
         throw new Exception('Stock allocation not found or not a valid dealer SIM.');
     }
+    $providerMsisdn = trim((string) ($oldAllocation['provider_msisdn'] ?? ''));
+    unset($oldAllocation['provider_msisdn']);
 
     $previousRequestData = is_array($data['previous_pending_payment'] ?? null)
         ? $data['previous_pending_payment']
@@ -519,6 +528,10 @@ try {
         $conn->commit();
         $conn->close();
         sendResponse(true, 'Previous renewal payment recorded successfully.', []);
+    }
+
+    if ($action === 'update' && $oldStatus === 'Available' && $newStatus === 'Active') {
+        activateDealerSimWithProvider($providerMsisdn);
     }
 
     saveDealerSimLifecycle($conn, $id, $oldAllocation, $auditFields, $currentUser);

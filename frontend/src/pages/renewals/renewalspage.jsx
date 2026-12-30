@@ -21,7 +21,7 @@ import './renewalspage.css';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const STATUSES = ['Active', 'Renewed', 'Deactive', 'Expired', 'Safe Custody'];
-const EMPTY_FILTERS = { search: '', customer_id: '', assigned_user_id: '', date_from: '', date_to: '', validity: '', status: '' };
+const EMPTY_FILTERS = { search: '', customer_id: '', assigned_user_id: '', date_from: '', date_to: '', updated_date_from: '', updated_date_to: '', validity: '', status: '' };
 const EMPTY_FORM = { action: '', action_date: '', reactivation_date: '', validity_months: '', payment_amount: '', amount_paid: '0', payment_status: 'Not Paid', payment_mode: '', payment_date: '', transaction_id: '', notes: '', expired_to_safe_days: '', safe_to_deactive_days: '', installation_date: '' };
 const RENEWAL_ACTION_DRAFT_KEY = 'renewalPendingActionDraft';
 
@@ -413,7 +413,7 @@ const RenewalsPage = () => {
         });
     }, [location.state, location.pathname, location.search, navigate]);
 
-    useEffect(() => { load(1, filters); }, [filters.search, filters.customer_id, filters.assigned_user_id, filters.date_from, filters.date_to, filters.validity, filters.status]);
+    useEffect(() => { load(1, filters); }, [filters.search, filters.customer_id, filters.assigned_user_id, filters.date_from, filters.date_to, filters.updated_date_from, filters.updated_date_to, filters.validity, filters.status]);
 
     useEffect(() => {
         if (!exportMenuOpen) return undefined;
@@ -461,7 +461,7 @@ const RenewalsPage = () => {
         selectedAllFilteredKey === currentFilterKey ||
         selectedRenewalIds.size === pagination.total
     );
-    const renewalTableColumnCount = 16 + (canManageRenewalAssignments ? 1 : 0) + (isSuperAdmin ? 1 : 0);
+    const renewalTableColumnCount = 17 + (canManageRenewalAssignments ? 1 : 0) + (isSuperAdmin ? 1 : 0);
     const assignmentEmployeeOptions = assignmentEmployees.map((employee) => ({
         value: String(employee.id),
         label: `${employee.employee_name} (${employee.role_name})`
@@ -626,6 +626,7 @@ const RenewalsPage = () => {
                 'SIM Number',
                 'SIM Number 2',
                 'Installation Date',
+                'Updated Date',
                 'Renewal / Expiry Date',
                 'Renewal Status',
                 'Installation Person',
@@ -643,6 +644,7 @@ const RenewalsPage = () => {
                 record.sim_no_1 || '',
                 record.sim_no_2 || '',
                 formatExportDate(record.installation_date),
+                formatExportDate(record.updated_date),
                 formatExportDate(record.next_renewal_date),
                 record.sim_status || '',
                 record.installation_person || '',
@@ -656,7 +658,7 @@ const RenewalsPage = () => {
                     headers,
                     ...dataRows.map((row) => row.map(protectSpreadsheetValue))
                 ]);
-                worksheet['!cols'] = [8, 24, 16, 18, 30, 18, 18, 18, 20, 18, 24, 24].map((wch) => ({ wch }));
+                worksheet['!cols'] = [8, 24, 16, 18, 30, 18, 18, 18, 18, 20, 18, 24, 24].map((wch) => ({ wch }));
                 const workbook = XLSX.utils.book_new();
                 XLSX.utils.book_append_sheet(workbook, worksheet, 'Renewals');
                 XLSX.writeFile(workbook, `${fileName}.xlsx`, { bookType: 'xlsx' });
@@ -1221,6 +1223,28 @@ const RenewalsPage = () => {
                     }} aria-label={dateToLabel} />
                 </div>
 
+                <div className="filter-group">
+                    <label className="filter-label">Updated Date From</label>
+                    <DateInput className="form-control filter-input" value={filters.updated_date_from || ''} allowFuture onChange={(value) => {
+                        if (filters.updated_date_to && value > filters.updated_date_to) {
+                            showGlobalError('Updated Date From cannot be later than Updated Date To.');
+                            return;
+                        }
+                        updateFilter('updated_date_from', value);
+                    }} aria-label="Updated Date From" />
+                </div>
+
+                <div className="filter-group">
+                    <label className="filter-label">Updated Date To</label>
+                    <DateInput className="form-control filter-input" value={filters.updated_date_to || ''} allowFuture onChange={(value) => {
+                        if (filters.updated_date_from && value && value < filters.updated_date_from) {
+                            showGlobalError('Updated Date From cannot be later than Updated Date To.');
+                            return;
+                        }
+                        updateFilter('updated_date_to', value);
+                    }} aria-label="Updated Date To" />
+                </div>
+
                 {/* VALIDITY */}
                 <div className="filter-group">
                     <label className="filter-label">Validity</label>
@@ -1311,7 +1335,7 @@ const RenewalsPage = () => {
                                 />
                             </th>
                         )}
-                        {['Installation Date', 'Username', 'Mobile No', 'Vehicle No', 'IMEI No', 'SIM No', 'Device Model', 'Next Renewal Date', 'Platform', 'Validity', 'Total Amount', 'Amount Paid', 'Pending Amount', 'Payment Status', 'SIM Status'].map((heading) => <th key={heading}>{heading}</th>)}
+                        {['Installation Date', 'Updated Date', 'Username', 'Mobile No', 'Vehicle No', 'IMEI No', 'SIM No', 'Device Model', 'Next Renewal Date', 'Platform', 'Validity', 'Total Amount', 'Amount Paid', 'Pending Amount', 'Payment Status', 'SIM Status'].map((heading) => <th key={heading}>{heading}</th>)}
                         {isSuperAdmin && <th>Assigned Employee</th>}
                         <th>Actions</th>
                     </tr>
@@ -1337,6 +1361,7 @@ const RenewalsPage = () => {
                                 </td>
                             )}
                             <td>{formatDate(row.installation_date)}</td>
+                            <td>{formatDate(row.updated_date)}</td>
                             <td>{display(row.username)}</td>
                             <td>{display(row.primary_mobile_no)}</td>
                             <td>{displayVehicleNo(row)}</td>

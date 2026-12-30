@@ -14,6 +14,8 @@ const tabs = [
     { key: 'Approved', label: 'Approved' },
     { key: 'Rejected', label: 'Rejected' }
 ];
+const APPLYING_REJECTION_REASON = 'Automatically rejected by the reviewer from the Applying state.';
+const APPLYING_FORCE_REJECTION_REASON = 'Marked Rejected from Applying state; already-applied data may remain.';
 
 const detailSections = [
     ['customer', 'Customer Details'],
@@ -314,8 +316,6 @@ const CustomerPaymentVerificationPage = () => {
     };
 
     const approveSubmission = async (submission) => {
-        let approvalStarted = false;
-        const wasAlreadyApplying = normalizeVerificationStatus(submission.status) === 'applying';
         try {
             const decision = await api.post('/customers/verification/decide.php', {
                 submission_id: submission.id,
@@ -324,7 +324,6 @@ const CustomerPaymentVerificationPage = () => {
             if (!decision.data?.success) {
                 throw new Error(decision.data?.message || 'Unable to start approval.');
             }
-            approvalStarted = decision.data?.data?.status === 'Applying';
             const legacyReplacementCourier = submission.submission_data?.source === 'courier'
                 ? submission.submission_data?.legacy_replacement_courier
                 : null;
@@ -444,36 +443,22 @@ const CustomerPaymentVerificationPage = () => {
             const failureReason = approvalError.response?.data?.message
                 || approvalError.message
                 || 'Unable to complete verification approval.';
-            const approvalWasInProgress = approvalStarted || wasAlreadyApplying;
-            if (
-                approvalWasInProgress
-                && (
-                    submission.submission_data?._reopened_approved_verification
-                    || submission.submission_data?.legacy_replacement_courier
-                    || (
-                        submission.submission_data?.source === 'customer_vehicle_replacement'
-                        && submission.submission_data?.replacement?.via_courier
-                    )
-                )
-            ) {
-                return {
-                    outcome: 'failed',
-                    reason: `${failureReason} The approval is being preserved; retry after resolving the issue.`
-                };
-            }
-            if (!approvalWasInProgress || !failureReason.trim()) {
+            if (!failureReason.trim()) {
                 return { outcome: 'failed', reason: failureReason };
             }
             try {
                 const rejection = await api.post('/customers/verification/decide.php', {
                     submission_id: submission.id,
-                    action: 'auto_reject',
-                    reason: failureReason
+                    action: 'reject_anyway',
+                    reason: `Approval failed: ${failureReason}`
                 });
                 if (!rejection.data?.success) {
                     throw new Error(rejection.data?.message || 'The failed application could not be rejected.');
                 }
-                return { outcome: 'rejected', reason: failureReason };
+                return {
+                    outcome: 'rejected',
+                    reason: `${failureReason} Already-applied data may remain unchanged.`
+                };
             } catch (rejectionError) {
                 return {
                     outcome: 'failed',
@@ -487,23 +472,28 @@ const CustomerPaymentVerificationPage = () => {
         }
     };
 
-    const decide = async (action) => {
+    const decide = async (action, rejectionReason = reason) => {
         if (!selected || !selected.can_decide) return;
-        if (action === 'reject' ? !canReject : !canApprove) return;
+        const isRejection = action === 'reject' || action === 'reject_anyway';
+        if (isRejection ? !canReject : !canApprove) return;
         try {
             setSaving(true);
             setError('');
             setDecisionError('');
             setNotice('');
-            if (action === 'reject') {
+            if (isRejection) {
                 const decision = await api.post('/customers/verification/decide.php', {
                     submission_id: selected.id,
                     action,
-                    reason
+                    reason: rejectionReason
                 });
-                setNotice(decision.data?.data?.status === 'Approved'
-                    ? 'Edit rejected. The previously approved customer and courier data has been restored.'
-                    : 'Submission rejected. The submitter can correct and resubmit it.');
+                setNotice(action === 'reject_anyway'
+                    ? 'Applying submission rejected. Already-applied data may remain unchanged.'
+                    : decision.data?.data?.status === 'Approved'
+                        ? 'Edit rejected. The previously approved customer and courier data has been restored.'
+                        : selected.status === 'Applying'
+                            ? 'Applying submission rejected safely. The submitter can correct and resubmit it.'
+                            : 'Submission rejected. The submitter can correct and resubmit it.');
             } else {
                 const result = await approveSubmission(selected);
                 if (result.outcome === 'failed') {
@@ -909,15 +899,32 @@ const CustomerPaymentVerificationPage = () => {
                         {canApprove && !rejecting && (
                             <>
                                 {canReject && (
-                                    <button type="button" className="btn btn-danger" disabled={saving} onClick={() => {
-                                        setDecisionError('');
-                                        setRejecting(true);
-                                    }}>
-                                        <X size={16} /> Reject
+                                    <button
+                                        type="button"
+                                        className="btn btn-danger"
+                                        disabled={saving}
+                                        onClick={() => {
+                                            if (isApplyingSubmission) {
+                                                decide('reject', APPLYING_REJECTION_REASON);
+                                                return;
+                                            }
+                                            setDecisionError('');
+                                            setRejecting(true);
+                                        }}
+                                    >
+                                        <X size={16} /> {isApplyingSubmission ? 'Reject Safely' : 'Reject'}
                                     </button>
                                 )}
-                                <button type="button" className="btn btn-primary" disabled={saving} onClick={() => decide('approve')}>
-                                    <Check size={16} /> {saving ? 'Applying…' : selected?.status === 'Applying' ? 'Resume Approval' : 'Approve'}
+                                <button
+                                    type="button"
+                                    className={isApplyingSubmission ? 'btn btn-danger' : 'btn btn-primary'}
+                                    disabled={saving}
+                                    onClick={() => isApplyingSubmission
+                                        ? decide('reject_anyway', APPLYING_FORCE_REJECTION_REASON)
+                                        : decide('approve')}
+                                >
+                                    {isApplyingSubmission ? <X size={16} /> : <Check size={16} />}
+                                    {' '}{saving ? 'Applying…' : isApplyingSubmission ? 'Reject Anyway' : 'Approve'}
                                 </button>
                             </>
                         )}
@@ -945,9 +952,7 @@ const CustomerPaymentVerificationPage = () => {
                         )}
                         {isApplyingSubmission && (
                             <div className="alert alert-info">
-                                {selected.submission_data?.source === 'customer_vehicle_replacement'
-                                    ? 'The replacement is being applied as part of this approval. If it fails, its changes are rolled back before the request is rejected.'
-                                    : 'Approval has started. If created customer records are still uncommitted and have no linked payment or external activity, rejection will safely remove those records before preserving the rejection.'}
+                                Approval has started. Reject Safely attempts rollback; Reject Anyway marks it Rejected immediately, but changes already applied may remain.
                             </div>
                         )}
                         {rejecting && (

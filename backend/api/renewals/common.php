@@ -420,6 +420,13 @@ function renewalBind($stmt, $types, $values) {
     call_user_func_array([$stmt, 'bind_param'], $bindings);
 }
 
+function renewalUpdatedDateExpression() {
+    return "(SELECT DATE(MAX(rh.created_at))
+        FROM renewal_history rh
+        WHERE rh.renewal_id = cr.id
+          AND rh.action_type <> 'Renewal Payment')";
+}
+
 function renewalListFilters($filters, $assigneeId = null) {
     $where = [];
     $params = [];
@@ -491,6 +498,16 @@ function renewalListFilters($filters, $assigneeId = null) {
             $where[] = 'cr.next_renewal_date <= ?';
         }
         $params[] = $filters['date_to'];
+        $types .= 's';
+    }
+    if (!empty($filters['updated_date_from'])) {
+        $where[] = renewalUpdatedDateExpression() . ' >= ?';
+        $params[] = $filters['updated_date_from'];
+        $types .= 's';
+    }
+    if (!empty($filters['updated_date_to'])) {
+        $where[] = renewalUpdatedDateExpression() . ' <= ?';
+        $params[] = $filters['updated_date_to'];
         $types .= 's';
     }
     if ($assigneeId !== null) {
@@ -645,6 +662,7 @@ function renewalCountQuery() {
 }
 
 function renewalRowQuery($conn) {
+    $updatedDateExpression = renewalUpdatedDateExpression();
     $undoSchemaReady = renewalUndoSchemaReady($conn);
     $paymentUndoFilter = $undoSchemaReady ? 'AND undone_at IS NULL' : '';
     $undoHistorySelect = $undoSchemaReady
@@ -675,7 +693,7 @@ function renewalRowQuery($conn) {
         : '';
     return "SELECT cr.*, COALESCE(cr.last_renewed_date, (SELECT MAX(rh.action_date) FROM renewal_history rh WHERE rh.renewal_id = cr.id AND rh.action_type IN ('Renew SIM', 'Reactivate SIM'))) AS last_renewed_date, (SELECT MAX(rh.action_date) FROM renewal_history rh WHERE rh.renewal_id = cr.id AND rh.action_type = 'Reactivate SIM') AS reactivation_date, $undoHistorySelect COALESCE(NULLIF(TRIM(renewal_assignee.employee_name), ''), renewal_assignee.username) AS assigned_employee, c.id AS customer_record_id, c.platform_id, c.status AS customer_status, c.username, c.primary_mobile_no, c.secondary_mobile_no, c.email, c.location, c.pincode,
         p.platform_name, cv.id AS vehicle_record_id, cv.vehicle_type_id, cv.device_model_id, cv.device_id, cv.sim_id_1, cv.sim_id_2,
-        cv.vehicle_no, cv.is_relay, cv.is_mines, cv.imei_no, cv.sim_no_1, cv.sim_no_2, cv.validity_months AS vehicle_validity_months,
+        cv.vehicle_no, $updatedDateExpression AS updated_date, cv.is_relay, cv.is_mines, cv.imei_no, cv.sim_no_1, cv.sim_no_2, cv.validity_months AS vehicle_validity_months,
         (SELECT sv.id FROM sim_validities sv WHERE sv.months = cv.validity_months LIMIT 1) AS validity_id,
         COALESCE(payment_summary.total_payment_amount, 0) AS total_payment_amount,
         COALESCE(payment_summary.total_amount_paid, 0) AS total_amount_paid,

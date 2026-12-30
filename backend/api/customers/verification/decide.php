@@ -17,10 +17,11 @@ $submissionId = (int) ($data['submission_id'] ?? 0);
 $action = strtolower(trim((string) ($data['action'] ?? '')));
 $reason = trim((string) ($data['reason'] ?? ''));
 $isAutoReject = $action === 'auto_reject';
-if ($submissionId <= 0 || !in_array($action, ['approve', 'reject', 'auto_reject'], true)) {
+$isForceReject = $action === 'reject_anyway';
+if ($submissionId <= 0 || !in_array($action, ['approve', 'reject', 'auto_reject', 'reject_anyway'], true)) {
     sendResponse(false, 'A valid submission and decision are required.', [], [], 400);
 }
-if (($action === 'reject' || $isAutoReject) && $reason === '') {
+if (in_array($action, ['reject', 'auto_reject', 'reject_anyway'], true) && $reason === '') {
     sendResponse(false, 'A rejection reason is required.', [], [], 400);
 }
 
@@ -42,6 +43,43 @@ try {
     $stmt->close();
     if (!$row) {
         throw new RuntimeException('Verification submission not found.');
+    }
+    $oldStatus = (string) $row['status'];
+    if ($isForceReject) {
+        if (!in_array($oldStatus, ['Pending Verification', 'Applying'], true)) {
+            throw new RuntimeException('Automatic rejection is available only for a pending or applying submission.');
+        }
+        $rejectedStatus = 'Rejected';
+        $forceRejectStmt = $conn->prepare(
+            'UPDATE customer_payment_verification_submissions
+             SET status = ?, rejection_reason = ?, reviewer_user_id = ?,
+                 decided_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?'
+        );
+        if (!$forceRejectStmt) {
+            throw new RuntimeException('Unable to prepare automatic verification rejection.');
+        }
+        $forceRejectStmt->bind_param('ssii', $rejectedStatus, $reason, $reviewerId, $submissionId);
+        if (!$forceRejectStmt->execute()) {
+            $forceRejectStmt->close();
+            throw new RuntimeException('Unable to reject the failed verification approval.');
+        }
+        $forceRejectStmt->close();
+        insertCustomerPaymentVerificationHistory(
+            $conn,
+            $submissionId,
+            $oldStatus,
+            $rejectedStatus,
+            $reason,
+            $reviewerId
+        );
+        $conn->commit();
+        $conn->close();
+        sendResponse(
+            true,
+            'Submission marked Rejected. Already-applied data may remain unchanged.',
+            ['status' => $rejectedStatus]
+        );
     }
     $submissionData = decodeCustomerPaymentSubmission((string) $row['submission_data']);
     $isCourierSubmission = ($submissionData['source'] ?? '') === 'courier';
@@ -73,7 +111,6 @@ try {
             throw new RuntimeException('Courier verification has no linked courier requests.');
         }
     }
-    $oldStatus = (string) $row['status'];
     $reopenedApprovedVerification = !empty($submissionData['_reopened_approved_verification']);
     if ($oldStatus === 'Applying'
         && $reopenedApprovedVerification
@@ -156,7 +193,11 @@ try {
             }
             $submissionData['_rejection_snapshot']['customer'] = $originalCustomer;
             $vehicleMarkerSnapshot = [];
-            foreach (($submissionData['vehicles'] ?? []) as $submissionVehicle) {
+            $vehicleDetailsSnapshot = [];
+            $submissionVehicles = is_array($submissionData['vehicles'] ?? null)
+                ? $submissionData['vehicles']
+                : (!empty($submissionData['vehicle']) ? [$submissionData['vehicle']] : []);
+            foreach ($submissionVehicles as $submissionVehicle) {
                 if (!is_array($submissionVehicle)) {
                     continue;
                 }
@@ -164,10 +205,33 @@ try {
                     ? array_values(array_filter(array_map('strval', $submissionVehicle['changed']['fields'])))
                     : [];
                 $vehicleId = (int) ($submissionVehicle['vehicle_record_id'] ?? $submissionVehicle['id'] ?? 0);
-                $markerOnly = !empty($submissionVehicle['changed']['vehicle'])
+                $changedVehicle = !empty($submissionVehicle['changed']['vehicle'])
+                    || (!isset($submissionData['vehicles']) && !empty($submissionData['vehicle']));
+                $markerOnly = $changedVehicle
                     && count($changedFields) > 0
                     && count(array_diff($changedFields, ['is_relay', 'is_mines', 'is_ipl'])) === 0;
-                if (!$markerOnly || $vehicleId <= 0) {
+                if (!$changedVehicle || $vehicleId <= 0) {
+                    continue;
+                }
+                if (!$markerOnly) {
+                    $vehicleDetailsStmt = $conn->prepare(
+                        'SELECT * FROM customer_vehicle_details
+                         WHERE id = ? AND customer_id = ? FOR UPDATE'
+                    );
+                    if (!$vehicleDetailsStmt) {
+                        throw new RuntimeException('Unable to prepare the vehicle rollback snapshot.');
+                    }
+                    $vehicleDetailsStmt->bind_param('ii', $vehicleId, $customerId);
+                    if (!$vehicleDetailsStmt->execute()) {
+                        $vehicleDetailsStmt->close();
+                        throw new RuntimeException('Unable to capture vehicle details before approval.');
+                    }
+                    $vehicleDetails = $vehicleDetailsStmt->get_result()->fetch_assoc();
+                    $vehicleDetailsStmt->close();
+                    if (!$vehicleDetails) {
+                        throw new RuntimeException('The existing vehicle was not found before approval.');
+                    }
+                    $vehicleDetailsSnapshot[(string) $vehicleId] = $vehicleDetails;
                     continue;
                 }
                 $vehicleSnapshotStmt = $conn->prepare(
@@ -195,6 +259,9 @@ try {
             }
             if ($vehicleMarkerSnapshot) {
                 $submissionData['_rejection_snapshot']['vehicles'] = $vehicleMarkerSnapshot;
+            }
+            if ($vehicleDetailsSnapshot) {
+                $submissionData['_rejection_snapshot']['vehicle_details'] = $vehicleDetailsSnapshot;
             }
             $submissionJson = json_encode($submissionData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             if ($submissionJson === false) {

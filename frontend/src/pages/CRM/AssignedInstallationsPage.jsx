@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Search } from 'lucide-react';
 import api from '../../services/api';
 import { formatDate, formatDateTime } from '../../utils/date';
 import {
@@ -21,6 +21,8 @@ const AssignedInstallationsPage = () => {
     const canAssignInstallations = hasPermission('crm_installations.assign')
         || hasPermission('crm_installations.manage');
     const [assignments, setAssignments] = useState([]);
+    const [searchInput, setSearchInput] = useState('');
+    const [search, setSearch] = useState('');
     const [installers, setInstallers] = useState([]);
     const [selections, setSelections] = useState({});
     const [loading, setLoading] = useState(true);
@@ -40,7 +42,7 @@ const AssignedInstallationsPage = () => {
         if (!canAssignInstallations) return;
         try {
             const response = await api.get('/crm_closures/assignments.php', {
-                params: { page, page_size: pageSize }
+                params: { page, page_size: pageSize, search }
             });
             if (!response.data?.success) {
                 setError(response.data?.message || 'Unable to load installation assignments.');
@@ -56,7 +58,7 @@ const AssignedInstallationsPage = () => {
         } finally {
             setLoading(false);
         }
-    }, [canAssignInstallations, page, pageSize, setTotalItems]);
+    }, [canAssignInstallations, page, pageSize, search, setTotalItems]);
 
     const loadInstallers = useCallback(async () => {
         if (!canAssignInstallations) return;
@@ -89,6 +91,13 @@ const AssignedInstallationsPage = () => {
         setMessage('');
         loadAssignments();
         loadInstallers();
+    };
+
+    const applySearch = () => {
+        setPage(1);
+        setLoading(true);
+        setError('');
+        setSearch(searchInput.trim());
     };
 
     const reassign = async (assignment) => {
@@ -172,6 +181,25 @@ const AssignedInstallationsPage = () => {
             {message && <div className="alert alert-success" role="status">{message}</div>}
             {error && <div className="alert alert-danger" role="alert">{error}</div>}
             <section className="card closure-workflow-card">
+                <div style={{ display: 'flex', gap: 8, padding: '16px 20px', alignItems: 'center' }}>
+                    <div className="search-input-wrapper" style={{ maxWidth: 420, flex: 1 }}>
+                        <Search size={16} className="search-icon" />
+                        <input
+                            className="form-control has-icon"
+                            type="search"
+                            aria-label="Search assigned installations"
+                            placeholder="Customer, lead, mobile, vehicle, location or device"
+                            value={searchInput}
+                            onChange={(event) => setSearchInput(event.target.value)}
+                            onKeyDown={(event) => {
+                                if (event.key === 'Enter') applySearch();
+                            }}
+                        />
+                    </div>
+                    <button type="button" className="btn btn-primary" onClick={applySearch} disabled={loading}>
+                        <Search size={16} /> Search
+                    </button>
+                </div>
                 <div className="table-container">
                     <table className="table closure-workflow-table closure-reassignment-table">
                         <thead>
