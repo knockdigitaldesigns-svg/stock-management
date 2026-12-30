@@ -21,6 +21,8 @@ $search = trim((string)($_GET['search'] ?? ''));
 $location = trim((string)($_GET['location'] ?? ''));
 $dateFrom = trim((string)($_GET['date_from'] ?? ''));
 $dateTo = trim((string)($_GET['date_to'] ?? ''));
+$updatedDateFrom = trim((string)($_GET['updated_date_from'] ?? ''));
+$updatedDateTo = trim((string)($_GET['updated_date_to'] ?? ''));
 $installationPerson = trim((string)($_GET['installation_person'] ?? ''));
 $leadClosure = (int)($_GET['lead_closure'] ?? 0);
 $payment = strtolower(trim((string)($_GET['payment'] ?? '')));
@@ -30,6 +32,7 @@ $validity = (int)($_GET['validity'] ?? 0);
 $conditions = ['1 = 1'];
 $params = [];
 $types = '';
+$updatedDateExpression = 'DATE(COALESCE(GREATEST(c.created_at, cv.created_at), c.created_at, cv.created_at))';
 
 if ($search !== '') {
     $like = '%' . $search . '%';
@@ -50,6 +53,16 @@ if ($dateFrom !== '') {
 if ($dateTo !== '') {
     $conditions[] = 'ci.installation_date <= ?';
     $params[] = $dateTo;
+    $types .= 's';
+}
+if ($updatedDateFrom !== '') {
+    $conditions[] = $updatedDateExpression . ' >= ?';
+    $params[] = $updatedDateFrom;
+    $types .= 's';
+}
+if ($updatedDateTo !== '') {
+    $conditions[] = $updatedDateExpression . ' <= ?';
+    $params[] = $updatedDateTo;
     $types .= 's';
 }
 if ($installationPerson !== '') {
@@ -144,6 +157,7 @@ $sql = "
         c.location,
         c.pincode,
         cv.vehicle_no,
+        $updatedDateExpression AS updated_date,
         vt.vehicle_type,
         dt.device_type AS device_type,
         cv.imei_no,

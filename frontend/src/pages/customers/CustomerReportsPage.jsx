@@ -13,6 +13,8 @@ const emptyFilters = () => ({
     location: '',
     dateFrom: '',
     dateTo: '',
+    updatedDateFrom: '',
+    updatedDateTo: '',
     installationPerson: '',
     leadClosure: '',
     payment: '',
@@ -165,7 +167,14 @@ const CustomerReportsPage = () => {
             const params = new URLSearchParams();
             Object.entries(filters).forEach(([key, value]) => {
                 if (value !== '') {
-                    const paramKey = key === 'installationPerson' ? 'installation_person' : key === 'dateFrom' ? 'date_from' : key === 'dateTo' ? 'date_to' : key === 'deviceType' ? 'device_type' : key === 'leadClosure' ? 'lead_closure' : key;
+                    const paramKey = key === 'installationPerson' ? 'installation_person'
+                        : key === 'dateFrom' ? 'date_from'
+                            : key === 'dateTo' ? 'date_to'
+                                : key === 'updatedDateFrom' ? 'updated_date_from'
+                                    : key === 'updatedDateTo' ? 'updated_date_to'
+                                        : key === 'deviceType' ? 'device_type'
+                                            : key === 'leadClosure' ? 'lead_closure'
+                                                : key;
                     params.set(paramKey, value);
                 }
             });
@@ -200,6 +209,7 @@ const CustomerReportsPage = () => {
         'Mobile No': row.primary_mobile_no || '-',
         Location: row.location || '-',
         'Vehicle No': row.vehicle_no || '-',
+        'Updated Date': row.updated_date ? formatDate(row.updated_date) : '-',
         'Device Type': row.device_type || '-',
         'IMEI No': row.imei_no || '-',
         'SIM No 1': row.sim_no_1 || '-',
@@ -214,7 +224,7 @@ const CustomerReportsPage = () => {
     }));
 
     const exportColumns = Object.keys(toExportRows(reports)[0] || {
-        Username: '', 'Mobile No': '', Location: '', 'Vehicle No': '', 'Device Type': '',
+        Username: '', 'Mobile No': '', Location: '', 'Vehicle No': '', 'Updated Date': '', 'Device Type': '',
         'IMEI No': '', 'SIM No 1': '', 'SIM No 2': '', Validity: '', 'Installation Person': '',
         'Installation Date': '', 'Lead Closure': '', Payment: '', 'Amount Paid': '', 'Amount Pending': ''
     }).map(header => ({ header, key: header }));
@@ -223,15 +233,34 @@ const CustomerReportsPage = () => {
         const params = new URLSearchParams();
         Object.entries(filters).forEach(([key, value]) => {
             if (value !== '') {
-                const paramKey = key === 'installationPerson' ? 'installation_person' : key === 'dateFrom' ? 'date_from' : key === 'dateTo' ? 'date_to' : key === 'deviceType' ? 'device_type' : key === 'leadClosure' ? 'lead_closure' : key;
+                const paramKey = key === 'installationPerson' ? 'installation_person'
+                    : key === 'dateFrom' ? 'date_from'
+                        : key === 'dateTo' ? 'date_to'
+                            : key === 'updatedDateFrom' ? 'updated_date_from'
+                                : key === 'updatedDateTo' ? 'updated_date_to'
+                                    : key === 'deviceType' ? 'device_type'
+                                        : key === 'leadClosure' ? 'lead_closure'
+                                            : key;
                 params.set(paramKey, value);
             }
         });
-        const response = await api.get(`/customers/reports.php?${params.toString()}`, { skipGlobalError: true });
-        if (!response.data?.success) {
-            throw new Error(response.data?.message || 'Failed to load customer report export data.');
-        }
-        return response.data.data?.reports || [];
+        const allRows = [];
+        const pageSize = 100;
+        let page = 1;
+        let totalPages = 1;
+        do {
+            params.set('page', String(page));
+            params.set('page_size', String(pageSize));
+            const response = await api.get(`/customers/reports.php?${params.toString()}`, { skipGlobalError: true });
+            if (!response.data?.success) {
+                throw new Error(response.data?.message || 'Failed to load customer report export data.');
+            }
+            const data = response.data.data || {};
+            allRows.push(...(data.reports || []));
+            totalPages = data.pagination?.total_pages || 1;
+            page += 1;
+        } while (page <= totalPages);
+        return allRows;
     };
 
     const handleExportExcel = async () => {
@@ -256,10 +285,10 @@ const CustomerReportsPage = () => {
             'Amount Paid': formatReportAmount(row['Amount Paid']),
             'Amount Pending': formatReportAmount(row['Amount Pending'])
         }));
-        const columnWidths = [21, 15, 22, 17, 18, 21, 17, 17, 13, 22, 19, 20, 14, 17, 18];
+        const columnWidths = [21, 15, 22, 17, 17, 18, 21, 17, 17, 13, 22, 19, 20, 14, 17, 18];
         const columnStyles = Object.fromEntries(columnWidths.map((cellWidth, index) => [index, { cellWidth }]));
-        columnStyles[13].halign = 'right';
         columnStyles[14].halign = 'right';
+        columnStyles[15].halign = 'right';
 
         exportToPDF(pdfRows, 'Customer_Reports', 'CUSTOMER REPORTS', exportColumns, {
             orientation: 'landscape',
@@ -322,23 +351,43 @@ const CustomerReportsPage = () => {
                         </div>
                         <SearchableDropdown label="Location" value={filters.location} options={[{ value: '', label: 'All' }, ...options.locations.map(location => ({ value: location, label: location }))]} onChange={value => updateFilter('location', value)} />
                         <div className="filter-group">
-                            <label className="filter-label">From Date</label>
+                            <label className="filter-label">Installation Date From</label>
                             <DateInput className="form-control filter-input" value={filters.dateFrom} onChange={value => {
                                 if (filters.dateTo && value > filters.dateTo) {
-                                    showGlobalError('From Date cannot be later than To Date.');
+                                    showGlobalError('Installation Date From cannot be later than Installation Date To.');
                                     return;
                                 }
                                 updateFilter('dateFrom', value);
                             }} />
                         </div>
                         <div className="filter-group">
-                            <label className="filter-label">To Date</label>
+                            <label className="filter-label">Installation Date To</label>
                             <DateInput className="form-control filter-input" value={filters.dateTo} onChange={value => {
                                 if (filters.dateFrom && value && value < filters.dateFrom) {
-                                    showGlobalError('From Date cannot be later than To Date.');
+                                    showGlobalError('Installation Date From cannot be later than Installation Date To.');
                                     return;
                                 }
                                 updateFilter('dateTo', value);
+                            }} />
+                        </div>
+                        <div className="filter-group">
+                            <label className="filter-label">Updated Date From</label>
+                            <DateInput className="form-control filter-input" value={filters.updatedDateFrom} onChange={value => {
+                                if (filters.updatedDateTo && value > filters.updatedDateTo) {
+                                    showGlobalError('Updated Date From cannot be later than Updated Date To.');
+                                    return;
+                                }
+                                updateFilter('updatedDateFrom', value);
+                            }} />
+                        </div>
+                        <div className="filter-group">
+                            <label className="filter-label">Updated Date To</label>
+                            <DateInput className="form-control filter-input" value={filters.updatedDateTo} onChange={value => {
+                                if (filters.updatedDateFrom && value && value < filters.updatedDateFrom) {
+                                    showGlobalError('Updated Date From cannot be later than Updated Date To.');
+                                    return;
+                                }
+                                updateFilter('updatedDateTo', value);
                             }} />
                         </div>
                         <SearchableDropdown label="Installation Person" value={filters.installationPerson} options={[{ value: '', label: 'All' }, ...options.people.map(person => ({ value: person.value, label: `${person.label} (${person.type})` }))]} onChange={value => updateFilter('installationPerson', value)} />
@@ -362,6 +411,7 @@ const CustomerReportsPage = () => {
                                 <th>Mobile No</th>
                                 <th>Location</th>
                                 <th>Vehicle No</th>
+                                <th>Updated Date</th>
                                 <th>Device Type</th>
                                 <th>IMEI No</th>
                                 <th>SIM No</th>
@@ -374,9 +424,9 @@ const CustomerReportsPage = () => {
                         </thead>
                         <tbody>
                             {loading ? (
-                                <tr><td colSpan="12" className="text-center">Loading customer reports...</td></tr>
+                                <tr><td colSpan="13" className="text-center">Loading customer reports...</td></tr>
                             ) : reports.length === 0 ? (
-                                <tr><td colSpan="12" className="text-center empty-state">No customer reports found.</td></tr>
+                                <tr><td colSpan="13" className="text-center empty-state">No customer reports found.</td></tr>
                             ) : (
                                 reports.map((row) => (
                                     <tr key={row.id}>
@@ -384,6 +434,7 @@ const CustomerReportsPage = () => {
                                         <td>{row.primary_mobile_no || '-'}</td>
                                         <td>{row.location || '-'}</td>
                                         <td>{row.vehicle_no || '-'}</td>
+                                        <td>{row.updated_date ? formatDate(row.updated_date) : '-'}</td>
                                         <td>{row.device_type || '-'}</td>
                                         <td>{row.imei_no || '-'}</td>
                                         <td>{[row.sim_no_1, row.sim_no_2].filter(Boolean).join(' / ') || '-'}</td>

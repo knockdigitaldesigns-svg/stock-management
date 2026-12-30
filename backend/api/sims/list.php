@@ -141,28 +141,35 @@ try {
         )';
     }
     $whereSql = ' WHERE ' . implode(' AND ', $where);
-    $countSql = 'SELECT COUNT(*) AS total
-        FROM sims s
-        LEFT JOIN stock_allocations sa
-            ON sa.sim_id = s.id
-           AND sa.id = (SELECT MAX(id) FROM stock_allocations WHERE sim_id = s.id)'
-        . $whereSql;
-    $countStmt = $conn->prepare($countSql);
-    if (!$countStmt) {
-        sendResponse(false, 'Failed to prepare SIM count query.', [], [], 500);
-    }
-    $countParams = array_slice($params, 5);
-    $countTypes = substr($types, 5);
-    if ($countParams && !$countStmt->bind_param($countTypes, ...$countParams)) {
+
+    // The allocation dropdown fetches its own lightweight available-SIM list.
+    // Do not run the general count query for this request: it joins the latest
+    // stock allocation and can time out before the lightweight query executes.
+    $total = 0;
+    if (!$forAllocation) {
+        $countSql = 'SELECT COUNT(*) AS total
+            FROM sims s
+            LEFT JOIN stock_allocations sa
+                ON sa.sim_id = s.id
+               AND sa.id = (SELECT MAX(id) FROM stock_allocations WHERE sim_id = s.id)'
+            . $whereSql;
+        $countStmt = $conn->prepare($countSql);
+        if (!$countStmt) {
+            sendResponse(false, 'Failed to prepare SIM count query.', [], [], 500);
+        }
+        $countParams = array_slice($params, 5);
+        $countTypes = substr($types, 5);
+        if ($countParams && !$countStmt->bind_param($countTypes, ...$countParams)) {
+            $countStmt->close();
+            sendResponse(false, 'Failed to bind SIM count query parameters.', [], [], 500);
+        }
+        if (!$countStmt->execute()) {
+            $countStmt->close();
+            sendResponse(false, 'Failed to count SIMs.', [], [], 500);
+        }
+        $total = (int) ($countStmt->get_result()->fetch_assoc()['total'] ?? 0);
         $countStmt->close();
-        sendResponse(false, 'Failed to bind SIM count query parameters.', [], [], 500);
     }
-    if (!$countStmt->execute()) {
-        $countStmt->close();
-        sendResponse(false, 'Failed to count SIMs.', [], [], 500);
-    }
-    $total = (int) ($countStmt->get_result()->fetch_assoc()['total'] ?? 0);
-    $countStmt->close();
 
     $sqlBase = '
         SELECT
@@ -308,10 +315,6 @@ try {
     $sims = [];
     $queryStartedAt = microtime(true);
     
-    error_log("FOR ALLOCATION SQL: " . $sql);
-error_log("FOR ALLOCATION PARAMS: " . json_encode($params));
-    
-    
     $stmt = $conn->prepare($sql);
     if (!$stmt) {
         sendResponse(false, 'Failed to prepare SIM query.', [], [], 500);
@@ -351,6 +354,9 @@ if (!$stmt->execute()) {
     $result->free();
 
     $resultCount = count($sims);
+    if ($forAllocation) {
+        $total = $resultCount;
+    }
     $queryDurationSeconds = round(microtime(true) - $queryStartedAt, 3);
     $totalDurationSeconds = round(microtime(true) - $requestStartedAt, 3);
     $memoryPeakMb = round(memory_get_peak_usage(true) / 1048576, 2);
