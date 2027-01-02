@@ -126,6 +126,26 @@ function crmClosureRequireWorkflowSchema($conn) {
             sendResponse(false, 'Unable to prepare CRM closure payment status schema: ' . $conn->error, [], [], 500);
         }
     }
+    $customerIndex = $conn->query(
+        "SHOW INDEX FROM crm_lead_closure_forms WHERE Key_name = 'idx_crm_closure_customer'"
+    );
+    if (!$customerIndex) {
+        sendResponse(false, 'Unable to check CRM closure customer lookup index: ' . $conn->error, [], [], 500);
+    }
+    if ($customerIndex->num_rows === 0 &&
+        !$conn->query('ALTER TABLE crm_lead_closure_forms ADD INDEX idx_crm_closure_customer (customer_id)')) {
+        sendResponse(false, 'Unable to add CRM closure customer lookup index: ' . $conn->error, [], [], 500);
+    }
+    $customerUniqueIndex = $conn->query(
+        "SHOW INDEX FROM crm_lead_closure_forms WHERE Key_name = 'uq_crm_closure_customer'"
+    );
+    if (!$customerUniqueIndex) {
+        sendResponse(false, 'Unable to check CRM closure customer index: ' . $conn->error, [], [], 500);
+    }
+    if ($customerUniqueIndex->num_rows > 0 &&
+        !$conn->query('ALTER TABLE crm_lead_closure_forms DROP INDEX uq_crm_closure_customer')) {
+        sendResponse(false, 'Unable to allow a customer across CRM closure forms: ' . $conn->error, [], [], 500);
+    }
     $requirements = [
         'crm_leads' => ['closure_reason'],
         'crm_lead_followups' => ['closure_reason', 'completed_at'],

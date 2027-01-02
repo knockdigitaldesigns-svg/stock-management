@@ -389,12 +389,13 @@ const PendingPayments = () => {
                 </div>
 
                 <div className="table-filter-actions">
-                    <button type="button" className="btn btn-primary table-filter-btn" onClick={() => {}}>
+                    <button type="button" className="btn btn-primary table-filter-btn" onClick={fetchPendingPayments}>
                         <Search size={16} /> Search
                     </button>
                     <button
                         type="button"
                         className="btn btn-secondary table-filter-btn"
+                        onMouseDown={(event) => event.preventDefault()}
                         onClick={resetFilters}
                     >
                         <RotateCcw size={16} /> Reset

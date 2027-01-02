@@ -92,7 +92,7 @@ try {
             ?? $requestPayload['installation_date']
             ?? ''));
         if (in_array($actionType, ['Renew SIM', 'Reactivate SIM'], true)) {
-            $newStatus = $actionType === 'Renew SIM' ? 'Renewed' : 'Active';
+            $newStatus = 'Renewed';
             if ($oldNextRenewal !== '' && $newValidity > 0) {
                 $newNextRenewal = renewalAddCalendarMonths($oldNextRenewal, $newValidity);
             }

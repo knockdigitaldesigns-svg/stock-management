@@ -202,9 +202,9 @@ try {
         $newDate = renewalAddCalendarMonths($current['next_renewal_date'], $newValidity);
         $lastRenewedDate = $reactivationDate;
         $historyActionDate = $reactivationDate;
-        $newStatus = 'Active';
+        $newStatus = 'Renewed';
     } elseif ($action === 'Renew SIM') {
-        if (!in_array($current['sim_status'], ['Active', 'Renewed', 'Expired', 'Safe Custody'], true)) throw new Exception('Renew SIM is not available for this status.');
+        if (!in_array($current['sim_status'], ['Active', 'Renewed', 'Expired', 'Safe Custody', 'Deactive'], true)) throw new Exception('Renew SIM is not available for this status.');
         $renewalDate = (string) ($current['next_renewal_date'] ?? '');
         $actionDate = trim((string)($payload['action_date'] ?? ''));
         $actionDateValue = DateTimeImmutable::createFromFormat('!Y-m-d', $actionDate);

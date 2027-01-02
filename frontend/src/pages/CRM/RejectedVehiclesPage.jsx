@@ -1,21 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Clock3, FileCheck2, RefreshCw } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import { formatDate } from '../../utils/date';
-import { useConfirmation } from '../../components/Modal/useConfirmation';
 import { useAuth } from '../../context/AuthContext';
 import FollowupModal from './FollowupModal';
 import './ClosureWorkflowPages.css';
 
 const RejectedVehiclesPage = () => {
     const { hasPermission } = useAuth();
-    const { confirm, confirmationDialog } = useConfirmation();
+    const location = useLocation();
+    const navigate = useNavigate();
     const [installations, setInstallations] = useState([]);
     const [selectedLead, setSelectedLead] = useState(null);
     const [loading, setLoading] = useState(true);
-    const [savingKey, setSavingKey] = useState('');
     const [error, setError] = useState('');
-    const [message, setMessage] = useState('');
+    const [message, setMessage] = useState(() => location.state?.message || '');
 
     const loadRejectedVehicles = useCallback(async () => {
         try {
@@ -37,43 +37,12 @@ const RejectedVehiclesPage = () => {
         loadRejectedVehicles();
     }, [loadRejectedVehicles]);
 
-    const convertVehicle = async (item) => {
-        const key = `${item.closure_id}-${item.device_sequence}`;
-        const confirmed = await confirm({
-            title: 'Convert Rejected Vehicle',
-            message: `Send only ${item.customer_name || item.lead_name}'s vehicle ${item.vehicle_number || 'without a vehicle number'} to Form Approval? Other vehicles in this installation will remain unchanged.`,
-            confirmLabel: 'Convert Vehicle',
-            confirmClassName: 'btn-primary'
-        });
-        if (!confirmed) return;
-
-        setSavingKey(key);
-        setError('');
-        setMessage('');
-        try {
-            const response = await api.post('/crm_closures/convert_rejected_vehicle.php', {
-                closure_id: Number(item.closure_id),
-                device_sequence: Number(item.device_sequence)
-            });
-            if (!response.data?.success) {
-                setError(response.data?.message || 'Unable to convert rejected vehicle.');
-                return;
-            }
-            setMessage(response.data.message || 'Vehicle sent to Form Approval.');
-            await loadRejectedVehicles();
-        } catch (err) {
-            setError(err.response?.data?.message || 'Unable to convert rejected vehicle.');
-        } finally {
-            setSavingKey('');
-        }
-    };
-
     return (
         <div className="page-container">
             <div className="page-header">
                 <div>
                     <h2>Reject List</h2>
-                    <p className="page-subtitle">Follow up with your rejected vehicles, then convert each one back to Form Approval.</p>
+                    <p className="page-subtitle">Record a follow-up, correct the rejected vehicle, then resubmit it to Form Approval.</p>
                 </div>
                 <button
                     type="button"
@@ -83,7 +52,7 @@ const RejectedVehiclesPage = () => {
                         setError('');
                         loadRejectedVehicles();
                     }}
-                    disabled={loading || savingKey !== ''}
+                    disabled={loading}
                 >
                     <RefreshCw size={16} /> Refresh
                 </button>
@@ -134,7 +103,7 @@ const RejectedVehiclesPage = () => {
                                                     <button
                                                         type="button"
                                                         className="btn btn-outline"
-                                                        disabled={savingKey !== '' || !hasPermission('crm_followups.add')}
+                                                        disabled={!hasPermission('crm_followups.add')}
                                                         onClick={() => setSelectedLead({
                                                             id: Number(item.lead_id),
                                                             lead_name: item.lead_name
@@ -146,11 +115,18 @@ const RejectedVehiclesPage = () => {
                                                 <button
                                                     type="button"
                                                     className="btn btn-primary"
-                                                    disabled={savingKey !== '' || !hasFollowup}
-                                                    onClick={() => convertVehicle(item)}
+                                                    disabled={!hasFollowup || !hasPermission('crm_closures.add')}
+                                                    onClick={() => navigate('/crm/lead-converter', {
+                                                        state: {
+                                                            rejectedVehicle: {
+                                                                closureId: Number(item.closure_id),
+                                                                deviceSequence: Number(item.device_sequence)
+                                                            }
+                                                        }
+                                                    })}
                                                 >
                                                     <FileCheck2 size={15} />
-                                                    Convert to Form Approval
+                                                    Edit & Resubmit
                                                 </button>
                                             </div>
                                         </td>
@@ -161,7 +137,6 @@ const RejectedVehiclesPage = () => {
                     </table>
                 </div>
             </section>
-            {confirmationDialog}
             {selectedLead && (
                 <FollowupModal
                     lead={selectedLead}

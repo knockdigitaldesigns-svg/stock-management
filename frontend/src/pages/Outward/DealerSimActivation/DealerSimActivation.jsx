@@ -50,7 +50,7 @@ const DealerSimActivation = () => {
     const canActivateActivation = hasPermission('dealer_sim_activation.activate');
     const canDeleteActivation = !isDealerAccount && hasPermission('dealer_sim_activation.delete');
     const showActions = !isDealerAccount;
-    const tableColumnCount = 14 + Number(canEditActivation) + Number(canActivateActivation) + Number(showActions);
+    const tableColumnCount = 15 + Number(canEditActivation) + Number(canActivateActivation) + Number(showActions);
     const initialFilters = {
         search: '',
         dealer_id: '',
@@ -61,7 +61,9 @@ const DealerSimActivation = () => {
         sim_date_operator: 'exact',
         simValidity: '',
         sim_date_from: '',
-        sim_date_to: ''
+        sim_date_to: '',
+        updated_date_from: '',
+        updated_date_to: ''
     };
 
     const [sims, setSims] = useState([]);
@@ -143,6 +145,8 @@ const DealerSimActivation = () => {
             sim_date_operator: selectedFilters.sim_date_operator || 'exact',
             sim_date_from: selectedFilters.sim_date_from || '',
             sim_date_to: selectedFilters.sim_date_to || '',
+            updated_date_from: selectedFilters.updated_date_from || '',
+            updated_date_to: selectedFilters.updated_date_to || '',
             validity_id
         });
     };
@@ -547,7 +551,10 @@ const DealerSimActivation = () => {
                     showPaymentStatus
                     paymentStatusOptions={['Paid', 'Partially Paid', 'Not Paid']}
                     simValidityOptions={masters.simValidities.map(v => `${v.months} Months`)}
-                    dateRangeFilters={[{ key: 'sim_date', label: selectedDateLabel }]}
+                    dateRangeFilters={[
+                        { key: 'sim_date', label: selectedDateLabel },
+                        { key: 'updated_date', label: 'Updated Date' }
+                    ]}
                     customDateFilters={[
                         { key: 'sim_date', label: selectedDateLabel, years: dateYears[selectedDateKey] || [] }
                     ]}
@@ -584,6 +591,7 @@ const DealerSimActivation = () => {
                                 <th>Validity</th>
                                 <th>Expiry Date</th>
                                 <th>Deactivation Date</th>
+                                <th>Updated Date</th>
                                 <th>Amount (₹)</th>
                                 <th>Pending Amount (₹)</th>
                                 <th>SIM Status</th>
@@ -625,6 +633,7 @@ const DealerSimActivation = () => {
                                         <td>{sim.validity_months ? `${sim.validity_months} Months` : '-'}</td>
                                         <td>{formatDate(sim.expiry_date)}</td>
                                         <td>{formatDate(sim.deactivation_date)}</td>
+                                        <td>{formatDate(sim.updated_date)}</td>
                                         <td>{sim.total_payment_amount === null || sim.total_payment_amount === undefined ? '-' : `₹${Number(sim.total_payment_amount).toFixed(2)}`}</td>
                                         <td>{sim.total_pending_amount === null || sim.total_pending_amount === undefined ? '-' : `₹${Number(sim.total_pending_amount).toFixed(2)}`}</td>
                                         <td>

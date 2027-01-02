@@ -347,7 +347,7 @@ $tables = [
         updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         PRIMARY KEY (id),
         UNIQUE KEY uq_crm_closure_lead (lead_id),
-        UNIQUE KEY uq_crm_closure_customer (customer_id),
+        KEY idx_crm_closure_customer (customer_id),
         KEY idx_crm_closure_platform (platform_id),
         KEY idx_crm_closure_status (submission_status),
         CONSTRAINT fk_crm_closure_lead FOREIGN KEY (lead_id) REFERENCES crm_leads(id) ON DELETE CASCADE,

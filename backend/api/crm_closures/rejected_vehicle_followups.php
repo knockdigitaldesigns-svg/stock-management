@@ -10,6 +10,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 $currentUser = authenticate();
 $userId = (int) ($currentUser['user_id'] ?? 0);
 requirePermission('crm_rejected_vehicles.view');
+$canViewAllLeads = crmClosureCanViewAllLeads($userId);
 
 $conn = (new Database())->getConnection();
 if (!$conn) {
@@ -18,8 +19,7 @@ if (!$conn) {
 crmClosureRequireWorkflowSchema($conn);
 crmClosureRequireMultiDeviceSchema($conn);
 
-$stmt = $conn->prepare(
-    "SELECT cf.id AS closure_id, cf.lead_id, cf.username,
+$sql = "SELECT cf.id AS closure_id, cf.lead_id, cf.username,
             cf.vehicle_number AS closure_vehicle_number,
             cf.vehicle_type AS closure_vehicle_type,
             cf.device_type AS closure_device_type,
@@ -29,7 +29,6 @@ $stmt = $conn->prepare(
             (SELECT MAX(f.completed_at)
              FROM crm_lead_followups f
              WHERE f.lead_id = cf.lead_id
-               AND f.updated_by_user_id = l.assigned_user_id
                AND f.completed_at >= item.technician_rejected_at) AS lead_followup_completed_at,
             COALESCE(customer.username, cf.username, l.lead_name) AS customer_name,
             COALESCE(vehicle_type.vehicle_type, cf.vehicle_type) AS vehicle_type,
@@ -44,16 +43,20 @@ $stmt = $conn->prepare(
      WHERE item.installation_status = 'Pending'
        AND item.technician_rejection_status = 'Rejected'
        AND item.lead_conversion_at IS NULL
-       AND cf.submission_status IN ('Approved', 'Installation In Progress')
-       AND l.assigned_user_id = ?
-     ORDER BY item.technician_rejected_at ASC, item.id ASC"
-);
+       AND cf.submission_status IN ('Approved', 'Installation In Progress')";
+if (!$canViewAllLeads) {
+    $sql .= ' AND l.assigned_user_id = ?';
+}
+$sql .= ' ORDER BY item.technician_rejected_at ASC, item.id ASC';
+$stmt = $conn->prepare($sql);
 if (!$stmt) {
     $error = $conn->error;
     $conn->close();
     sendResponse(false, 'Unable to prepare rejected vehicle follow-up list: ' . $error, [], [], 500);
 }
-$stmt->bind_param('i', $userId);
+if (!$canViewAllLeads) {
+    $stmt->bind_param('i', $userId);
+}
 if (!$stmt->execute()) {
     $error = $stmt->error;
     $stmt->close();

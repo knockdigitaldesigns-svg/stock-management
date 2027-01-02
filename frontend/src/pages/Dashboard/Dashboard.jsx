@@ -770,6 +770,7 @@ const Dashboard = () => {
                         <button
                             type="button"
                             className="btn btn-outline"
+                            onMouseDown={(event) => event.preventDefault()}
                             onClick={handleResetFilters}
                             disabled={refreshing}
                         >
