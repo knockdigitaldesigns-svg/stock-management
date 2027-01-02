@@ -929,6 +929,7 @@ const CustomerDetailsPage = () => {
                         <button
                             type="button"
                             className="btn btn-secondary"
+                            onMouseDown={(event) => event.preventDefault()}
                             onClick={handleReset}
                         >
                             <RotateCcw size={16} /> Reset

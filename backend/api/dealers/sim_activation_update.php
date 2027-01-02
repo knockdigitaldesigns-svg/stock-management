@@ -94,7 +94,8 @@ try {
     ensureRenewalHistoryPaymentActionType($conn);
     $conn->begin_transaction();
 
-    $allocationQuery = "SELECT sa.*, s.sim_no AS provider_msisdn
+    $allocationQuery = "SELECT sa.*, s.sim_no AS provider_msisdn,
+                               s.sim_type AS provider_sim_type
                         FROM stock_allocations sa
                         INNER JOIN sims s ON s.id = sa.sim_id
                         WHERE sa.id = ? AND sa.owner_type = 'dealer' AND sa.sim_id IS NOT NULL";
@@ -126,7 +127,9 @@ try {
         }
     }
     $providerMsisdn = trim((string) ($oldAllocation['provider_msisdn'] ?? ''));
+    $providerSimType = trim((string) ($oldAllocation['provider_sim_type'] ?? ''));
     unset($oldAllocation['provider_msisdn']);
+    unset($oldAllocation['provider_sim_type']);
 
     $previousRequestData = is_array($data['previous_pending_payment'] ?? null)
         ? $data['previous_pending_payment']
@@ -583,7 +586,7 @@ try {
     }
 
     if ($action === 'update' && $oldStatus === 'Available' && $newStatus === 'Active') {
-        activateDealerSimWithProvider($providerMsisdn);
+        activateDealerSimWithProvider($providerMsisdn, $providerSimType);
     }
 
     saveDealerSimLifecycle($conn, $id, $oldAllocation, $auditFields, $currentUser);

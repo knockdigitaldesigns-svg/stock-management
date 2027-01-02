@@ -10,7 +10,7 @@ ALTER TABLE crm_lead_closure_forms
     ADD COLUMN submitted_at DATETIME DEFAULT NULL AFTER submitted_by_user_id,
     ADD COLUMN reviewed_by_user_id INT DEFAULT NULL AFTER submitted_at,
     ADD COLUMN reviewed_at DATETIME DEFAULT NULL AFTER approved_at,
-    ADD UNIQUE KEY uq_crm_closure_customer (customer_id),
+    ADD KEY idx_crm_closure_customer (customer_id),
     ADD KEY idx_crm_closure_platform (platform_id),
     ADD CONSTRAINT fk_crm_closure_platform
         FOREIGN KEY (platform_id) REFERENCES platforms(id) ON DELETE RESTRICT,

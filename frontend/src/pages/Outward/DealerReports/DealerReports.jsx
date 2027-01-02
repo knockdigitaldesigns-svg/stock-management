@@ -335,6 +335,7 @@ const DealerReports = () => {
                         }}
                         onReset={() => {
                             setFilters(emptyTableFilters());
+                            setSelectedOwner('');
                             setPage(1);
                         }}
                         items={reportData}

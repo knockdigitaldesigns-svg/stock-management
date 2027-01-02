@@ -218,7 +218,7 @@ CREATE TABLE IF NOT EXISTS crm_lead_closure_forms (
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
     UNIQUE KEY uq_crm_closure_lead (lead_id),
-    UNIQUE KEY uq_crm_closure_customer (customer_id),
+    KEY idx_crm_closure_customer (customer_id),
     KEY idx_crm_closure_platform (platform_id),
     KEY idx_crm_closure_status (submission_status),
     CONSTRAINT fk_crm_closure_lead FOREIGN KEY (lead_id) REFERENCES crm_leads(id) ON DELETE CASCADE,
@@ -357,7 +357,7 @@ ALTER TABLE crm_lead_closure_forms
     ADD COLUMN IF NOT EXISTS reviewed_at DATETIME DEFAULT NULL AFTER approved_at;
 
 ALTER TABLE crm_lead_closure_forms
-    ADD UNIQUE INDEX IF NOT EXISTS uq_crm_closure_customer (customer_id),
+    ADD INDEX IF NOT EXISTS idx_crm_closure_customer (customer_id),
     ADD INDEX IF NOT EXISTS idx_crm_closure_platform (platform_id);
 
 SET @add_crm_closure_platform_fk = IF(

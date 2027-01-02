@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { ArrowLeftRight, Eye, Edit, Trash2, Search, RotateCcw } from 'lucide-react';
 import api from '../../services/api';
 import Pagination from '../../components/Pagination/Pagination';
@@ -31,6 +31,7 @@ const StockTransferPage = () => {
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(10);
     const [pagination, setPagination] = useState({ total: 0, page: 1, page_size: 10, total_pages: 1 });
+    const latestFetchId = useRef(0);
 
     // --------------------------------------------------
     // MODAL STATE
@@ -103,6 +104,7 @@ const StockTransferPage = () => {
     // FETCH TRANSFERS
     // --------------------------------------------------
     const fetchTransfers = useCallback(async () => {
+        const fetchId = ++latestFetchId.current;
         setLoading(true);
         try {
             const params = new URLSearchParams();
@@ -116,6 +118,7 @@ const StockTransferPage = () => {
             params.append('page_size', pageSize);
 
             const res = await api.get(`/stock_transfer/list.php?${params.toString()}`, { skipGlobalError: true });
+            if (fetchId !== latestFetchId.current) return;
             if (res.data?.success) {
                 setTransfers(res.data.data?.transfers || []);
                 const nextPagination = res.data.data?.pagination || { total: 0, page, page_size: pageSize, total_pages: 1 };
@@ -123,9 +126,11 @@ const StockTransferPage = () => {
                 if (page > nextPagination.total_pages) setPage(nextPagination.total_pages);
             }
         } catch (err) {
-            console.error('Failed to fetch transfers', err);
+            if (fetchId === latestFetchId.current) {
+                console.error('Failed to fetch transfers', err);
+            }
         } finally {
-            setLoading(false);
+            if (fetchId === latestFetchId.current) setLoading(false);
         }
     }, [filters, page, pageSize]);
 
@@ -411,11 +416,13 @@ const StockTransferPage = () => {
                     </div>
 
                     <div className="table-filter-actions">
-                        <button className="btn btn-primary table-filter-btn" onClick={() => {}}>
+                        <button type="button" className="btn btn-primary table-filter-btn" onClick={fetchTransfers}>
                             <Search size={16} /> Search
                         </button>
                         <button
+                            type="button"
                             className="btn btn-secondary table-filter-btn"
+                            onMouseDown={(event) => event.preventDefault()}
                             onClick={() => updateFilters(emptyFilters())}
                         >
                             <RotateCcw size={16} /> Reset

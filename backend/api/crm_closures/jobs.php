@@ -231,12 +231,23 @@ $roleStmt->close();
 $isSuperAdmin = isSuperAdminUser(null, $viewerRole);
 $installerFilter = $isSuperAdmin
     ? ''
-    : ' AND (cf.installation_person_user_id = ? OR EXISTS (
-          SELECT 1
-          FROM crm_closure_installation_devices assigned_item
-          WHERE assigned_item.closure_id = cf.id
-            AND assigned_item.installation_person_user_id = ?
-      ))';
+    : ' AND (
+          EXISTS (
+              SELECT 1
+              FROM crm_closure_installation_devices assigned_item
+              WHERE assigned_item.closure_id = cf.id
+                AND COALESCE(assigned_item.installation_person_user_id, cf.installation_person_user_id) = ?
+                AND COALESCE(assigned_item.technician_rejection_status, \'Not Rejected\') <> \'Rejected\'
+          )
+          OR (
+              cf.installation_person_user_id = ?
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM crm_closure_installation_devices existing_item
+                  WHERE existing_item.closure_id = cf.id
+              )
+          )
+      )';
 
 $page = max(1, (int) ($_GET['page'] ?? 1));
 $pageSize = min(100, max(1, (int) ($_GET['page_size'] ?? 10)));

@@ -586,8 +586,9 @@ const RenewalsPage = () => {
     const [dateFromLabel, dateToLabel] = statusDateLabels[filters.status] || statusDateLabels.Active;
     const resetRenewalFilters = () => {
         clearRenewalSelection();
-        renewalFilterKeyRef.current = JSON.stringify({ filters: EMPTY_FILTERS, assignmentSelectionMode });
-        setFilters(EMPTY_FILTERS);
+        const clearedFilters = { ...EMPTY_FILTERS };
+        renewalFilterKeyRef.current = JSON.stringify({ filters: clearedFilters, assignmentSelectionMode });
+        setFilters(clearedFilters);
     };
     const updateAssignmentSelectionMode = (mode) => {
         clearRenewalSelection();
@@ -1118,7 +1119,7 @@ const RenewalsPage = () => {
     };
     const normalizedStatus = String(selected?.sim_status || '').trim().toLowerCase().replace(/[\s_-]/g, '');
     const availableActions = ['deactive', 'deactivated'].includes(normalizedStatus)
-        ? ['Reactivate SIM']
+        ? ['Renew SIM', 'Reactivate SIM']
         : normalizedStatus === 'safecustody'
             ? ['Renew SIM', 'Deactivate SIM']
             : ['active', 'renewed', 'expired'].includes(normalizedStatus)
@@ -1281,7 +1282,7 @@ const RenewalsPage = () => {
                 <button type="button" className="btn btn-primary table-filter-btn" onClick={() => load(1, filters)}>
                     <Search size={16} /> Search
                 </button>
-                <button className="btn btn-secondary table-filter-btn" type="button" onClick={resetRenewalFilters}>
+                <button className="btn btn-secondary table-filter-btn" type="button" onMouseDown={(event) => event.preventDefault()} onClick={resetRenewalFilters}>
                     <RotateCcw size={16} /> Reset
                 </button>
             </div>

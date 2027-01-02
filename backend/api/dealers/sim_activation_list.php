@@ -112,6 +112,8 @@ $sim_date = trim((string) ($_GET['sim_date'] ?? $_GET['expiry_date'] ?? ''));
 $sim_date_operator = strtolower(trim((string) ($_GET['sim_date_operator'] ?? $_GET['expiry_date_operator'] ?? 'exact')));
 $sim_date_from = trim((string) ($_GET['sim_date_from'] ?? $_GET['expiry_date_from'] ?? ''));
 $sim_date_to = trim((string) ($_GET['sim_date_to'] ?? $_GET['expiry_date_to'] ?? ''));
+$updated_date_from = trim((string) ($_GET['updated_date_from'] ?? ''));
+$updated_date_to = trim((string) ($_GET['updated_date_to'] ?? ''));
 $simDateExpression = 'sa.sim_expiry_date';
 $simDateLabel = 'Expiry Date';
 if (strtolower($status) === 'renewed') {
@@ -192,9 +194,24 @@ foreach ([
     }
 }
 
+foreach ([
+    ['value' => $updated_date_from, 'label' => 'Updated Date From'],
+    ['value' => $updated_date_to, 'label' => 'Updated Date To']
+] as $dateFilter) {
+    if ($dateFilter['value'] !== '' && !$isValidDateFilter($dateFilter['value'], 'exact')) {
+        $conn->close();
+        sendResponse(false, 'Invalid ' . $dateFilter['label'] . ' filter.', [], [], 400);
+    }
+}
+
 if ($sim_date_from !== '' && $sim_date_to !== '' && $sim_date_to < $sim_date_from) {
     $conn->close();
     sendResponse(false, 'To Date must be on or after From Date.', [], [], 400);
+}
+
+if ($updated_date_from !== '' && $updated_date_to !== '' && $updated_date_to < $updated_date_from) {
+    $conn->close();
+    sendResponse(false, 'Updated Date To must be on or after Updated Date From.', [], [], 400);
 }
 
 if ($search !== '') {
@@ -260,6 +277,18 @@ if ($sim_date_from !== '') {
 if ($sim_date_to !== '') {
     $whereClauses[] = "$simDateExpression < DATE_ADD(?, INTERVAL 1 DAY)";
     $params[] = $sim_date_to;
+    $types .= 's';
+}
+
+if ($updated_date_from !== '') {
+    $whereClauses[] = 'sa.updated_at >= ?';
+    $params[] = $updated_date_from;
+    $types .= 's';
+}
+
+if ($updated_date_to !== '') {
+    $whereClauses[] = 'sa.updated_at < DATE_ADD(?, INTERVAL 1 DAY)';
+    $params[] = $updated_date_to;
     $types .= 's';
 }
 
@@ -409,6 +438,7 @@ $query = "SELECT
             $renewalDateSelect,
             sa.sim_expiry_date as expiry_date,
             sa.sim_deactivation_date as deactivation_date,
+            sa.updated_at as updated_date,
             sa.sim_status,
             COALESCE(sa.sim_validity_id, s.sim_validity_id) as sim_validity_id,
             sa.sim_amount,

@@ -139,9 +139,9 @@ const FormApprovalPage = () => {
             return;
         }
         const confirmed = await confirm({
-            title: 'Assign Converted Vehicle',
-            message: `Assign ${item.customer_name}'s vehicle ${item.vehicle_number || 'without a vehicle number'} to ${installer.person_name} (${installer.account_name})? Other vehicles in this installation will remain unchanged.`,
-            confirmLabel: 'Assign Vehicle',
+            title: 'Approve Rejected Vehicle',
+            message: `Approve ${item.customer_name}'s corrected vehicle ${item.vehicle_number || 'without a vehicle number'} and assign it to ${installer.person_name} (${installer.account_name})? Other vehicles in this installation will remain unchanged.`,
+            confirmLabel: 'Approve & Assign',
             confirmClassName: 'btn-primary'
         });
         if (!confirmed) return;
@@ -161,7 +161,7 @@ const FormApprovalPage = () => {
                 setError(response.data?.message || 'Unable to assign converted vehicle.');
                 return;
             }
-            setMessage(response.data.message || 'Vehicle assigned successfully.');
+            setMessage(response.data.message || 'Corrected vehicle approved and assigned successfully.');
             setAssignmentSelections((current) => {
                 const updated = { ...current };
                 delete updated[selectionKey];
@@ -260,9 +260,9 @@ const FormApprovalPage = () => {
             {error && <div className="alert alert-danger" role="alert">{error}</div>}
             {canAssignInstallations && (
                 <section className="card closure-workflow-card">
-                    <h3>Converted Rejected Vehicles — Assign Installation</h3>
+                    <h3>Rejected Vehicle Resubmissions — Form Approval</h3>
                     <p className="page-subtitle">
-                        Only vehicles followed up and converted by their lead owner appear here. Assigning a vehicle does not change its siblings.
+                        Corrected vehicles resubmitted by their lead owner appear here. Approve and assign each vehicle independently; siblings remain unchanged.
                     </p>
                     <div className="table-container">
                         <table className="table closure-workflow-table">
@@ -278,7 +278,7 @@ const FormApprovalPage = () => {
                             </thead>
                             <tbody>
                                 {rejectedInstallations.length === 0 ? (
-                                    <tr><td colSpan="6">No converted rejected vehicles are waiting for assignment.</td></tr>
+                                    <tr><td colSpan="6">No rejected vehicle resubmissions are awaiting approval.</td></tr>
                                 ) : rejectedInstallations.map((item) => {
                                     const selectionKey = `rejected-${item.closure_id}-${item.device_sequence}`;
                                     const selection = assignmentSelections[selectionKey] || {};
@@ -295,7 +295,7 @@ const FormApprovalPage = () => {
                                             <td data-label="Vehicle">
                                                 {item.vehicle_number || item.closure_vehicle_number || 'Vehicle number not entered'}
                                                 <small style={{ display: 'block' }}>
-                                                    Vehicle {item.device_sequence} · {item.vehicle_type} · {item.device_type}
+                                                    Vehicle {item.device_sequence} · {item.vehicle_type} · {item.device_type} · {item.validity_months} Months · ₹{Number(item.sale_amount || 0).toFixed(2)}
                                                 </small>
                                             </td>
                                             <td data-label="Technician Note">{item.technician_rejection_note || 'No note provided.'}</td>
@@ -329,7 +329,7 @@ const FormApprovalPage = () => {
                                                     disabled={savingId !== null || !selectedInstaller}
                                                     onClick={() => reassignRejectedVehicle(item)}
                                                 >
-                                                    {savingId === selectionKey ? 'Assigning...' : 'Assign Vehicle'}
+                                                    {savingId === selectionKey ? 'Approving...' : 'Approve & Assign'}
                                                 </button>
                                             </td>
                                         </tr>
