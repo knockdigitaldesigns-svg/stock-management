@@ -8,7 +8,7 @@ handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') sendResponse(false, 'Method not allowed', [], [], 405);
 
 $currentUser = authenticate();
-requirePermission('stock.update');
+requireAnyPermission(['stock.update', 'stock.delete_dealer_allocation']);
 $data = json_decode(file_get_contents('php://input'), true);
 $allocationId = (int) ($data['allocation_id'] ?? 0);
 $requestedDealerId = isset($data['dealer_id']) ? (int) $data['dealer_id'] : 0;
@@ -38,10 +38,13 @@ try {
     if (!$allocation) throw new OutOfBoundsException('Stock allocation not found.');
 
     $isDealerAllocation = $allocation['owner_type'] === 'dealer';
-    if ($isDealerAllocation && !isSuperAdminUser((int) ($currentUser['user_id'] ?? 0))) {
+    if ($isDealerAllocation && !userHasPermission(
+        (int) ($currentUser['user_id'] ?? 0),
+        'stock.delete_dealer_allocation'
+    )) {
         $conn->rollback();
         $conn->close();
-        sendResponse(false, 'Only a Super Admin can delete dealer allocations.', [], [], 403);
+        sendResponse(false, 'You do not have permission to delete dealer allocations.', [], [], 403);
     }
     if ($isDealerAllocation && $requestedDealerId < 0) {
         throw new InvalidArgumentException('A valid dealer ID is required.');

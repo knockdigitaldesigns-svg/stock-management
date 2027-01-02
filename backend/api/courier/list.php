@@ -24,8 +24,6 @@ if (!$conn) {
 require_once __DIR__ . '/setup_table.php';
 
 $userId = (int)($currentUser['user_id'] ?? 0);
-$isSuperAdmin = isSuperAdminUser($userId);
-$userPermissions = getUserPermissions($userId);
 $currentUserDetails = getCurrentUserDetails($userId);
 $currentRole = preg_replace('/[^a-z0-9]/i', '', strtolower((string) (
     $currentUserDetails['role_name']
@@ -36,11 +34,11 @@ $currentRole = preg_replace('/[^a-z0-9]/i', '', strtolower((string) (
 )));
 $isEmployeeRequest = in_array($currentRole, ['employee', 'tl'], true);
 
-if (!$isSuperAdmin && !in_array('courier.view', $userPermissions, true)) {
+if (!userHasPermission($userId, 'courier.view')) {
     sendResponse(false, "Unauthorized access", [], [], 403);
 }
 
-$canApprove = $isSuperAdmin || in_array('courier.approve', $userPermissions, true);
+$canApprove = userHasPermission($userId, 'courier.approve');
 $where = [];
 $params = [];
 $types = '';
@@ -166,6 +164,14 @@ $sql = "
         cr.customer_id,
         cr.is_new_customer,
         cr.new_customer_data,
+        (
+            SELECT ci.installation_date
+            FROM customer_installations ci
+            WHERE ci.vehicle_id = CAST(JSON_UNQUOTE(JSON_EXTRACT(cr.new_customer_data, '$.step2.vehicle_record_id')) AS UNSIGNED)
+              AND ci.customer_id = cr.customer_id
+            ORDER BY ci.created_at DESC, ci.id DESC
+            LIMIT 1
+        ) AS replacement_installation_date,
         dl.dealer_name,
         dl.installation_status AS dealer_status,
         tech.technician_name,

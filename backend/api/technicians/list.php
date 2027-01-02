@@ -9,7 +9,24 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     sendResponse(false, "Method not allowed", [], [], 405);
 }
 
-authenticate();
+requireAnyPermission([
+    'technicians.view',
+    'technicians.add',
+    'technicians.edit',
+    'dealers.view',
+    'dealers.add',
+    'dealers.edit',
+    'stock.view',
+    'stock.update',
+    'stock_transfer.view',
+    'stock_transfer.add',
+    'customers.view',
+    'customers.add',
+    'customers.edit',
+    'device_alert.view',
+    'device_alert.edit',
+    'outward_reports.view'
+]);
 
 $db = new Database();
 $conn = $db->getConnection();

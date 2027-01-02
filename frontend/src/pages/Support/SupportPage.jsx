@@ -12,15 +12,12 @@ const initialVerification = { mobile_no: '', vehicle_no: '', imei_no: '', userna
 const statuses = ['Open', 'Assigned', 'In Progress', 'Resolved', 'Closed'];
 
 const SupportPage = () => {
-    const { hasPermission, currentUser, refreshPermissions } = useAuth();
-    const roleName = typeof currentUser?.role === 'string'
-        ? currentUser.role
-        : currentUser?.role?.name || currentUser?.role?.role_name || currentUser?.role_name || '';
-    const isSuperAdmin = ['super admin', 'super_admin'].includes(String(roleName).trim().toLowerCase());
+    const { hasPermission, refreshPermissions } = useAuth();
     const canCreateTicket = hasPermission('support.add');
     const canAssignTicket = hasPermission('support.assign');
     const canEditTicket = hasPermission('support.edit');
     const canCloseTicket = hasPermission('support.close');
+    const canManageQuestions = hasPermission('support.qa.manage');
     const [step, setStep] = useState(1);
     const [verification, setVerification] = useState(initialVerification);
     const [customer, setCustomer] = useState(null);
@@ -246,7 +243,7 @@ const SupportPage = () => {
             <Pagination currentPage={page} totalItems={pagination.total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} itemName="tickets" />
         </div>
 
-        {isSuperAdmin && <div className="card" style={{ marginTop: 20 }}><div className="customer-section-title"><ShieldQuestion size={20} /><h3>Manage Support Questions</h3></div><form onSubmit={saveQuestion}><div className="form-group"><label className="form-label">Question</label><input className="form-control" value={questionForm.question} onChange={(event) => setQuestionForm({ ...questionForm, question: event.target.value })} required /></div><div className="form-group"><label className="form-label">Answer</label><textarea className="form-control" rows="3" value={questionForm.answer} onChange={(event) => setQuestionForm({ ...questionForm, answer: event.target.value })} required /></div><button className="btn btn-primary" disabled={saving}>{questionForm.id ? 'Update Question' : 'Add Question'}</button></form><div className="table-container" style={{ marginTop: 16 }}><table><thead><tr><th>Question</th><th>Answer</th><th>Actions</th></tr></thead><tbody>{questions.map((question) => <tr key={question.id}><td>{question.question}</td><td>{question.answer}</td><td><button className="btn btn-outline" type="button" onClick={() => setQuestionForm({ ...question, is_active: Boolean(Number(question.is_active)) })}>Edit</button> <button className="btn btn-danger" type="button" onClick={() => deleteQuestion(question.id)}>Delete</button></td></tr>)}</tbody></table></div></div>}
+        {canManageQuestions && <div className="card" style={{ marginTop: 20 }}><div className="customer-section-title"><ShieldQuestion size={20} /><h3>Manage Support Questions</h3></div><form onSubmit={saveQuestion}><div className="form-group"><label className="form-label">Question</label><input className="form-control" value={questionForm.question} onChange={(event) => setQuestionForm({ ...questionForm, question: event.target.value })} required /></div><div className="form-group"><label className="form-label">Answer</label><textarea className="form-control" rows="3" value={questionForm.answer} onChange={(event) => setQuestionForm({ ...questionForm, answer: event.target.value })} required /></div><button className="btn btn-primary" disabled={saving}>{questionForm.id ? 'Update Question' : 'Add Question'}</button></form><div className="table-container" style={{ marginTop: 16 }}><table><thead><tr><th>Question</th><th>Answer</th><th>Actions</th></tr></thead><tbody>{questions.map((question) => <tr key={question.id}><td>{question.question}</td><td>{question.answer}</td><td><button className="btn btn-outline" type="button" onClick={() => setQuestionForm({ ...question, is_active: Boolean(Number(question.is_active)) })}>Edit</button> <button className="btn btn-danger" type="button" onClick={() => deleteQuestion(question.id)}>Delete</button></td></tr>)}</tbody></table></div></div>}
 
         {selectedTicket && (
             <div className="modal-overlay" onClick={() => setSelectedTicket(null)}>

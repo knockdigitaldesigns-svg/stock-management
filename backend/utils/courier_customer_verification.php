@@ -3,6 +3,127 @@
 require_once __DIR__ . '/customer_payment_verification.php';
 require_once __DIR__ . '/courier_customer_validation.php';
 
+function courierReplacementWorkflowVehicleForRecord(array $workflow, int $vehicleId = 0): ?array
+{
+    $step2 = is_array($workflow['step2'] ?? null) ? $workflow['step2'] : null;
+    if ($step2 && ($vehicleId <= 0 || (int) ($step2['vehicle_record_id'] ?? 0) === $vehicleId)) {
+        return $step2;
+    }
+
+    foreach (($workflow['vehicles'] ?? []) as $vehicle) {
+        if (!is_array($vehicle)) {
+            continue;
+        }
+        if ($vehicleId <= 0 || (int) ($vehicle['vehicle_record_id'] ?? 0) === $vehicleId) {
+            return $vehicle;
+        }
+    }
+
+    return null;
+}
+
+function courierReplacementPaymentTransactionEntries(array $replacement, string $fallbackKey = ''): array
+{
+    $amountPaid = (float) ($replacement['replacement_amount_paid'] ?? 0);
+    if ($amountPaid <= 0) {
+        return [];
+    }
+
+    $paymentMode = trim((string) ($replacement['payment_mode'] ?? ''));
+    $isCash = $paymentMode === 'Cash';
+    $paymentDate = trim((string) (
+        $replacement['payment_date']
+        ?? $replacement['replacement_date']
+        ?? date('Y-m-d')
+    ));
+    if ($paymentDate === '') {
+        $paymentDate = trim((string) ($replacement['replacement_date'] ?? date('Y-m-d')));
+    }
+
+    return [[
+        'request_key' => 'replacement-' . substr(
+            hash('sha256', (string) ($replacement['request_key'] ?? $fallbackKey)),
+            0,
+            24
+        ),
+        'transaction_type' => $isCash ? 'none' : 'new',
+        'transaction_id' => $isCash ? '' : trim((string) ($replacement['transaction_id'] ?? '')),
+        'original_transaction_amount' => $isCash ? null : $amountPaid,
+        'allocation_amount' => $amountPaid,
+        'amount' => $amountPaid,
+        'payment_mode' => $paymentMode,
+        'payment_date' => $paymentDate
+    ]];
+}
+
+function normalizeCourierReplacementWorkflowPaymentEntries(array $workflow): array
+{
+    if (($workflow['source'] ?? '') !== 'customer_vehicle_replacement'
+        || !is_array($workflow['vehicles'] ?? null)) {
+        return $workflow;
+    }
+
+    foreach ($workflow['vehicles'] as $index => $vehicle) {
+        if (!is_array($vehicle) || !is_array($vehicle['payment_part2'] ?? null)) {
+            continue;
+        }
+
+        $part2 = $vehicle['payment_part2'];
+        $amountPaid = (float) ($part2['amount_paid'] ?? $part2['amountPaid'] ?? 0);
+        $entries = is_array($part2['transaction_entries'] ?? null)
+            ? $part2['transaction_entries']
+            : [];
+        $entryTotal = 0.0;
+        foreach ($entries as $entry) {
+            if (is_array($entry)) {
+                $entryTotal += (float) ($entry['allocation_amount'] ?? $entry['amount'] ?? 0);
+            }
+        }
+        if (round($entryTotal * 100) === round($amountPaid * 100)) {
+            $part2['transaction_entries'] = $entries;
+            $vehicle['payment_part2'] = $part2;
+            $workflow['vehicles'][$index] = $vehicle;
+            continue;
+        }
+
+        $part1 = is_array($vehicle['payment_part1'] ?? null) ? $vehicle['payment_part1'] : [];
+        $replacement = is_array($workflow['replacement'] ?? null) ? $workflow['replacement'] : [];
+        $replacement['replacement_amount_paid'] = $amountPaid;
+        $replacement['request_key'] = (string) (
+            $replacement['request_key']
+            ?? ('courier-replacement-' . (int) ($vehicle['vehicle_record_id'] ?? $index))
+        );
+        $replacement['payment_mode'] = (string) (
+            $part2['payment_mode']
+            ?? $part2['paymentMode']
+            ?? $part1['payment_mode']
+            ?? $part1['paymentMode']
+            ?? ''
+        );
+        $replacement['transaction_id'] = (string) (
+            $part2['transaction_id']
+            ?? $part2['transactionId']
+            ?? $part1['transaction_id']
+            ?? $part1['transactionId']
+            ?? ''
+        );
+        $replacement['payment_date'] = (string) (
+            $part2['payment_date']
+            ?? $part2['paymentDate']
+            ?? $replacement['payment_date']
+            ?? date('Y-m-d')
+        );
+        $part2['transaction_entries'] = courierReplacementPaymentTransactionEntries(
+            $replacement,
+            (string) $replacement['request_key']
+        );
+        $vehicle['payment_part2'] = $part2;
+        $workflow['vehicles'][$index] = $vehicle;
+    }
+
+    return $workflow;
+}
+
 function resolveCourierReplacementContext(mysqli $conn, array $submissionData): ?array
 {
     if (($submissionData['source'] ?? '') !== 'courier') {
@@ -54,7 +175,8 @@ function resolveCourierReplacementContext(mysqli $conn, array $submissionData): 
     }
 
     $workflow = json_decode((string) ($request['new_customer_data'] ?? ''), true);
-    $vehicle = is_array($workflow['step2'] ?? null) ? $workflow['step2'] : [];
+    $vehicle = is_array($workflow) ? courierReplacementWorkflowVehicleForRecord($workflow) : null;
+    $vehicle = is_array($vehicle) ? $vehicle : [];
     $vehicleId = (int) ($vehicle['vehicle_record_id'] ?? 0);
     if ($vehicleId <= 0) {
         return null;

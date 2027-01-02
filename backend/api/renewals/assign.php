@@ -31,7 +31,7 @@ $conn = (new Database())->getConnection();
 if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
 }
-$assignedByUserId = requireRenewalDistributionAccess($conn);
+$assignedByUserId = requireRenewalDistributionAccess($conn, ['customer_renewals.assign']);
 $auditUser = authenticate();
 ensureRenewalTables($conn);
 $eligibleUserCondition = renewalDistributionEligibleUserCondition();

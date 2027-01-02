@@ -73,6 +73,20 @@ a {
   color: var(--primary-color);
 }
 
+.inventory-count-button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--primary-color);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.inventory-count-button:hover {
+  color: var(--primary-hover);
+}
+
 /* Layout */
 .app-container {
   display: flex;

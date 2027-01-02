@@ -85,14 +85,13 @@ const RenewalsPage = () => {
     const { confirm, confirmationDialog } = useConfirmation();
     const location = useLocation();
     const navigate = useNavigate();
-    const { currentUser, hasPermission } = useAuth();
-    const roleName = typeof currentUser?.role === 'string'
-        ? currentUser.role
-        : currentUser?.role?.name || currentUser?.role_name || '';
-    const isSuperAdmin = String(roleName).trim().toLowerCase().replace(/[\s_-]/g, '') === 'superadmin';
-    const canManageRenewalAssignments = isSuperAdmin;
-    const canEditRenewal = isSuperAdmin || hasPermission('customer_renewals.edit') || hasPermission('customer_renewals.renew');
-    const canDeleteRenewal = isSuperAdmin || hasPermission('renewals.delete');
+    const { hasPermission } = useAuth();
+    const canAssignRenewals = hasPermission('customer_renewals.assign');
+    const canTransferRenewals = hasPermission('customer_renewals.transfer');
+    const canManageRenewalAssignments = canAssignRenewals || canTransferRenewals;
+    const canRequestRenewalUndo = hasPermission('customer_renewals.undo_request');
+    const canEditRenewal = hasPermission('customer_renewals.edit') || hasPermission('customer_renewals.renew');
+    const canDeleteRenewal = hasPermission('renewals.delete');
     const exportMenuRef = useRef(null);
     const [rows, setRows] = useState([]);
     const [assignmentEmployees, setAssignmentEmployees] = useState([]);
@@ -113,6 +112,14 @@ const RenewalsPage = () => {
     const [summaryCounts, setSummaryCounts] = useState(null);
     const [summaryLoading, setSummaryLoading] = useState(true);
     const [summaryError, setSummaryError] = useState('');
+
+    useEffect(() => {
+        setAssignmentSelectionMode((current) => {
+            if (current === 'unassigned' && !canAssignRenewals && canTransferRenewals) return 'assigned';
+            if (current === 'assigned' && !canTransferRenewals && canAssignRenewals) return 'unassigned';
+            return current;
+        });
+    }, [canAssignRenewals, canTransferRenewals]);
     const [years, setYears] = useState([]);
     const [pagination, setPagination] = useState({ page: 1, page_size: 10, total: 0 });
     const [loading, setLoading] = useState(true);
@@ -461,7 +468,7 @@ const RenewalsPage = () => {
         selectedAllFilteredKey === currentFilterKey ||
         selectedRenewalIds.size === pagination.total
     );
-    const renewalTableColumnCount = 17 + (canManageRenewalAssignments ? 1 : 0) + (isSuperAdmin ? 1 : 0);
+    const renewalTableColumnCount = 17 + (canManageRenewalAssignments ? 2 : 0);
     const assignmentEmployeeOptions = assignmentEmployees.map((employee) => ({
         value: String(employee.id),
         label: `${employee.employee_name} (${employee.role_name})`
@@ -529,6 +536,10 @@ const RenewalsPage = () => {
     };
 
     const assignSelectedRenewals = async () => {
+        if (isTransferMode ? !canTransferRenewals : !canAssignRenewals) {
+            showGlobalError('You do not have permission to perform this renewal assignment action.');
+            return;
+        }
         if (!selectedRenewalIds.size || !selectedEmployeeId) {
             showGlobalError('Select at least one renewal and an employee.');
             return;
@@ -757,7 +768,7 @@ const RenewalsPage = () => {
                 history_id: Number(undoTarget.undo_history_id),
                 reason: undoReason.trim()
             });
-            setNotice(response.data?.message || 'Renewal undo submitted for Super Admin verification.');
+            setNotice(response.data?.message || 'Renewal undo submitted for verification.');
             setUndoTarget(null);
             setUndoReason('');
             await load(pagination.page, filters);
@@ -1180,7 +1191,7 @@ const RenewalsPage = () => {
                     </select>
                 </div>
 
-                {isSuperAdmin && (
+                {canManageRenewalAssignments && (
                     <div className="filter-group">
                         <label className="filter-label" htmlFor="renewals-assigned-user-filter">Assigned User</label>
                         <select
@@ -1286,8 +1297,8 @@ const RenewalsPage = () => {
                             onChange={(event) => updateAssignmentSelectionMode(event.target.value)}
                             disabled={assigningRenewals || selectingAllRenewals}
                         >
-                            <option value="unassigned">Assign Unassigned Renewals</option>
-                            <option value="assigned">Transfer Assigned Renewals</option>
+                            {canAssignRenewals && <option value="unassigned">Assign Unassigned Renewals</option>}
+                            {canTransferRenewals && <option value="assigned">Transfer Assigned Renewals</option>}
                         </select>
                     </label>
                     <div style={{ display: 'grid', gap: 8, minWidth: 260 }}>
@@ -1336,7 +1347,7 @@ const RenewalsPage = () => {
                             </th>
                         )}
                         {['Installation Date', 'Updated Date', 'Username', 'Mobile No', 'Vehicle No', 'IMEI No', 'SIM No', 'Device Model', 'Next Renewal Date', 'Platform', 'Validity', 'Total Amount', 'Amount Paid', 'Pending Amount', 'Payment Status', 'SIM Status'].map((heading) => <th key={heading}>{heading}</th>)}
-                        {isSuperAdmin && <th>Assigned Employee</th>}
+                        {canManageRenewalAssignments && <th>Assigned Employee</th>}
                         <th>Actions</th>
                     </tr>
                 </thead>
@@ -1376,13 +1387,13 @@ const RenewalsPage = () => {
                             <td>{Number(row.total_payment_amount || 0) > 0 ? `₹${Number(row.total_amount_pending).toFixed(2)}` : '-'}</td>
                             <td>{row.payment_status ? <span className={`badge ${row.payment_status === 'Paid' ? 'badge-success' : row.payment_status === 'Partially Paid' ? 'badge-warning' : 'badge-danger'}`}>{row.payment_status}</span> : '-'}</td>
                             <td><span className="badge">{display(row.sim_status)}</span></td>
-                            {isSuperAdmin && <td>{row.assigned_user_id ? display(row.assigned_employee) : 'Unassigned'}</td>}
+                            {canManageRenewalAssignments && <td>{row.assigned_user_id ? display(row.assigned_employee) : 'Unassigned'}</td>}
                             <td>
                                 <div style={{ display: 'flex', gap: 6 }}>
                                     <WhatsAppButton className="btn" mobileNumber={row.primary_mobile_no} recordName={row.username} onClick={() => sendRenewalWhatsApp(row.id)} />
                                     <button className="btn" type="button" title="View" onClick={() => openView(row)}><Eye size={16} /></button>
                                     {canEditRenewal && <button className="btn" type="button" title="Edit" onClick={() => openEdit(row)}><Pencil size={16} /></button>}
-                                    {isSuperAdmin && row.undo_history_id && <button className="btn" type="button" title="Undo Renewal" aria-label={`Undo renewal for ${row.vehicle_no}`} onClick={() => { setUndoTarget(row); setUndoReason(''); }}><Undo2 size={16} /></button>}
+                                    {canRequestRenewalUndo && row.undo_history_id && <button className="btn" type="button" title="Undo Renewal" aria-label={`Undo renewal for ${row.vehicle_no}`} onClick={() => { setUndoTarget(row); setUndoReason(''); }}><Undo2 size={16} /></button>}
                                     {canDeleteRenewal && <button className="btn btn-danger" type="button" title="Delete" onClick={() => { setDeleteTarget(row); setModal('delete'); }}><Trash2 size={16} /></button>}
                                 </div>
                             </td>
@@ -1588,7 +1599,7 @@ const RenewalsPage = () => {
     <Modal isOpen={modal === 'delete'} onClose={() => setModal(null)} title="Delete Renewal" maxWidth="460px" footer={<><button className="btn" type="button" onClick={() => setModal(null)}>Cancel</button><button className="btn btn-danger" type="button" disabled={saving} onClick={deleteRenewal}>{saving ? 'Submitting...' : 'Submit for Verification'}</button></>}><p>This renewal record will be deleted only after Super Admin verification. Submit the deletion request?</p></Modal>
     <Modal isOpen={Boolean(undoTarget)} onClose={() => { if (!undoing) setUndoTarget(null); }} title="Undo Renewal" maxWidth="560px" footer={<><button className="btn" type="button" disabled={undoing} onClick={() => setUndoTarget(null)}>Cancel</button><button className="btn btn-danger" type="button" disabled={undoing || !undoReason.trim()} onClick={undoRenewal}>{undoing ? 'Submitting...' : 'Submit Undo for Verification'}</button></>}>
         {undoTarget && <div>
-            <p>The previous renewal state will be restored only after Super Admin verification. Submit this reversal request only if this specific transaction should be undone.</p>
+            <p>The previous renewal state will be restored only after verification. Submit this reversal request only if this specific transaction should be undone.</p>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10, marginBottom: 16 }}>
                 <div><strong>Customer</strong><div>{undoTarget.customer_record_id ? `Customer #${undoTarget.customer_record_id}` : '-'}</div></div>
                 <div><strong>Username</strong><div>{display(undoTarget.username)}</div></div>

@@ -30,6 +30,8 @@ $deviceType = trim((string) ($data->device_type ?? ''));
 $validityMonths = filter_var($data->validity_months ?? null, FILTER_VALIDATE_INT);
 $deviceCount = filter_var($data->device_count ?? null, FILTER_VALIDATE_INT);
 $saleAmountId = filter_var($data->sale_amount_id ?? null, FILTER_VALIDATE_INT);
+$deviceAssignmentsProvided = property_exists($data, 'device_assignments');
+$rawDeviceAssignments = $data->device_assignments ?? null;
 $amountStatus = trim((string) ($data->amount_status ?? ''));
 $amountPaidInput = trim((string) ($data->amount_paid ?? ''));
 $appNameProvided = property_exists($data, 'app_name');
@@ -44,9 +46,6 @@ if ($username === '' || !preg_match('/^[a-zA-Z0-9._-]{1,100}$/', $username)) {
 if (!preg_match('/^\d{10}$/', $customerNumber)) {
     sendResponse(false, 'Enter a valid 10-digit Customer Mobile Number.', [], [], 400);
 }
-if ($vehicleType === '' || mb_strlen($vehicleType) > 100) {
-    sendResponse(false, 'A valid vehicle type is required.', [], [], 400);
-}
 if ($commitmentDate === '' ||
     !preg_match('/^\d{4}-\d{2}-\d{2}$/', $commitmentDate) ||
     !checkdate((int) substr($commitmentDate, 5, 2), (int) substr($commitmentDate, 8, 2), (int) substr($commitmentDate, 0, 4))) {
@@ -55,34 +54,79 @@ if ($commitmentDate === '' ||
 if ($location === '' || mb_strlen($location) > 150 || !preg_match('/^\d{6}$/', $pincode)) {
     sendResponse(false, 'Location and a valid 6-digit pincode are required.', [], [], 400);
 }
-if ($deviceType === '' || mb_strlen($deviceType) > 100 ||
-    $deviceCount === false || $deviceCount <= 0 || $deviceCount > 65535) {
-    sendResponse(false, 'A device type and positive device count are required.', [], [], 400);
+if ($deviceCount === false || $deviceCount <= 0 || $deviceCount > 65535) {
+    sendResponse(false, 'A positive device count is required.', [], [], 400);
 }
-if ($validityMonths === false || $validityMonths <= 0) {
-    sendResponse(false, 'Select a valid SIM validity.', [], [], 400);
+$deviceAssignments = [];
+if ($deviceAssignmentsProvided) {
+    if (!is_array($rawDeviceAssignments) || count($rawDeviceAssignments) !== $deviceCount) {
+        sendResponse(false, 'Provide one device model and price for each vehicle.', [], [], 400);
+    }
+    foreach ($rawDeviceAssignments as $assignment) {
+        if (!is_object($assignment)) {
+            sendResponse(false, 'Each vehicle assignment must include a device model and price.', [], [], 400);
+        }
+        $assignmentVehicleNumber = strtoupper(trim((string) ($assignment->vehicle_number ?? '')));
+        $assignmentVehicleType = trim((string) ($assignment->vehicle_type ?? ''));
+        $assignmentValidity = filter_var($assignment->validity_months ?? null, FILTER_VALIDATE_INT);
+        $assignmentDeviceType = trim((string) ($assignment->device_type ?? ''));
+        $assignmentSaleAmountId = filter_var($assignment->sale_amount_id ?? null, FILTER_VALIDATE_INT);
+        if ($assignmentVehicleNumber === '' || mb_strlen($assignmentVehicleNumber) > 10 ||
+            strpos($assignmentVehicleNumber, ',') !== false ||
+            $assignmentVehicleType === '' || mb_strlen($assignmentVehicleType) > 100 ||
+            $assignmentValidity === false || $assignmentValidity <= 0 ||
+            $assignmentDeviceType === '' || mb_strlen($assignmentDeviceType) > 100 ||
+            $assignmentSaleAmountId === false || $assignmentSaleAmountId <= 0) {
+            sendResponse(false, 'Enter a vehicle type, validity, vehicle number, device model, and mapped unit price for every row.', [], [], 400);
+        }
+        $deviceAssignments[] = [
+            'vehicle_number' => $assignmentVehicleNumber,
+            'vehicle_type' => $assignmentVehicleType,
+            'validity_months' => (int) $assignmentValidity,
+            'device_type' => $assignmentDeviceType,
+            'sale_amount_id' => (int) $assignmentSaleAmountId
+        ];
+    }
+    $vehicleNumbers = array_column($deviceAssignments, 'vehicle_number');
+    $vehicleType = $deviceAssignments[0]['vehicle_type'];
+    $validityMonths = $deviceAssignments[0]['validity_months'];
+    $deviceType = $deviceAssignments[0]['device_type'];
+    $saleAmountId = $deviceAssignments[0]['sale_amount_id'];
+} else {
+    if ($vehicleType === '' || mb_strlen($vehicleType) > 100 ||
+        $validityMonths === false || $validityMonths <= 0 ||
+        $deviceType === '' || mb_strlen($deviceType) > 100 ||
+        $saleAmountId === false || $saleAmountId <= 0) {
+        sendResponse(false, 'A vehicle type, SIM validity, device type, and preset price are required.', [], [], 400);
+    }
+    $vehicleNumbers = crmClosureParseVehicleNumbers($vehicleNumber);
+    $deviceAssignments = array_map(
+        static function ($sequence) use ($vehicleNumbers, $deviceType, $saleAmountId) {
+            return [
+                'vehicle_number' => $vehicleNumbers[$sequence - 1] ?? '',
+                'vehicle_type' => $vehicleType,
+                'validity_months' => (int) $validityMonths,
+                'device_type' => $deviceType,
+                'sale_amount_id' => (int) $saleAmountId
+            ];
+        },
+        range(1, $deviceCount)
+    );
 }
-$vehicleNumbers = crmClosureParseVehicleNumbers($vehicleNumber);
 if (count($vehicleNumbers) === 0) {
     sendResponse(false, 'Enter at least one vehicle number.', [], [], 400);
-}
-if (strlen($vehicleNumber) > 65535) {
-    sendResponse(false, 'The combined vehicle numbers exceed the supported limit.', [], [], 400);
-}
-if (count($vehicleNumbers) > $deviceCount) {
-    sendResponse(false, 'Enter no more vehicle numbers than the device count.', [], [], 400);
 }
 if (count(array_unique($vehicleNumbers)) !== count($vehicleNumbers)) {
     sendResponse(false, 'Each device must have a different vehicle number.', [], [], 400);
 }
 foreach ($vehicleNumbers as $number) {
     if ($number === '' || mb_strlen($number) > 10) {
-        sendResponse(false, 'Enter one valid vehicle number per comma-separated entry.', [], [], 400);
+        sendResponse(false, 'Enter one valid vehicle number per device.', [], [], 400);
     }
 }
 $vehicleNumber = implode(',', $vehicleNumbers);
-if ($saleAmountId === false || $saleAmountId <= 0) {
-    sendResponse(false, 'Select a preset price for the selected device type.', [], [], 400);
+if (strlen($vehicleNumber) > 65535) {
+    sendResponse(false, 'The combined vehicle numbers exceed the supported limit.', [], [], 400);
 }
 if (!in_array($amountStatus, ['Paid', 'Not Paid', 'Partially Paid'], true)) {
     sendResponse(false, 'Select a valid payment status.', [], [], 400);
@@ -122,6 +166,7 @@ if (!preg_match('/^(tinytext|text|mediumtext|longtext)$/i', (string) $vehicleNum
     }
 }
 crmClosureRequireWorkflowSchema($conn);
+crmClosureRequireMultiDeviceSchema($conn);
 requireSaleAmountDeviceTypeMappingSchema($conn);
 if (!$conn->begin_transaction()) {
     $error = $conn->error;
@@ -170,11 +215,9 @@ try {
         $username = (string) $customerMatch['customer']['username'];
     }
 
-    if (!crmClosureIsActiveMasterValue($conn, 'vehicle_types', 'vehicle_type', $vehicleType)) {
-        throw new DomainException('Select an available vehicle type.');
-    }
-    if (!crmClosureIsActiveMasterValue($conn, 'device_types', 'device_type', $deviceType)) {
-        throw new DomainException('Select an available device type.');
+    $vehicleTypeStmt = $conn->prepare('SELECT id FROM vehicle_types WHERE vehicle_type = ? LIMIT 1');
+    if (!$vehicleTypeStmt) {
+        throw new RuntimeException('Unable to prepare vehicle type lookup: ' . $conn->error);
     }
     $validityStmt = $conn->prepare(
         "SELECT id
@@ -183,21 +226,49 @@ try {
          LIMIT 1"
     );
     if (!$validityStmt) {
+        $vehicleTypeStmt->close();
         throw new RuntimeException('Unable to prepare SIM validity validation: ' . $conn->error);
     }
-    $validityStmt->bind_param('i', $validityMonths);
-    if (!$validityStmt->execute()) {
-        $error = $validityStmt->error;
-        $validityStmt->close();
-        throw new RuntimeException('Unable to validate SIM validity: ' . $error);
+    foreach ($deviceAssignments as &$assignment) {
+        $assignmentVehicleType = (string) $assignment['vehicle_type'];
+        $assignmentValidity = (int) $assignment['validity_months'];
+        if (!crmClosureIsActiveMasterValue($conn, 'vehicle_types', 'vehicle_type', $assignmentVehicleType)) {
+            $vehicleTypeStmt->close();
+            $validityStmt->close();
+            throw new DomainException('Select an available vehicle type for every vehicle.');
+        }
+        $vehicleTypeStmt->bind_param('s', $assignmentVehicleType);
+        if (!$vehicleTypeStmt->execute()) {
+            $error = $vehicleTypeStmt->error;
+            $vehicleTypeStmt->close();
+            $validityStmt->close();
+            throw new RuntimeException('Unable to load vehicle type: ' . $error);
+        }
+        $assignment['vehicle_type_id'] = (int) ($vehicleTypeStmt->get_result()->fetch_assoc()['id'] ?? 0);
+        if ($assignment['vehicle_type_id'] <= 0) {
+            $vehicleTypeStmt->close();
+            $validityStmt->close();
+            throw new DomainException('Select an available vehicle type for every vehicle.');
+        }
+
+        $validityStmt->bind_param('i', $assignmentValidity);
+        if (!$validityStmt->execute()) {
+            $error = $validityStmt->error;
+            $vehicleTypeStmt->close();
+            $validityStmt->close();
+            throw new RuntimeException('Unable to validate SIM validity: ' . $error);
+        }
+        if ($validityStmt->get_result()->num_rows === 0) {
+            $vehicleTypeStmt->close();
+            $validityStmt->close();
+            throw new DomainException('Select an active SIM validity for every vehicle.');
+        }
     }
-    if ($validityStmt->get_result()->num_rows === 0) {
-        $validityStmt->close();
-        throw new DomainException('Select an active SIM validity from Master Settings.');
-    }
+    unset($assignment);
+    $vehicleTypeStmt->close();
     $validityStmt->close();
     $priceStmt = $conn->prepare(
-        "SELECT sa.sale_amount
+        "SELECT dt.id AS device_type_id, sa.sale_amount
          FROM sale_amounts sa
          INNER JOIN sale_amount_device_types mapping ON mapping.sale_amount_id = sa.id
          INNER JOIN device_types dt ON dt.id = mapping.device_type_id
@@ -207,18 +278,31 @@ try {
     if (!$priceStmt) {
         throw new RuntimeException('Unable to prepare device type price validation: ' . $conn->error);
     }
-    $priceStmt->bind_param('is', $saleAmountId, $deviceType);
-    if (!$priceStmt->execute()) {
-        $error = $priceStmt->error;
-        $priceStmt->close();
-        throw new RuntimeException('Unable to validate device type price: ' . $error);
+    $totalAmount = 0.0;
+    foreach ($deviceAssignments as &$assignment) {
+        if (!crmClosureIsActiveMasterValue($conn, 'device_types', 'device_type', $assignment['device_type'])) {
+            $priceStmt->close();
+            throw new DomainException('Select an available device model for every vehicle.');
+        }
+        $assignmentSaleAmountId = (int) $assignment['sale_amount_id'];
+        $assignmentDeviceType = (string) $assignment['device_type'];
+        $priceStmt->bind_param('is', $assignmentSaleAmountId, $assignmentDeviceType);
+        if (!$priceStmt->execute()) {
+            $error = $priceStmt->error;
+            $priceStmt->close();
+            throw new RuntimeException('Unable to validate device type price: ' . $error);
+        }
+        $price = $priceStmt->get_result()->fetch_assoc();
+        if (!$price || (float) $price['sale_amount'] <= 0) {
+            $priceStmt->close();
+            throw new DomainException('Select an active preset price mapped to each vehicle device model.');
+        }
+        $assignment['device_type_id'] = (int) $price['device_type_id'];
+        $assignment['sale_amount'] = round((float) $price['sale_amount'], 2);
+        $totalAmount = round($totalAmount + $assignment['sale_amount'], 2);
     }
-    $price = $priceStmt->get_result()->fetch_assoc();
+    unset($assignment);
     $priceStmt->close();
-    if (!$price || (float) $price['sale_amount'] <= 0) {
-        throw new DomainException('Select an active preset price mapped to the selected device type.');
-    }
-    $totalAmount = (float) $price['sale_amount'] * $deviceCount;
     if ($totalAmount > 9999999999.99) {
         throw new DomainException('The total sale amount exceeds the allowed limit.');
     }
@@ -363,6 +447,76 @@ try {
         $closureId = $conn->insert_id;
     }
     $stmt->close();
+
+    $removeExcessAssignments = $conn->prepare(
+        "DELETE FROM crm_closure_installation_devices
+         WHERE closure_id = ? AND installation_status = 'Pending' AND device_sequence > ?"
+    );
+    if (!$removeExcessAssignments) {
+        throw new RuntimeException('Unable to prepare excess vehicle assignment cleanup: ' . $conn->error);
+    }
+    $removeExcessAssignments->bind_param('ii', $closureId, $deviceCount);
+    if (!$removeExcessAssignments->execute()) {
+        $error = $removeExcessAssignments->error;
+        $removeExcessAssignments->close();
+        throw new RuntimeException('Unable to remove excess pending vehicle assignments: ' . $error);
+    }
+    $removeExcessAssignments->close();
+
+    $clearPendingVehicles = $conn->prepare(
+        "UPDATE crm_closure_installation_devices
+         SET vehicle_number = NULL
+         WHERE closure_id = ? AND installation_status = 'Pending'"
+    );
+    if (!$clearPendingVehicles) {
+        throw new RuntimeException('Unable to prepare vehicle assignment refresh: ' . $conn->error);
+    }
+    $clearPendingVehicles->bind_param('i', $closureId);
+    if (!$clearPendingVehicles->execute()) {
+        $error = $clearPendingVehicles->error;
+        $clearPendingVehicles->close();
+        throw new RuntimeException('Unable to refresh pending vehicle assignments: ' . $error);
+    }
+    $clearPendingVehicles->close();
+
+    $assignmentStmt = $conn->prepare(
+        "INSERT INTO crm_closure_installation_devices
+            (closure_id, device_sequence, vehicle_number, vehicle_type_id, device_model_id, sale_amount, validity_months)
+         VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+            vehicle_number = IF(installation_status = 'Pending', VALUES(vehicle_number), vehicle_number),
+            vehicle_type_id = IF(installation_status = 'Pending', VALUES(vehicle_type_id), vehicle_type_id),
+            device_model_id = IF(installation_status = 'Pending', VALUES(device_model_id), device_model_id),
+            sale_amount = IF(installation_status = 'Pending', VALUES(sale_amount), sale_amount),
+            validity_months = IF(installation_status = 'Pending', VALUES(validity_months), validity_months)"
+    );
+    if (!$assignmentStmt) {
+        throw new RuntimeException('Unable to prepare per-vehicle device assignments: ' . $conn->error);
+    }
+    foreach ($deviceAssignments as $index => $assignment) {
+        $deviceSequence = $index + 1;
+        $assignmentVehicleNumber = (string) $assignment['vehicle_number'];
+        $assignmentVehicleTypeId = (int) $assignment['vehicle_type_id'];
+        $assignmentDeviceTypeId = (int) $assignment['device_type_id'];
+        $assignmentSaleAmount = (float) $assignment['sale_amount'];
+        $assignmentValidity = (int) $assignment['validity_months'];
+        $assignmentStmt->bind_param(
+            'iisiidi',
+            $closureId,
+            $deviceSequence,
+            $assignmentVehicleNumber,
+            $assignmentVehicleTypeId,
+            $assignmentDeviceTypeId,
+            $assignmentSaleAmount,
+            $assignmentValidity
+        );
+        if (!$assignmentStmt->execute()) {
+            $error = $assignmentStmt->error;
+            $assignmentStmt->close();
+            throw new RuntimeException('Unable to save per-vehicle device assignments: ' . $error);
+        }
+    }
+    $assignmentStmt->close();
 
     crmClosureWriteHistory(
         $conn,

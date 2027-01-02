@@ -8,10 +8,10 @@ handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') sendResponse(false, 'Method not allowed.', [], [], 405);
 
 $user = authenticate();
-$userId = (int)($user['user_id'] ?? 0);
-if (!isSuperAdminUser($userId)) {
-    sendResponse(false, 'Only Super Admin can undo a renewal.', [], [], 403);
+if (strtolower(trim((string) ($user['role_name'] ?? $user['role'] ?? ''))) === 'dealer') {
+    sendResponse(false, 'Dealer accounts cannot undo SIM renewals.', [], [], 403);
 }
+requirePermission('dealer_sim_activation.undo');
 
 $payload = json_decode(file_get_contents('php://input'), true) ?: [];
 $allocationId = (int)($payload['allocation_id'] ?? 0);

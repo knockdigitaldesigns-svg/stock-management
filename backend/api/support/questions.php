@@ -10,7 +10,7 @@ $conn = (new Database())->getConnection();
 if (!$conn) sendResponse(false, 'Database connection failed.', [], [], 500);
 
 if ($method === 'GET') {
-    requirePermission('support.view');
+    requireAnyPermission(['support.view', 'support.qa.manage']);
     $result = $conn->query('SELECT id, question, answer, is_active, display_order, created_at, updated_at FROM support_questions WHERE is_active = 1 ORDER BY display_order ASC, id ASC');
     $questions = [];
     while ($result && ($row = $result->fetch_assoc())) $questions[] = $row;
@@ -21,9 +21,7 @@ if ($method === 'GET') {
 if ($method !== 'POST' && $method !== 'PUT' && $method !== 'DELETE') sendResponse(false, 'Method not allowed', [], [], 405);
 $currentUser = authenticate();
 $userId = (int) ($currentUser['user_id'] ?? 0);
-if (!isSuperAdminUser($userId)) {
-    sendResponse(false, 'Only Super Admin can manage Support Questions & Answers.', [], [], 403);
-}
+requirePermission('support.qa.manage');
 $data = json_decode(file_get_contents('php://input'));
 $id = (int) ($data->id ?? $_GET['id'] ?? 0);
 if ($method === 'DELETE') {

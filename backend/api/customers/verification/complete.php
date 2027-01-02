@@ -10,7 +10,8 @@ handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     sendResponse(false, 'Method not allowed.', [], [], 405);
 }
-$reviewer = requireSuperAdminCustomerPaymentVerificationReviewer();
+$reviewer = requireCustomerPaymentVerificationReviewer();
+requirePermission('customer_payment_verification.approve');
 $reviewerId = (int) ($reviewer['user_id'] ?? 0);
 $data = json_decode(file_get_contents('php://input'), true);
 $submissionId = (int) ($data['submission_id'] ?? 0);

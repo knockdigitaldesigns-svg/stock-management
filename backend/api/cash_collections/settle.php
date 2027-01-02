@@ -10,6 +10,7 @@ require_once '../../utils/transaction_ids.php';
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') sendResponse(false, 'Method not allowed', [], [], 405);
 $currentUser = authenticate();
+requirePermission('cash_collections.settle');
 $data = json_decode(file_get_contents('php://input'));
 if (!$data) sendResponse(false, 'Invalid request payload', [], [], 400);
 

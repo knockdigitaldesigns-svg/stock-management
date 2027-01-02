@@ -41,11 +41,16 @@ const DealerSimActivation = () => {
     const roleName = typeof currentUser?.role === 'string'
         ? currentUser.role
         : currentUser?.role?.name || currentUser?.role_name || '';
-    const isSuperAdmin = String(roleName).trim().toLowerCase().replace(/[\s_-]/g, '') === 'superadmin';
-    const canBulkUpload = isSuperAdmin || hasPermission('dealer_sim_activation.import');
-    const canViewActivation = hasPermission('dealer_sim_activation.view') || hasPermission('dealers.view');
-    const canEditActivation = hasPermission('dealer_sim_activation.edit') || hasPermission('dealers.edit');
-    const canDeleteActivation = hasPermission('dealer_sim_activation.delete') || hasPermission('dealers.delete');
+    const isDealerAccount = String(roleName).trim().toLowerCase() === 'dealer';
+    const canBulkUpload = !isDealerAccount && hasPermission('dealer_sim_activation.import');
+    const canViewActivation = hasPermission('dealer_sim_activation.view');
+    const canEditActivation = !isDealerAccount && hasPermission('dealer_sim_activation.edit');
+    const canEditActivatedSim = !isDealerAccount && hasPermission('dealer_sim_activation.edit_activated');
+    const canUndoActivation = !isDealerAccount && hasPermission('dealer_sim_activation.undo');
+    const canActivateActivation = hasPermission('dealer_sim_activation.activate');
+    const canDeleteActivation = !isDealerAccount && hasPermission('dealer_sim_activation.delete');
+    const showActions = !isDealerAccount;
+    const tableColumnCount = 14 + Number(canEditActivation) + Number(canActivateActivation) + Number(showActions);
     const initialFilters = {
         search: '',
         dealer_id: '',
@@ -73,6 +78,7 @@ const DealerSimActivation = () => {
     const [activeSimModal, setActiveSimModal] = useState(null);
     const [deleteTarget, setDeleteTarget] = useState(null);
     const [deleting, setDeleting] = useState(false);
+    const [activatingAllocationId, setActivatingAllocationId] = useState(null);
     const [undoTarget, setUndoTarget] = useState(null);
     const [undoReason, setUndoReason] = useState('');
     const [undoing, setUndoing] = useState(false);
@@ -143,13 +149,15 @@ const DealerSimActivation = () => {
 
     const fetchMasters = async () => {
         try {
-            const [dealersRes, simTypes, simValidities] = await Promise.all([
-                api.get('/dealers/list.php?for_lookup=1'),
+            const [dealers, simTypes, simValidities] = await Promise.all([
+                isDealerAccount
+                    ? Promise.resolve([])
+                    : api.get('/dealers/list.php?for_lookup=1').then((response) => response.data.data?.dealers || []),
                 fetchAllPaginatedRecords('/sim_types/list.php', 'sim_types'),
                 fetchAllPaginatedRecords('/sim_validities/list.php', 'validities')
             ]);
             setMasters({
-                dealers: dealersRes.data.data?.dealers || [],
+                dealers,
                 simTypes,
                 simValidities
             });
@@ -202,6 +210,52 @@ const DealerSimActivation = () => {
             showGlobalError(err.response?.data?.message || err.message || 'Unable to undo the dealer SIM renewal.');
         } finally {
             setUndoing(false);
+        }
+    };
+
+    const activateDealerSim = async (sim) => {
+        const allocationId = Number(sim.allocation_id);
+        const simValidityId = Number(sim.sim_validity_id);
+        if (activatingAllocationId !== null) return;
+        if (!allocationId) {
+            setError('Unable to identify the SIM allocation to activate.');
+            return;
+        }
+        if (!simValidityId) {
+            setError('This SIM has no assigned validity and cannot be activated.');
+            return;
+        }
+
+        const now = new Date();
+        const activationDate = [
+            now.getFullYear(),
+            String(now.getMonth() + 1).padStart(2, '0'),
+            String(now.getDate()).padStart(2, '0')
+        ].join('-');
+
+        setActivatingAllocationId(allocationId);
+        setError(null);
+        setUploadSuccess('');
+        try {
+            const response = await api.post('/dealers/sim_activation_update.php', {
+                allocation_id: allocationId,
+                action: 'update',
+                activation_date: activationDate,
+                sim_validity_id: simValidityId
+            });
+            if (!response.data.success) {
+                throw new Error(response.data.message || 'Unable to activate this SIM.');
+            }
+            setUploadSuccess('Dealer SIM activated successfully.');
+            await fetchSims();
+        } catch (activationError) {
+            setError(
+                activationError.response?.data?.message
+                || activationError.message
+                || 'Unable to activate this SIM.'
+            );
+        } finally {
+            setActivatingAllocationId(null);
         }
     };
 
@@ -485,7 +539,8 @@ const DealerSimActivation = () => {
                         setPage(1);
                     }}
                     searchPlaceholder="Search SIM Number..."
-                    dealerOptions={masters.dealers.map(d => ({ value: d.id, label: d.dealer_name }))}
+                    showDealer={!isDealerAccount}
+                    dealerOptions={!isDealerAccount ? masters.dealers.map(d => ({ value: d.id, label: d.dealer_name })) : undefined}
                     simTypeOptions={masters.simTypes.map(t => t.sim_type)}
                     statusOptions={['Available', 'Active', 'Renewed', 'Expired', 'Safe Custody', 'Deactive']}
                     statusPlaceholder="All Statuses"
@@ -533,18 +588,18 @@ const DealerSimActivation = () => {
                                 <th>Pending Amount (₹)</th>
                                 <th>SIM Status</th>
                                 <th>Payment Status</th>
-                                {canEditActivation && <th>Activate</th>}
-                                <th>Actions</th>
+                                {canActivateActivation && <th>Activate</th>}
+                                {showActions && <th>Actions</th>}
                             </tr>
                         </thead>
                         <tbody>
                             {loading ? (
                                 <tr>
-                                    <td colSpan={canEditActivation ? 17 : 15} className="text-center">Loading SIMs...</td>
+                                    <td colSpan={tableColumnCount} className="text-center">Loading SIMs...</td>
                                 </tr>
                             ) : sims.length === 0 ? (
                                 <tr>
-                                    <td colSpan={canEditActivation ? 17 : 15} className="text-center empty-state">No SIMs found</td>
+                                    <td colSpan={tableColumnCount} className="text-center empty-state">No SIMs found</td>
                                 </tr>
                             ) : (
                                 sims.map((sim, index) => (
@@ -582,13 +637,17 @@ const DealerSimActivation = () => {
                                                 ? <span className={`badge ${paymentStatusBadgeClass(sim.payment_status)}`}>{sim.payment_status}</span>
                                                 : '-'}
                                         </td>
-                                        {canEditActivation && (
+                                        {canActivateActivation && (
                                             <td>
                                                 {String(sim.sim_status || 'available').trim().toLowerCase() === 'available' ? (
                                                     <button
                                                         type="button"
                                                         className="icon-btn"
-                                                        onClick={() => setActiveSimModal({ allocationId: sim.allocation_id, mode: 'activate' })}
+                                                        onClick={() => isDealerAccount
+                                                            ? activateDealerSim(sim)
+                                                            : setActiveSimModal({ allocationId: sim.allocation_id, mode: 'activate' })}
+                                                        disabled={activatingAllocationId !== null}
+                                                        aria-busy={activatingAllocationId === Number(sim.allocation_id)}
                                                         title={`Activate SIM ${sim.sim_no}`}
                                                         aria-label={`Activate SIM ${sim.sim_no}`}
                                                     >
@@ -597,7 +656,7 @@ const DealerSimActivation = () => {
                                                 ) : '-'}
                                             </td>
                                         )}
-                                        <td>
+                                        {showActions && <td>
                                             <div className="action-buttons">
                                                 {canViewActivation && (
                                                     <button
@@ -610,7 +669,7 @@ const DealerSimActivation = () => {
                                                         <Eye size={16} />
                                                     </button>
                                                 )}
-                                                {canViewActivation && (isSuperAdmin || String(sim.sim_status || 'available').trim().toLowerCase() !== 'available') && (
+                                                {canViewActivation && String(sim.sim_status || 'available').trim().toLowerCase() !== 'available' && (
                                                     <button
                                                         type="button"
                                                         className="icon-btn edit"
@@ -644,7 +703,7 @@ const DealerSimActivation = () => {
                                                         )}
                                                     </>
                                                 )}
-                                                {isSuperAdmin && sim.undo_history_id && (
+                                                {canUndoActivation && sim.undo_history_id && (
                                                     <button
                                                         type="button"
                                                         className="icon-btn"
@@ -670,7 +729,7 @@ const DealerSimActivation = () => {
                                                     </button>
                                                 )}
                                             </div>
-                                        </td>
+                                        </td>}
                                     </tr>
                                 ))
                             )}
@@ -693,8 +752,8 @@ const DealerSimActivation = () => {
                     allocationId={activeSimModal.allocationId}
                     mode={activeSimModal.mode}
                     lifecycleAction={activeSimModal.action}
-                    canEditDetails={isSuperAdmin}
-                    canActivateAvailable={canEditActivation}
+                    canEditDetails={canEditActivatedSim}
+                    canActivateAvailable={canActivateActivation}
                     canRecordPayment={canEditActivation && activeSimModal.mode !== 'activate'}
                     onClose={() => setActiveSimModal(null)}
                     onSuccess={async ({ action } = {}) => {

@@ -11,9 +11,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 $currentUser = authenticate();
 $userId = (int) ($currentUser['user_id'] ?? 0);
 ensurePermissionDefinitions(['courier.approve']);
-$isSuperAdmin = isSuperAdminUser($userId);
-$permissions = getUserPermissions($userId);
-if (!$isSuperAdmin && !in_array('courier.approve', $permissions, true)) {
+if (!userHasPermission($userId, 'courier.approve')) {
     sendResponse(false, 'You do not have permission to review courier recipient verification.', [], [], 403);
 }
 

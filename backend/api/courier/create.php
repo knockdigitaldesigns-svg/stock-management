@@ -27,6 +27,7 @@ $currentRole = preg_replace('/[^a-z0-9]/i', '', strtolower((string) (
 )));
 $isEmployeeRequest = in_array($currentRole, ['employee', 'tl'], true);
 ensurePermissionDefinitions(['courier.add', 'courier.view']);
+requirePermission('courier.add');
 
 $data = json_decode(file_get_contents("php://input"));
 if (!$data || !is_object($data)) {
@@ -232,7 +233,26 @@ if ($asset_type === 'device' || $asset_type === 'both') {
         foreach ($data->devices as $devObj) {
             $mId = (int)($devObj->device_model_id ?? 0);
             $dId = (int)($devObj->device_id ?? 0);
-            if ($isEmployeeRequest && $mId > 0 && $dId <= 0) {
+            if ($isEmployeeRequest && $courier_to_person === 'Customer') {
+                if ($mId <= 0) {
+                    $conn->close();
+                    sendResponse(false, 'Select a device model for every device in a customer courier request.', [], [], 400);
+                }
+                $deviceItems[] = [
+                    'device_model_id' => $mId,
+                    'device_id' => 0,
+                    'vehicle_index' => (int)($devObj->vehicle_index ?? -1)
+                ];
+                continue;
+            }
+            if ($mId > 0 && $dId > 0) {
+                $deviceItems[] = [
+                    'device_model_id' => $mId,
+                    'device_id' => $dId,
+                    'vehicle_index' => (int)($devObj->vehicle_index ?? -1)
+                ];
+            }
+            if ($isEmployeeRequest && $courier_to_person !== 'Customer' && $mId > 0 && $dId <= 0) {
                 $autoDeviceStmt = $conn->prepare(
                     "SELECT d.id
                      FROM devices d
@@ -261,13 +281,13 @@ if ($asset_type === 'device' || $asset_type === 'both') {
                 $autoDevice = $autoDeviceStmt->get_result()->fetch_assoc();
                 $autoDeviceStmt->close();
                 $dId = (int) ($autoDevice['id'] ?? 0);
-            }
-            if ($mId > 0 && $dId > 0) {
-                $deviceItems[] = [
-                    'device_model_id' => $mId,
-                    'device_id' => $dId,
-                    'vehicle_index' => (int)($devObj->vehicle_index ?? -1)
-                ];
+                if ($dId > 0) {
+                    $deviceItems[] = [
+                        'device_model_id' => $mId,
+                        'device_id' => $dId,
+                        'vehicle_index' => (int)($devObj->vehicle_index ?? -1)
+                    ];
+                }
             }
         }
     } elseif (!empty($data->device_id) && !empty($data->device_model_id)) {
@@ -388,6 +408,33 @@ $validatedDevices = [];
 foreach ($deviceItems as $idx => $dItem) {
     $dId = $dItem['device_id'];
     $mId = $dItem['device_model_id'];
+
+    if ($dId <= 0 && $isEmployeeRequest && $courier_to_person === 'Customer') {
+        $modelCheck = $conn->prepare("SELECT device_type FROM device_types WHERE id = ?");
+        if (!$modelCheck) {
+            $conn->close();
+            sendResponse(false, 'Unable to validate the selected device model.', [], [], 500);
+        }
+        $modelCheck->bind_param('i', $mId);
+        if (!$modelCheck->execute()) {
+            $modelCheck->close();
+            $conn->close();
+            sendResponse(false, 'Unable to validate the selected device model.', [], [], 500);
+        }
+        $modelResult = $modelCheck->get_result()->fetch_assoc();
+        $modelCheck->close();
+        if (!$modelResult) {
+            $conn->close();
+            sendResponse(false, "Selected Device Model #" . ($idx + 1) . " not found", [], [], 404);
+        }
+        $validatedDevices[] = [
+            'device_model_id' => $mId,
+            'device_id' => 0,
+            'model_name' => $modelResult['device_type'],
+            'imei_no' => ''
+        ];
+        continue;
+    }
 
     $devCheck = $conn->prepare("
         SELECT d.id, d.status, d.device_model_id, dt.device_type AS model_name, d.imei_no 
@@ -675,7 +722,12 @@ try {
     $conn->commit();
     $conn->close();
 
-    sendResponse(true, "Courier request created successfully and asset reserved.", [
+    $successMessage = $isEmployeeRequest
+        && $courier_to_person === 'Customer'
+        && in_array($asset_type, ['device', 'both'], true)
+        ? 'Courier request created successfully. The approver will select the device IMEI while editing.'
+        : 'Courier request created successfully and asset reserved.';
+    sendResponse(true, $successMessage, [
         "id" => $firstRequestId,
         "request_code" => $requestCode
     ]);

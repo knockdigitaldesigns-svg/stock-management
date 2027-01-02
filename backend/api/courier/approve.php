@@ -20,12 +20,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $currentUser = authenticate();
 ensurePermissionDefinitions(['courier.approve', 'courier.view']);
 
-// Check if user is authorized Admin
-if (!isSuperAdminUser((int)($currentUser['user_id'] ?? 0))) {
-    $userPermissions = getUserPermissions((int)($currentUser['user_id'] ?? 0));
-    if (!in_array('courier.approve', $userPermissions, true)) {
-        sendResponse(false, "Unauthorized: Only authorized Admin users can approve courier requests.", [], [], 403);
-    }
+if (!userHasPermission((int) ($currentUser['user_id'] ?? 0), 'courier.approve')) {
+    sendResponse(false, "Unauthorized: Only authorized Admin users can approve courier requests.", [], [], 403);
 }
 
 $data = json_decode(file_get_contents("php://input"));
@@ -181,6 +177,7 @@ if ($recipientVerificationAction !== '') {
 
 $requestWorkflowData = json_decode((string) ($request['new_customer_data'] ?? ''), true);
 $requestWorkflowData = is_array($requestWorkflowData) ? $requestWorkflowData : [];
+$requestWorkflowData = normalizeCourierReplacementWorkflowPaymentEntries($requestWorkflowData);
 $assetCountsByVehicleIndex = [];
 $verificationLink = $requestWorkflowData['_verification'] ?? [];
 $verificationSubmissionId = (int) ($verificationLink['submission_id'] ?? 0);
@@ -574,6 +571,52 @@ if (!$isNewCustomer && $owner_id <= 0) {
 
 $device_id = !empty($request['device_id']) ? (int)$request['device_id'] : null;
 $sim_id = !empty($request['sim_id']) ? (int)$request['sim_id'] : null;
+if (
+    $request['approval_status'] === 'Pending Approval'
+    && $request['courier_to_person'] === 'Customer'
+    && in_array($request['asset_type'], ['device', 'both'], true)
+) {
+    $requestCode = trim((string)($request['request_code'] ?? ''));
+    $missingDeviceSql = $requestCode !== ''
+        ? "SELECT id FROM courier_requests
+           WHERE request_code = ?
+             AND approval_status = 'Pending Approval'
+             AND courier_to_person = 'Customer'
+             AND device_model_id > 0
+             AND (device_id IS NULL OR device_id = 0)
+           LIMIT 1"
+        : "SELECT id FROM courier_requests
+           WHERE id = ?
+             AND approval_status = 'Pending Approval'
+             AND courier_to_person = 'Customer'
+             AND device_model_id > 0
+             AND (device_id IS NULL OR device_id = 0)
+           LIMIT 1";
+    $missingDeviceStmt = $conn->prepare($missingDeviceSql);
+    if (!$missingDeviceStmt) {
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'Unable to verify that customer courier devices have IMEIs assigned.', [], [], 500);
+    }
+    if ($requestCode !== '') {
+        $missingDeviceStmt->bind_param('s', $requestCode);
+    } else {
+        $missingDeviceStmt->bind_param('i', $id);
+    }
+    if (!$missingDeviceStmt->execute()) {
+        $missingDeviceStmt->close();
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'Unable to verify that customer courier devices have IMEIs assigned.', [], [], 500);
+    }
+    $hasUnassignedDevice = $missingDeviceStmt->get_result()->num_rows > 0;
+    $missingDeviceStmt->close();
+    if ($hasUnassignedDevice) {
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'Edit every customer courier device row and select its IMEI before approval.', [], [], 409);
+    }
+}
 $allocation_date = !empty($request['courier_date']) ? $request['courier_date'] : $request['request_date'];
 $software = $request['software'] ?? '';
 $notes = $request['notes'] ?? '';
@@ -673,7 +716,7 @@ $reuseOriginalSimAllocation = false;
 
 try {
     validateCourierPaymentWorkflow(
-        !empty($request['new_customer_data']) ? json_decode($request['new_customer_data'], true) : null,
+        $requestWorkflowData,
         (string)$request['courier_to_person'],
         $conn
     );

@@ -10,7 +10,20 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     sendResponse(false, "Method not allowed", [], [], 405);
 }
 
-authenticate();
+requireAnyPermission([
+    'sims.view',
+    'stock.view',
+    'stock.update',
+    'dealers.view',
+    'dealers.add',
+    'dealers.edit',
+    'technicians.view',
+    'technicians.add',
+    'technicians.edit',
+    'customers.view',
+    'customers.add',
+    'customers.edit'
+]);
 
 /*
 |--------------------------------------------------------------------------

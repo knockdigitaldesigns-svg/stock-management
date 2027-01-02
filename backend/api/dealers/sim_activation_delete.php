@@ -10,7 +10,10 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $currentUser = authenticate();
-requireAnyPermission(['dealer_sim_activation.delete', 'dealers.delete']);
+if (strtolower(trim((string) ($currentUser['role_name'] ?? $currentUser['role'] ?? ''))) === 'dealer') {
+    sendResponse(false, 'Dealer accounts cannot delete SIM activations.', [], [], 403);
+}
+requirePermission('dealer_sim_activation.delete');
 $data = json_decode(file_get_contents('php://input'), true) ?: [];
 $allocationId = (int) ($data['allocation_id'] ?? 0);
 if ($allocationId <= 0) {

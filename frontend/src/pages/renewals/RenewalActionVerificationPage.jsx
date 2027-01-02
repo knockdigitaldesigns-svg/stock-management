@@ -133,7 +133,8 @@ const RenewalActionVerificationPage = () => {
     const [selected, setSelected] = useState(null);
     const [rejectReason, setRejectReason] = useState('');
     const [rejecting, setRejecting] = useState(false);
-    const [canDecide, setCanDecide] = useState(false);
+    const [canApprove, setCanApprove] = useState(false);
+    const [canReject, setCanReject] = useState(false);
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
@@ -152,7 +153,8 @@ const RenewalActionVerificationPage = () => {
             const data = response.data.data || {};
             setRequests(data.requests || []);
             setPagination(data.pagination || { total: 0, page, page_size: pageSize, total_pages: 1 });
-            setCanDecide(Boolean(data.can_decide));
+            setCanApprove(Boolean(data.can_approve));
+            setCanReject(Boolean(data.can_reject));
         } catch (loadError) {
             setError(loadError.response?.data?.message || loadError.message || 'Failed to load renewal verification requests.');
         } finally {
@@ -171,7 +173,7 @@ const RenewalActionVerificationPage = () => {
     };
 
     const decide = async (action) => {
-        if (!selected || !canDecide || saving) return;
+        if (!selected || saving || (action === 'approve' ? !canApprove : !canReject)) return;
         if (action === 'reject' && !rejectReason.trim()) {
             setError('Enter a reason before rejecting this request.');
             return;
@@ -334,17 +336,21 @@ const RenewalActionVerificationPage = () => {
                 maxWidth="850px"
                 footer={selected && (
                     <div className="renewal-verification-footer">
-                        {canDecide && selected.status === 'Pending Verification' && !rejecting && (
+                        {canReject && selected.can_reject && selected.status === 'Pending Verification' && !rejecting && (
                             <>
                                 <button type="button" className="btn btn-danger" disabled={saving} onClick={() => setRejecting(true)}>
                                     <X size={16} /> Reject
                                 </button>
+                            </>
+                        )}
+                        {canApprove && selected.can_approve && selected.status === 'Pending Verification' && !rejecting && (
+                            <>
                                 <button type="button" className="btn btn-primary" disabled={saving} onClick={() => decide('approve')}>
                                     <Check size={16} /> {saving ? 'Applying...' : 'Approve & Apply'}
                                 </button>
                             </>
                         )}
-                        {canDecide && selected.status === 'Pending Verification' && rejecting && (
+                        {canReject && selected.can_reject && selected.status === 'Pending Verification' && rejecting && (
                             <>
                                 <button type="button" className="btn" disabled={saving} onClick={() => setRejecting(false)}>Cancel</button>
                                 <button type="button" className="btn btn-danger" disabled={saving} onClick={() => decide('reject')}>

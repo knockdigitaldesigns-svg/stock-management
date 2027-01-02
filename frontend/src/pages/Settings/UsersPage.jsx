@@ -15,9 +15,11 @@ import { useAuth } from '../../context/AuthContext';
 import { fetchAllPaginated } from '../../utils/fetchAllPaginated';
 
 const UsersPage = () => {
-    const { user: currentUser } = useAuth();
+    const { user: currentUser, hasPermission } = useAuth();
     const superAdminView = String(currentUser?.role?.name ?? currentUser?.role ?? '')
         .trim().toLowerCase().replace(/[^a-z0-9]/g, '') === 'superadmin';
+    const canResetUserPassword = hasPermission('users.reset_password');
+    const canRevealUserCredential = hasPermission('users.reveal_credential');
     const [users, setUsers] = useState([]);
     const [roles, setRoles] = useState([]);
     const [otpStatuses, setOtpStatuses] = useState({});
@@ -367,7 +369,7 @@ const clearViewedCredential = () => {
 };
 
 const revealUserCredential = async () => {
-    if (!viewingUser || !superAdminView) return;
+    if (!viewingUser || !canRevealUserCredential) return;
     setViewCredentialError('');
     if (viewCredentialPassword !== null) {
         setShowViewCredentialPassword((visible) => !visible);
@@ -483,7 +485,7 @@ const copyViewedCredential = async () => {
                                         <div className="action-buttons">
                                             <button className="icon-btn view" type="button" aria-label="View user" title="View" onClick={() => { clearViewedCredential(); setViewingUser(user); }}><Eye size={16} /></button>
                                             <Can permission="users.edit"><button className="icon-btn edit" type="button" aria-label="Edit user" onClick={() => { setEditingUser(user); setShowPassword(false); setShowConfirmPassword(false); setForm({ employee_name: user.employee_name || '', mobile_no: user.mobile_no || '', role_id: String(user.role_id || ''), password: '', confirm_password: '', status: user.status || 'active' }); setEmployeeNameError(''); setError(''); setShowModal(true); }}><Pencil size={16} /></button></Can>
-                                            {superAdminView && <Can permission="users.edit"><button className="icon-btn edit" type="button" aria-label={`Reset password for ${user.username}`} title="Reset Password" onClick={() => { setResetPasswordTarget(user); setResetPasswordForm({ password: '', confirm_password: '' }); setResetPasswordError(''); setShowResetPassword(false); setShowResetConfirmPassword(false); }}><KeyRound size={16} /></button></Can>}
+                                            {canResetUserPassword && <button className="icon-btn edit" type="button" aria-label={`Reset password for ${user.username}`} title="Reset Password" onClick={() => { setResetPasswordTarget(user); setResetPasswordForm({ password: '', confirm_password: '' }); setResetPasswordError(''); setShowResetPassword(false); setShowResetConfirmPassword(false); }}><KeyRound size={16} /></button>}
                                             <Can permission="users.delete">
     <button
         className="icon-btn delete"
@@ -718,7 +720,7 @@ const copyViewedCredential = async () => {
                 title={credentialNotice?.title || 'User Credentials'}
                 maxWidth="460px"
             >
-                <p>Save these credentials securely. A Super Admin can also view this password later in User Details.</p>
+                <p>Save these credentials securely. Users with credential access can view this password later in User Details.</p>
                 <div className="form-group">
                     <label className="form-label">Username</label>
                     <input className="form-control" readOnly value={credentialNotice?.username || ''} />
@@ -765,7 +767,7 @@ const copyViewedCredential = async () => {
                                     ? <span>{viewCredentialUnavailable}</span>
                                     : viewCredentialPassword === null
                                         ? (
-                                            superAdminView
+                                            canRevealUserCredential
                                                 ? (
                                                     <button
                                                         type="button"
@@ -778,7 +780,7 @@ const copyViewedCredential = async () => {
                                                             : <><Eye size={16} /> Show Password</>}
                                                     </button>
                                                 )
-                                                : <span>Only a Super Admin can reveal this password.</span>
+                                                : <span>You do not have permission to reveal this password.</span>
                                         )
                                         : (
                                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>

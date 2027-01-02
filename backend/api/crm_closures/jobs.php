@@ -1,11 +1,42 @@
 <?php
 
+// Load the database class and shared CRM helpers before using them.
+require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/common.php';
+
+ini_set('log_errors', '1');
+ini_set('error_log', __DIR__ . '/jobs_debug.log');
+error_reporting(E_ALL);
+
+register_shutdown_function(function () {
+    $error = error_get_last();
+
+    if ($error !== null) {
+        error_log(
+            '[JOBS FATAL] ' .
+            print_r($error, true)
+        );
+    }
+});
+
+error_log('[JOBS DEBUG] STEP 1: API started');
+
+$conn = (new Database())->getConnection();
+error_log('[JOBS DEBUG] STEP 2: Database connected');
+
+crmClosureRequireInstallationAssignmentSchema($conn);
+error_log('[JOBS DEBUG] STEP 3: Assignment schema checked');
+
+crmClosureRequireMultiDeviceSchema($conn);
+error_log('[JOBS DEBUG] STEP 4: Multi-device schema checked');
+
 
 function crmClosureLoadAvailableInstallerStock($conn, string $ownerType, int $ownerId): array
 {
     $availableDevices = [];
     $availableSims = [];
+    error_log('[JOBS DEBUG] STOCK START owner=' . $ownerType . ':' . $ownerId . ' connected=' . (mysqli_ping($conn) ? 'yes' : 'no'));
+    error_log('[JOBS DEBUG] STOCK DEVICE QUERY: preparing');
     $deviceStmt = $conn->prepare(
         "SELECT d.id, d.imei_no, dt.device_type
          FROM devices d
@@ -37,14 +68,18 @@ function crmClosureLoadAvailableInstallerStock($conn, string $ownerType, int $ow
          ORDER BY d.imei_no ASC"
     );
     if (!$deviceStmt) {
+        error_log('[JOBS ERROR] DEVICE PREPARE FAILED: ' . $conn->error);
         throw new RuntimeException('Unable to prepare available device stock lookup: ' . $conn->error);
     }
+    error_log('[JOBS DEBUG] STOCK DEVICE QUERY: prepared');
     $deviceStmt->bind_param('si', $ownerType, $ownerId);
     if (!$deviceStmt->execute()) {
         $error = $deviceStmt->error;
+        error_log('[JOBS ERROR] DEVICE EXECUTE FAILED: ' . $error . ' | connection=' . $conn->connect_errno . ':' . $conn->connect_error);
         $deviceStmt->close();
         throw new RuntimeException('Unable to load available device stock: ' . $error);
     }
+    error_log('[JOBS DEBUG] STOCK DEVICE QUERY: executed');
     $deviceResult = $deviceStmt->get_result();
     while ($option = $deviceResult->fetch_assoc()) {
         $availableDevices[] = [
@@ -54,47 +89,90 @@ function crmClosureLoadAvailableInstallerStock($conn, string $ownerType, int $ow
         ];
     }
     $deviceStmt->close();
+    error_log('[JOBS DEBUG] STOCK DEVICE QUERY: fetched ' . count($availableDevices) . ' rows');
+    error_log('[JOBS DEBUG] STOCK SIM QUERY: preparing');
 
     $simStmt = $conn->prepare(
         "SELECT s.id, s.sim_no
-         FROM sims s
-         INNER JOIN stock_allocations sa ON sa.id = (
-             SELECT sa_latest.id
-             FROM stock_allocations sa_latest
-             WHERE sa_latest.sim_id = s.id
-             ORDER BY sa_latest.created_at DESC, sa_latest.id DESC
-             LIMIT 1
-         )
-         WHERE sa.owner_type = ? AND sa.owner_id = ?
-           AND LOWER(COALESCE(s.status, '')) = 'allocated'
+         FROM stock_allocations sa
+         INNER JOIN sims s ON s.id = sa.sim_id
+         WHERE sa.owner_type = ?
+           AND sa.owner_id = ?
+           AND NOT EXISTS (
+               SELECT 1
+               FROM stock_allocations newer
+               WHERE newer.sim_id = sa.sim_id
+                 AND (
+                     newer.created_at > sa.created_at
+                     OR (
+                         newer.created_at = sa.created_at
+                         AND newer.id > sa.id
+                     )
+                 )
+           )
+           AND s.status = 'allocated'
            AND s.deleted_at IS NULL
            AND NOT EXISTS (
-               SELECT 1 FROM stock_transactions st
-               WHERE st.sim_id = s.id AND st.transaction_type = 'USE'
+               SELECT 1
+               FROM stock_transactions st
+               WHERE st.sim_id = s.id
+                 AND st.transaction_type = 'USE'
            )
            AND NOT EXISTS (
-               SELECT 1 FROM customer_vehicle_details cvd
-               WHERE cvd.sim_id_1 = s.id OR cvd.sim_id_2 = s.id
-                  OR BINARY cvd.sim_no_1 = BINARY s.sim_no
-                  OR BINARY cvd.sim_no_2 = BINARY s.sim_no
+               SELECT 1
+               FROM customer_vehicle_details cvd
+               WHERE cvd.sim_id_1 = s.id
            )
            AND NOT EXISTS (
-               SELECT 1 FROM crm_closure_installation_devices cid
-               WHERE cid.sim_id_1 = s.id OR cid.sim_id_2 = s.id
-                  OR BINARY cid.sim_no_1 = BINARY s.sim_no
-                  OR BINARY cid.sim_no_2 = BINARY s.sim_no
+               SELECT 1
+               FROM customer_vehicle_details cvd
+               WHERE cvd.sim_id_2 = s.id
+           )
+           AND NOT EXISTS (
+               SELECT 1
+               FROM customer_vehicle_details cvd
+               WHERE cvd.sim_no_1 COLLATE utf8mb4_unicode_ci = s.sim_no COLLATE utf8mb4_unicode_ci
+           )
+           AND NOT EXISTS (
+               SELECT 1
+               FROM customer_vehicle_details cvd
+               WHERE cvd.sim_no_2 COLLATE utf8mb4_unicode_ci = s.sim_no COLLATE utf8mb4_unicode_ci
+           )
+           AND NOT EXISTS (
+               SELECT 1
+               FROM crm_closure_installation_devices cid
+               WHERE cid.sim_id_1 = s.id
+           )
+           AND NOT EXISTS (
+               SELECT 1
+               FROM crm_closure_installation_devices cid
+               WHERE cid.sim_id_2 = s.id
+           )
+           AND NOT EXISTS (
+               SELECT 1
+               FROM crm_closure_installation_devices cid
+               WHERE cid.sim_no_1 COLLATE utf8mb4_unicode_ci = s.sim_no COLLATE utf8mb4_unicode_ci
+           )
+           AND NOT EXISTS (
+               SELECT 1
+               FROM crm_closure_installation_devices cid
+               WHERE cid.sim_no_2 COLLATE utf8mb4_unicode_ci = s.sim_no COLLATE utf8mb4_unicode_ci
            )
          ORDER BY s.sim_no ASC"
     );
     if (!$simStmt) {
+        error_log('[JOBS ERROR] SIM PREPARE FAILED: ' . $conn->error);
         throw new RuntimeException('Unable to prepare available SIM stock lookup: ' . $conn->error);
     }
+    error_log('[JOBS DEBUG] STOCK SIM QUERY: prepared; executing');
     $simStmt->bind_param('si', $ownerType, $ownerId);
     if (!$simStmt->execute()) {
         $error = $simStmt->error;
+        error_log('[JOBS ERROR] SIM EXECUTE FAILED: ' . $error . ' | connection=' . $conn->connect_errno . ':' . $conn->connect_error);
         $simStmt->close();
         throw new RuntimeException('Unable to load available SIM stock: ' . $error);
     }
+    error_log('[JOBS DEBUG] STOCK SIM QUERY: executed');
     $simResult = $simStmt->get_result();
     while ($option = $simResult->fetch_assoc()) {
         $availableSims[] = [
@@ -103,6 +181,8 @@ function crmClosureLoadAvailableInstallerStock($conn, string $ownerType, int $ow
         ];
     }
     $simStmt->close();
+    error_log('[JOBS DEBUG] STOCK SIM QUERY: fetched ' . count($availableSims) . ' rows');
+    error_log('[JOBS DEBUG] STOCK COMPLETE owner=' . $ownerType . ':' . $ownerId);
 
     return ['devices' => $availableDevices, 'sims' => $availableSims];
 }
@@ -244,6 +324,8 @@ if (!$stmt->execute()) {
 }
 $result = $stmt->get_result();
 $jobs = [];
+// Cache available stock once per technician/dealer for the entire page.
+$inventoryByOwner = [];
 while ($row = $result->fetch_assoc()) {
     $submittedVehicleNumbers = crmClosureParseVehicleNumbers($row['vehicle_number'] ?? '');
     $rawVehicleNumber = strtoupper(trim((string) ($row['vehicle_number'] ?? '')));
@@ -334,104 +416,39 @@ while ($row = $result->fetch_assoc()) {
 
     $availableDevices = [];
     $availableSims = [];
-    if (!$isSuperAdmin &&
-        in_array((string) $row['installation_person_type'], ['Technician', 'Onsite Dealer', 'Offsite Dealer'], true)) {
+
+    if (
+        !$isSuperAdmin &&
+        in_array((string) $row['installation_person_type'], ['Technician', 'Onsite Dealer', 'Offsite Dealer'], true)
+    ) {
         $ownerType = $row['installation_person_type'] === 'Technician' ? 'technician' : 'dealer';
         $ownerId = (int) $row['installation_person_id'];
+        $ownerKey = $ownerType . ':' . $ownerId;
 
-        $deviceOptionsStmt = $conn->prepare(
-            "SELECT d.id, d.imei_no, dt.device_type
-             FROM devices d
-             INNER JOIN stock_allocations sa ON sa.id = (
-                 SELECT sa_latest.id
-                 FROM stock_allocations sa_latest
-                 WHERE sa_latest.device_id = d.id
-                 ORDER BY sa_latest.created_at DESC, sa_latest.id DESC
-                 LIMIT 1
-             )
-             LEFT JOIN device_types dt ON dt.id = d.device_model_id
-             WHERE sa.owner_type = ? AND sa.owner_id = ?
-               AND LOWER(COALESCE(d.status, '')) = 'allocated'
-               AND d.deleted_at IS NULL
-               AND NOT EXISTS (
-                   SELECT 1 FROM stock_transactions st
-                   WHERE st.device_id = d.id AND st.transaction_type = 'USE'
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM customer_vehicle_details cvd
-                   WHERE cvd.device_id = d.id
-                      OR BINARY cvd.imei_no = BINARY d.imei_no
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM crm_closure_installation_devices cid
-                   WHERE cid.device_id = d.id
-                      OR BINARY cid.imei_no = BINARY d.imei_no
-               )
-             ORDER BY d.imei_no ASC"
-        );
-        if ($deviceOptionsStmt) {
-            $deviceOptionsStmt->bind_param('si', $ownerType, $ownerId);
-            if ($deviceOptionsStmt->execute()) {
-                $deviceOptionsResult = $deviceOptionsStmt->get_result();
-                while ($option = $deviceOptionsResult->fetch_assoc()) {
-                    $availableDevices[] = [
-                        'id' => (int) $option['id'],
-                        'imei_no' => (string) $option['imei_no'],
-                        'device_type' => (string) ($option['device_type'] ?? '')
-                    ];
-                }
+        if ($ownerId > 0 && !isset($inventoryByOwner[$ownerKey])) {
+            try {
+                $inventoryByOwner[$ownerKey] =
+                    crmClosureLoadAvailableInstallerStock($conn, $ownerType, $ownerId);
+            } catch (Throwable $e) {
+                $stmt->close();
+                $conn->close();
+                sendResponse(
+                    false,
+                    'Unable to load available installer stock: ' . $e->getMessage(),
+                    [],
+                    [],
+                    500
+                );
             }
-            $deviceOptionsStmt->close();
         }
 
-        $simOptionsStmt = $conn->prepare(
-            "SELECT s.id, s.sim_no
-             FROM sims s
-             INNER JOIN stock_allocations sa ON sa.id = (
-                 SELECT sa_latest.id
-                 FROM stock_allocations sa_latest
-                 WHERE sa_latest.sim_id = s.id
-                 ORDER BY sa_latest.created_at DESC, sa_latest.id DESC
-                 LIMIT 1
-             )
-             WHERE sa.owner_type = ? AND sa.owner_id = ?
-               AND LOWER(COALESCE(s.status, '')) = 'allocated'
-               AND s.deleted_at IS NULL
-               AND NOT EXISTS (
-                   SELECT 1 FROM stock_transactions st
-                   WHERE st.sim_id = s.id AND st.transaction_type = 'USE'
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM customer_vehicle_details cvd
-                   WHERE cvd.sim_id_1 = s.id OR cvd.sim_id_2 = s.id
-                      OR BINARY cvd.sim_no_1 = BINARY s.sim_no
-                      OR BINARY cvd.sim_no_2 = BINARY s.sim_no
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM crm_closure_installation_devices cid
-                   WHERE cid.sim_id_1 = s.id OR cid.sim_id_2 = s.id
-                      OR BINARY cid.sim_no_1 = BINARY s.sim_no
-                      OR BINARY cid.sim_no_2 = BINARY s.sim_no
-               )
-             ORDER BY s.sim_no ASC"
-        );
-        if ($simOptionsStmt) {
-            $simOptionsStmt->bind_param('si', $ownerType, $ownerId);
-            if ($simOptionsStmt->execute()) {
-                $simOptionsResult = $simOptionsStmt->get_result();
-                while ($option = $simOptionsResult->fetch_assoc()) {
-                    $availableSims[] = [
-                        'id' => (int) $option['id'],
-                        'sim_no' => (string) $option['sim_no']
-                    ];
-                }
-            }
-            $simOptionsStmt->close();
+        if (isset($inventoryByOwner[$ownerKey])) {
+            $availableDevices = $inventoryByOwner[$ownerKey]['devices'];
+            $availableSims = $inventoryByOwner[$ownerKey]['sims'];
         }
     }
 
     if (!$isSuperAdmin) {
-        $inventoryByOwner = [];
         foreach ($devices as $deviceIndex => $device) {
             $personType = trim((string) ($device['device_installation_person_type'] ?? ''));
             if ($personType === '') {
@@ -518,22 +535,33 @@ while ($row = $result->fetch_assoc()) {
             ];
         }
     }
-    $installedCount = count(array_filter(
-        $devices,
-        static fn (array $device): bool => $device['installation_status'] === 'Completed'
-    ));
-    $pendingVerificationCount = count(array_filter(
-        $devices,
-        static fn (array $device): bool => $device['verification_status'] === 'Pending Verification'
-    ));
-    $rejectedVerificationCount = count(array_filter(
-        $devices,
-        static fn (array $device): bool => $device['verification_status'] === 'Rejected'
-    ));
-    $technicianRejectedCount = count(array_filter(
-        $devices,
-        static fn (array $device): bool => ($device['technician_rejection_status'] ?? 'Not Rejected') === 'Rejected'
-    ));
+$installedCount = count(array_filter(
+    $devices,
+    static function (array $device): bool {
+        return $device['installation_status'] === 'Completed';
+    }
+));
+
+$pendingVerificationCount = count(array_filter(
+    $devices,
+    static function (array $device): bool {
+        return $device['verification_status'] === 'Pending Verification';
+    }
+));
+
+$rejectedVerificationCount = count(array_filter(
+    $devices,
+    static function (array $device): bool {
+        return $device['verification_status'] === 'Rejected';
+    }
+));
+
+$technicianRejectedCount = count(array_filter(
+    $devices,
+    static function (array $device): bool {
+        return ($device['technician_rejection_status'] ?? 'Not Rejected') === 'Rejected';
+    }
+));
     $row['devices'] = $devices;
     $row['total_devices'] = count($devices);
     $row['installed_devices'] = $installedCount;

@@ -18,6 +18,7 @@ if (!$conn) {
 }
 crmClosureRequireWorkflowSchema($conn);
 crmClosureRequireInstallationAssignmentSchema($conn);
+crmClosureRequireMultiDeviceSchema($conn);
 
 $page = max(1, (int) ($_GET['page'] ?? 1));
 $pageSize = min(100, max(1, (int) ($_GET['page_size'] ?? 10)));
@@ -160,10 +161,48 @@ if (!$stmt->execute()) {
 $result = $stmt->get_result();
 $submissions = [];
 while ($row = $result->fetch_assoc()) {
+    $row['device_assignments'] = [];
     $submissions[] = $row;
 }
 
 $stmt->close();
+$closureIds = array_values(array_filter(array_map(
+    static fn (array $submission): int => (int) $submission['id'],
+    $submissions
+)));
+if ($closureIds) {
+    $closureIdList = implode(',', $closureIds);
+    $assignmentResult = $conn->query(
+        "SELECT item.closure_id, item.device_sequence, item.vehicle_number,
+                vt.vehicle_type, item.validity_months, dt.device_type, item.sale_amount
+         FROM crm_closure_installation_devices item
+         LEFT JOIN vehicle_types vt ON vt.id = item.vehicle_type_id
+         LEFT JOIN device_types dt ON dt.id = item.device_model_id
+         WHERE item.closure_id IN ({$closureIdList})
+         ORDER BY item.closure_id ASC, item.device_sequence ASC"
+    );
+    if (!$assignmentResult) {
+        $error = $conn->error;
+        $conn->close();
+        sendResponse(false, 'Unable to load pending vehicle device assignments: ' . $error, [], [], 500);
+    }
+    $assignmentsByClosure = [];
+    while ($assignment = $assignmentResult->fetch_assoc()) {
+        $assignmentsByClosure[(int) $assignment['closure_id']][] = [
+            'device_sequence' => (int) $assignment['device_sequence'],
+            'vehicle_number' => $assignment['vehicle_number'] ?? '',
+            'vehicle_type' => $assignment['vehicle_type'] ?? '',
+            'validity_months' => $assignment['validity_months'] !== null ? (int) $assignment['validity_months'] : null,
+            'device_type' => $assignment['device_type'] ?? '',
+            'sale_amount' => $assignment['sale_amount'] !== null ? (float) $assignment['sale_amount'] : null
+        ];
+    }
+    $assignmentResult->free();
+    foreach ($submissions as &$submission) {
+        $submission['device_assignments'] = $assignmentsByClosure[(int) $submission['id']] ?? [];
+    }
+    unset($submission);
+}
 $conn->close();
 sendResponse(true, 'Pending closure submissions loaded successfully.', [
     'submissions' => $submissions,

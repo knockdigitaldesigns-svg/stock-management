@@ -7,8 +7,11 @@ import { formatDate } from '../../../utils/date';
 import Pagination from '../../../components/Pagination/Pagination';
 import TableFilterBar, { emptyTableFilters } from '../../../components/TableFilterBar/TableFilterBar';
 import { fetchAllPaginatedRecords } from '../../../utils/fetchAllPaginatedRecords';
+import { useAuth } from '../../../context/AuthContext';
 
 const InwardReports = () => {
+    const { hasPermission } = useAuth();
+    const canExport = hasPermission('inward_reports.export');
     const [activeTab, setActiveTab] = useState('sim'); // 'sim' or 'device'
     
     const [simSummary, setSimSummary] = useState(null);
@@ -347,12 +350,12 @@ const InwardReports = () => {
                     <p className="page-subtitle">Review incoming device and SIM stock with exportable reports.</p>
                 </div>
                 <div className="header-actions">
-                    <button className="btn btn-outline" disabled={loading || pagination.total === 0} onClick={handleExportExcel}>
+                    {canExport && <button className="btn btn-outline" disabled={loading || pagination.total === 0} onClick={handleExportExcel}>
                         <Download size={16} /> Export Excel
-                    </button>
-                    <button className="btn btn-outline" disabled={loading || pagination.total === 0} onClick={handleExportPDF}>
+                    </button>}
+                    {canExport && <button className="btn btn-outline" disabled={loading || pagination.total === 0} onClick={handleExportPDF}>
                         <Download size={16} /> Export PDF
-                    </button>
+                    </button>}
                 </div>
             </div>
 

@@ -19,6 +19,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $currentUser = authenticate();
+requireAnyPermission(['customers.add', 'customers.edit']);
 
 /*
 |--------------------------------------------------------------------------

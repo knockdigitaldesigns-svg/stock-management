@@ -10,7 +10,33 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     sendResponse(false, 'Method not allowed', [], [], 405);
 }
 
-authenticate();
+$activeOnly = (string) ($_GET['active_only'] ?? '') === '1';
+if ($activeOnly) {
+    requireAnyPermission([
+        'payment_modes.view',
+        'customers.view',
+        'customers.add',
+        'customers.edit',
+        'customer_renewals.view',
+        'customer_renewals.renew',
+        'stock.view',
+        'stock.update',
+        'dealers.view',
+        'dealers.add',
+        'dealers.edit',
+        'technicians.view',
+        'technicians.add',
+        'technicians.edit',
+        'courier.view',
+        'courier.add',
+        'courier.edit',
+        'cash_collections.settle',
+        'dealer_sim_activation.view',
+        'dealer_sim_activation.activate'
+    ]);
+} else {
+    requirePermission('payment_modes.view');
+}
 
 $conn = (new Database())->getConnection();
 if (!$conn) {
@@ -33,7 +59,6 @@ while ($row = $result->fetch_assoc()) {
     $paymentModes[] = $row;
 }
 
-$activeOnly = (string) ($_GET['active_only'] ?? '') === '1';
 if ($activeOnly) {
     $paymentModes = array_values(array_filter(
         $paymentModes,

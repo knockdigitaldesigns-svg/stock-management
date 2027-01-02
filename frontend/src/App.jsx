@@ -37,6 +37,8 @@ import DealerReports
 
 import StockManagement
     from './pages/StockManagement/StockManagement';
+import PersonnelAvailableAssetsPage
+    from './pages/StockManagement/PersonnelAvailableAssetsPage';
 
 import StockTransferPage
     from './pages/StockTransfer/StockTransferPage';
@@ -336,7 +338,7 @@ function App() {
                         path="outward/dealer-sim-activation"
                         element={
                             <ProtectedRoute
-                                permission={['dealer_sim_activation.view', 'dealers.view']}
+                                permission="dealer_sim_activation.view"
                             >
                                 <DealerSimActivation />
                             </ProtectedRoute>
@@ -388,6 +390,24 @@ function App() {
                                 permission="stock.view"
                             >
                                 <StockManagement />
+                            </ProtectedRoute>
+                        }
+                    />
+
+                    <Route
+                        path="available-devices"
+                        element={
+                            <ProtectedRoute permission="personnel_assets.view">
+                                <PersonnelAvailableAssetsPage assetType="device" />
+                            </ProtectedRoute>
+                        }
+                    />
+
+                    <Route
+                        path="available-sims"
+                        element={
+                            <ProtectedRoute permission="personnel_assets.view">
+                                <PersonnelAvailableAssetsPage assetType="sim" />
                             </ProtectedRoute>
                         }
                     />
@@ -758,7 +778,6 @@ function App() {
                         element={
                             <ProtectedRoute
                                 permission="customer_payment_verification.review"
-                                role={['Admin', 'Super Admin', 'super_admin']}
                             >
                                 <CustomerPaymentVerificationPage />
                             </ProtectedRoute>
@@ -769,8 +788,7 @@ function App() {
                         path="/customer-management/renewal-verification"
                         element={
                             <ProtectedRoute
-                                permission="customer_payment_verification.review"
-                                role={['Admin', 'Super Admin', 'super_admin']}
+                                permission="renewal_verification.review"
                             >
                                 <RenewalActionVerificationPage />
                             </ProtectedRoute>
@@ -780,7 +798,7 @@ function App() {
                     <Route
                         path="/customer-management/my-verifications"
                         element={
-                            <ProtectedRoute permission={['customers.add', 'customers.edit', 'courier.add']}>
+                            <ProtectedRoute permission={['customers.add', 'customers.edit', 'courier.add', 'customer_verification.delete_draft']}>
                                 <MyCustomerVerificationsPage />
                             </ProtectedRoute>
                         }
@@ -992,7 +1010,7 @@ function App() {
                     <Route
     path="/payments/pending"
     element={
-        <ProtectedRoute permission="dashboard.view">
+        <ProtectedRoute permission="pending_payments.view">
             <PendingPayments />
         </ProtectedRoute>
     }

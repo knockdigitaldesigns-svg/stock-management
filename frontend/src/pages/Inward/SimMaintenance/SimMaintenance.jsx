@@ -13,12 +13,9 @@ import TableFilterBar, { emptyTableFilters } from '../../../components/TableFilt
 import RecordViewModal from '../../../components/RecordViewModal/RecordViewModal';
 
 const SimMaintenance = () => {
-    const { hasPermission, user } = useAuth();
-    const isSuperAdmin = ['super admin', 'super_admin'].includes(
-        String(user?.role?.name ?? user?.role ?? '').trim().toLowerCase()
-    );
-    const canEditSims = isSuperAdmin || hasPermission('sims.edit');
-    const canDeleteSims = isSuperAdmin || hasPermission('sims.delete');
+    const { hasPermission } = useAuth();
+    const canEditSims = hasPermission('sims.edit');
+    const canDeleteSims = hasPermission('sims.delete');
     const [sims, setSims] = useState([]);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState('');

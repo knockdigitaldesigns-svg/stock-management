@@ -427,8 +427,26 @@ const FormApprovalPage = () => {
                                         {submission.email && <small style={{ display: 'block' }}>{submission.email}</small>}
                                         <small style={{ display: 'block' }}>Commitment: {formatDate(submission.commitment_date)}</small>
                                     </td>
-                                    <td data-label="Vehicle">{submission.vehicle_type}<small style={{ display: 'block' }}>{submission.vehicle_number}</small></td>
-                                    <td data-label="Device / Amount">{submission.device_type} × {submission.device_count}<small style={{ display: 'block' }}>Validity: {submission.validity_months ? `${submission.validity_months} months` : '—'}</small><small style={{ display: 'block' }}>{submission.amount} ({submission.amount_status}{submission.amount_status === 'Partially Paid' && submission.amount_paid ? ` - ₹${Number(submission.amount_paid).toFixed(2)} paid` : ''})</small></td>
+                                    <td data-label="Vehicle">
+                                        {submission.device_assignments?.length
+                                            ? submission.device_assignments.map((device) => (
+                                                <small key={device.device_sequence} style={{ display: 'block' }}>
+                                                    Vehicle {device.device_sequence}: {device.vehicle_type || '—'} · {device.validity_months ? `${device.validity_months} months` : '—'} · {device.vehicle_number || '—'}
+                                                </small>
+                                            ))
+                                            : <>{submission.vehicle_type}<small style={{ display: 'block' }}>{submission.vehicle_number}</small></>}
+                                    </td>
+                                    <td data-label="Device / Amount">
+                                        {submission.device_assignments?.length
+                                            ? submission.device_assignments.map((device) => (
+                                                <small key={device.device_sequence} style={{ display: 'block' }}>
+                                                    Vehicle {device.device_sequence}: {device.device_type || '—'}
+                                                    {device.sale_amount !== null ? ` · ₹${Number(device.sale_amount).toFixed(2)}` : ''}
+                                                </small>
+                                            ))
+                                            : <small style={{ display: 'block' }}>{submission.device_type} × {submission.device_count}</small>}
+                                        <small style={{ display: 'block' }}>{submission.amount} ({submission.amount_status}{submission.amount_status === 'Partially Paid' && submission.amount_paid ? ` - ₹${Number(submission.amount_paid).toFixed(2)} paid` : ''})</small>
+                                    </td>
                                     <td data-label="Submitted">{formatDate(submission.submitted_at)}</td>
                                     <td data-label="Decision">
                                         <div className="closure-approval-actions">

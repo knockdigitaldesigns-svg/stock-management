@@ -235,7 +235,7 @@ function crmClosureCompleteMultiDevice(
     ));
     $primaryMobile = $canonicalMobile;
 
-    $canonicalValidity = filter_var($closure['validity_months'] ?? null, FILTER_VALIDATE_INT);
+    $canonicalValidity = filter_var($item['validity_months'] ?? $closure['validity_months'] ?? null, FILTER_VALIDATE_INT);
     if ($canonicalValidity !== false && $canonicalValidity > 0) {
         $validityMonths = $canonicalValidity;
     }

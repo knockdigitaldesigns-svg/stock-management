@@ -1275,14 +1275,29 @@ if (($snapshot['source'] ?? '') === 'courier') {
 }
 $row['is_own_submission'] = $reviewerId > 0
     && (int) $row['submitter_user_id'] === $reviewerId;
-$isSuperAdminReviewer = isSuperAdminUser($reviewerId);
-$row['can_decide'] = $isSuperAdminReviewer
-    && in_array($row['status'], ['Pending Verification', 'Applying'], true);
-$row['decision_unavailable_reason'] = !$isSuperAdminReviewer
-    ? 'Only a Super Admin can approve or reject customer verification requests.'
-    : (!in_array($row['status'], ['Pending Verification', 'Applying'], true)
-        ? 'This request is no longer pending a decision.'
-        : null);
+$replacementUsesCourier = ($snapshot['source'] ?? '') === 'customer_vehicle_replacement'
+    && filter_var($replacementDetails['via_courier'] ?? false, FILTER_VALIDATE_BOOLEAN);
+$canReviewCourierSubmission = (($snapshot['source'] ?? '') !== 'courier' && !$replacementUsesCourier)
+    || userHasPermission($reviewerId, 'courier.approve');
+$canApprove = userHasPermission($reviewerId, 'customer_payment_verification.approve')
+    && $canReviewCourierSubmission;
+$canReject = userHasPermission($reviewerId, 'customer_payment_verification.reject')
+    && $canReviewCourierSubmission;
+$canDelete = userHasPermission($reviewerId, 'customer_payment_verification.delete');
+$replacementDetails = is_array($snapshot['replacement'] ?? null) ? $snapshot['replacement'] : [];
+$isRetryableReplacementFailure = $row['status'] === 'Rejected'
+    && strpos((string) ($row['rejection_reason'] ?? ''), 'Approval failed:') === 0
+    && ($snapshot['source'] ?? '') === 'customer_vehicle_replacement'
+    && filter_var($replacementDetails['via_courier'] ?? false, FILTER_VALIDATE_BOOLEAN)
+    && !empty($snapshot['courier_request_ids']);
+$row['can_approve'] = $canApprove
+    && (in_array($row['status'], ['Pending Verification', 'Applying'], true) || $isRetryableReplacementFailure);
+$row['can_reject'] = $canReject && in_array($row['status'], ['Pending Verification', 'Applying'], true);
+$row['can_delete'] = $canDelete && $row['status'] === 'Rejected';
+$row['can_decide'] = $row['can_approve'] || $row['can_reject'];
+$row['decision_unavailable_reason'] = !$row['can_decide']
+    ? 'You do not have the permission required for this decision, or the request is no longer pending.'
+    : null;
 $conn->close();
 $row['id'] = (int) $row['id'];
 foreach (['submitter_user_id', 'existing_customer_id', 'linked_customer_id', 'linked_vehicle_id', 'linked_payment_id'] as $idField) {

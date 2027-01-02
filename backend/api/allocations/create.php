@@ -287,6 +287,29 @@ try {
             $sim_given_date = $sim_allocation_date;
             $sim_activation_date = null;
             $sim_validity_id = (int) ($simResult['sim_validity_id'] ?? 0);
+            if ($owner_type === 'dealer') {
+                $requestedValidityId = (int) ($sim->validity_id ?? 0);
+                if ($requestedValidityId <= 0) {
+                    throw new Exception('Select a SIM validity for every dealer SIM allocation.');
+                }
+                $validityStmt = $conn->prepare(
+                    "SELECT id FROM sim_validities WHERE id = ? AND LOWER(status) = 'active' LIMIT 1"
+                );
+                if (!$validityStmt) {
+                    throw new Exception('Unable to prepare SIM validity validation: ' . $conn->error);
+                }
+                $validityStmt->bind_param('i', $requestedValidityId);
+                if (!$validityStmt->execute()) {
+                    $validityStmt->close();
+                    throw new Exception('Unable to validate the selected SIM validity.');
+                }
+                $validityExists = $validityStmt->get_result()->fetch_assoc();
+                $validityStmt->close();
+                if (!$validityExists) {
+                    throw new Exception('Select an active SIM validity for the dealer allocation.');
+                }
+                $sim_validity_id = $requestedValidityId;
+            }
             $sim_expiry_date = null;
             $sim_deactivation_date = null;
             $sim_lifecycle_status = 'Available';

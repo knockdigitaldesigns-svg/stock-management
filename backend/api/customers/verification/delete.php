@@ -9,7 +9,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     sendResponse(false, 'Method not allowed.', [], [], 405);
 }
 
-requireSuperAdminCustomerPaymentVerificationReviewer();
+$reviewer = requireCustomerPaymentVerificationReviewer();
+requirePermission('customer_payment_verification.delete');
 $data = json_decode(file_get_contents('php://input'), true);
 $submissionId = is_array($data) ? (int) ($data['submission_id'] ?? 0) : 0;
 if ($submissionId <= 0) {

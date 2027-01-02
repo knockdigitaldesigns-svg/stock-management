@@ -111,7 +111,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 
 $currentUser = authenticate();
 requirePermission('devices.delete');
-$isSuperAdmin = isSuperAdminUser((int) ($currentUser['user_id'] ?? 0));
+$userId = (int) ($currentUser['user_id'] ?? 0);
+$canDeleteAdvanced = userHasPermission($userId, 'devices.delete_advanced');
 
 $data = json_decode(file_get_contents('php://input'));
 $id = (int) ($data->id ?? 0);
@@ -145,7 +146,7 @@ try {
         sendResponse(false, 'Device not found', [], [], 404);
     }
 
-    if (!$isSuperAdmin && in_array(strtolower((string) $device['status']), ['allocated', 'used'], true)) {
+    if (!$canDeleteAdvanced && in_array(strtolower((string) $device['status']), ['allocated', 'used'], true)) {
         $conn->rollback();
         $conn->close();
         sendResponse(false, 'This device is currently ' . $device['status'] . ' and cannot be deleted.', [], [], 400);
@@ -326,9 +327,9 @@ try {
             deviceDeleteRowsByIds($conn, 'cash_collection_settlements', 'id', $settlementIds);
         }
     }
-    if (!$isSuperAdmin && ($vehicleIds || $installationIds || $paymentIds || $crmDeviceRows)) {
+    if (!$canDeleteAdvanced && ($vehicleIds || $installationIds || $paymentIds || $crmDeviceRows)) {
         throw new DomainException(
-            'Only a Super Admin can permanently delete a device linked to customer or installation records.'
+            'Advanced device delete permission is required for devices linked to customers or installations.'
         );
     }
 

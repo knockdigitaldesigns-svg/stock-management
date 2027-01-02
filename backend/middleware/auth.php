@@ -271,11 +271,13 @@ function ensurePermissionDefinitions($permissionKeys = []) {
         'devices.add' => ['permission_name' => 'Device Maintenance Add', 'module' => 'devices', 'action' => 'ADD'],
         'devices.edit' => ['permission_name' => 'Device Maintenance Edit', 'module' => 'devices', 'action' => 'EDIT'],
         'devices.delete' => ['permission_name' => 'Device Maintenance Delete', 'module' => 'devices', 'action' => 'DELETE'],
+        'devices.delete_advanced' => ['permission_name' => 'Device Maintenance Advanced Delete', 'module' => 'devices', 'action' => 'DELETE_ADVANCED'],
         'devices.export' => ['permission_name' => 'Device Maintenance Export', 'module' => 'devices', 'action' => 'EXPORT'],
         'sims.view' => ['permission_name' => 'SIM Maintenance View', 'module' => 'sims', 'action' => 'VIEW'],
         'sims.add' => ['permission_name' => 'SIM Maintenance Add', 'module' => 'sims', 'action' => 'ADD'],
         'sims.edit' => ['permission_name' => 'SIM Maintenance Edit', 'module' => 'sims', 'action' => 'EDIT'],
         'sims.delete' => ['permission_name' => 'SIM Maintenance Delete', 'module' => 'sims', 'action' => 'DELETE'],
+        'sims.delete_advanced' => ['permission_name' => 'SIM Maintenance Advanced Delete', 'module' => 'sims', 'action' => 'DELETE_ADVANCED'],
         'sims.export' => ['permission_name' => 'SIM Maintenance Export', 'module' => 'sims', 'action' => 'EXPORT'],
         'inward_reports.view' => ['permission_name' => 'Inward Reports View', 'module' => 'inward_reports', 'action' => 'VIEW'],
         'inward_reports.export' => ['permission_name' => 'Inward Reports Export', 'module' => 'inward_reports', 'action' => 'EXPORT'],
@@ -285,8 +287,11 @@ function ensurePermissionDefinitions($permissionKeys = []) {
         'dealers.delete' => ['permission_name' => 'Dealer Delete', 'module' => 'dealers', 'action' => 'DELETE'],
         'dealer_sim_activation.view' => ['permission_name' => 'Dealer SIM Activation View', 'module' => 'dealer_sim_activation', 'action' => 'VIEW'],
         'dealer_sim_activation.edit' => ['permission_name' => 'Dealer SIM Activation Edit', 'module' => 'dealer_sim_activation', 'action' => 'EDIT'],
+        'dealer_sim_activation.edit_activated' => ['permission_name' => 'Dealer SIM Activation Edit Activated SIM', 'module' => 'dealer_sim_activation', 'action' => 'EDIT_ACTIVATED'],
+        'dealer_sim_activation.undo' => ['permission_name' => 'Dealer SIM Activation Undo Renewal', 'module' => 'dealer_sim_activation', 'action' => 'UNDO'],
         'dealer_sim_activation.delete' => ['permission_name' => 'Dealer SIM Activation Delete', 'module' => 'dealer_sim_activation', 'action' => 'DELETE'],
         'dealer_sim_activation.import' => ['permission_name' => 'Dealer SIM Activation Import', 'module' => 'dealer_sim_activation', 'action' => 'IMPORT'],
+        'dealer_sim_activation.activate' => ['permission_name' => 'Dealer SIM Activation Activate', 'module' => 'dealer_sim_activation', 'action' => 'ACTIVATE'],
         'dealers.import' => ['permission_name' => 'Dealer Import', 'module' => 'dealers', 'action' => 'IMPORT'],
         'dealers.export' => ['permission_name' => 'Dealer Export', 'module' => 'dealers', 'action' => 'EXPORT'],
         'technicians.view' => ['permission_name' => 'Technician View', 'module' => 'technicians', 'action' => 'VIEW'],
@@ -301,7 +306,10 @@ function ensurePermissionDefinitions($permissionKeys = []) {
         'stock_management.edit' => ['permission_name' => 'Stock Management Edit', 'module' => 'stock_management', 'action' => 'EDIT'],
         'stock_management.delete' => ['permission_name' => 'Stock Management Delete', 'module' => 'stock_management', 'action' => 'DELETE'],
         'stock.update' => ['permission_name' => 'Stock Management Update', 'module' => 'stock', 'action' => 'UPDATE'],
+        'stock.delete_dealer_allocation' => ['permission_name' => 'Stock Delete Dealer Allocation', 'module' => 'stock', 'action' => 'DELETE_DEALER_ALLOCATION'],
+        'stock.edit_sim_given_date' => ['permission_name' => 'Stock Edit SIM Given Date', 'module' => 'stock', 'action' => 'EDIT_SIM_GIVEN_DATE'],
         'stock.export' => ['permission_name' => 'Stock Management Export', 'module' => 'stock', 'action' => 'EXPORT'],
+        'personnel_assets.view' => ['permission_name' => 'Personnel Available Assets View', 'module' => 'personnel_assets', 'action' => 'VIEW'],
         'stock_transfer.view' => ['permission_name' => 'Stock Transfer View', 'module' => 'stock_transfer', 'action' => 'VIEW'],
         'stock_transfer.add' => ['permission_name' => 'Stock Transfer Add', 'module' => 'stock_transfer', 'action' => 'ADD'],
         'stock_transfer.edit' => ['permission_name' => 'Stock Transfer Edit', 'module' => 'stock_transfer', 'action' => 'EDIT'],
@@ -309,6 +317,16 @@ function ensurePermissionDefinitions($permissionKeys = []) {
         'customers.view' => ['permission_name' => 'Customer Details View', 'module' => 'customers', 'action' => 'VIEW'],
         'transaction_ids.lookup' => ['permission_name' => 'Transaction ID Lookup', 'module' => 'transaction_ids', 'action' => 'LOOKUP'],
         'customer_payment_verification.review' => ['permission_name' => 'Customer Payment Verification Review', 'module' => 'customer_payment_verification', 'action' => 'REVIEW'],
+        'customer_payment_verification.approve' => ['permission_name' => 'Customer Payment Verification Approve', 'module' => 'customer_payment_verification', 'action' => 'APPROVE'],
+        'customer_payment_verification.reject' => ['permission_name' => 'Customer Payment Verification Reject', 'module' => 'customer_payment_verification', 'action' => 'REJECT'],
+        'customer_payment_verification.delete' => ['permission_name' => 'Customer Payment Verification Delete', 'module' => 'customer_payment_verification', 'action' => 'DELETE'],
+        'customer_verification.delete_draft' => ['permission_name' => 'Customer Verification Delete Draft', 'module' => 'customer_verification', 'action' => 'DELETE_DRAFT'],
+        'renewal_verification.approve' => ['permission_name' => 'Renewal Verification Approve', 'module' => 'renewal_verification', 'action' => 'APPROVE'],
+        'renewal_verification.reject' => ['permission_name' => 'Renewal Verification Reject', 'module' => 'renewal_verification', 'action' => 'REJECT'],
+        'renewal_verification.review' => ['permission_name' => 'Renewal Verification Review', 'module' => 'renewal_verification', 'action' => 'REVIEW'],
+        'cash_collections.settle' => ['permission_name' => 'Cash Collections Settle', 'module' => 'cash_collections', 'action' => 'SETTLE'],
+        'pending_payments.view' => ['permission_name' => 'Pending Payments View', 'module' => 'pending_payments', 'action' => 'VIEW'],
+        'pending_payments.export' => ['permission_name' => 'Pending Payments Export', 'module' => 'pending_payments', 'action' => 'EXPORT'],
         'customers.add' => ['permission_name' => 'Customer Details Add', 'module' => 'customers', 'action' => 'ADD'],
         'customers.edit' => ['permission_name' => 'Customer Details Edit', 'module' => 'customers', 'action' => 'EDIT'],
         'customers.delete' => ['permission_name' => 'Customer Details Delete', 'module' => 'customers', 'action' => 'DELETE'],
@@ -318,6 +336,9 @@ function ensurePermissionDefinitions($permissionKeys = []) {
         'reports.export' => ['permission_name' => 'Reports Export', 'module' => 'reports', 'action' => 'EXPORT'],
         'customer_renewals.view' => ['permission_name' => 'Customer Renewals View', 'module' => 'customer_renewals', 'action' => 'VIEW'],
         'customer_renewals.edit' => ['permission_name' => 'Customer Renewals Edit', 'module' => 'customer_renewals', 'action' => 'EDIT'],
+        'customer_renewals.assign' => ['permission_name' => 'Customer Renewals Assign', 'module' => 'customer_renewals', 'action' => 'ASSIGN'],
+        'customer_renewals.transfer' => ['permission_name' => 'Customer Renewals Transfer', 'module' => 'customer_renewals', 'action' => 'TRANSFER'],
+        'customer_renewals.undo_request' => ['permission_name' => 'Customer Renewals Request Undo', 'module' => 'customer_renewals', 'action' => 'UNDO_REQUEST'],
         'customer_renewals.followup' => ['permission_name' => 'Customer Renewal Follow-up', 'module' => 'customer_renewals', 'action' => 'FOLLOWUP'],
         'renewal_followups.view' => ['permission_name' => 'Renewal Follow-ups View', 'module' => 'renewal_followups', 'action' => 'VIEW'],
         'renewal_followups.add' => ['permission_name' => 'Renewal Follow-ups Add', 'module' => 'renewal_followups', 'action' => 'ADD'],
@@ -340,6 +361,8 @@ function ensurePermissionDefinitions($permissionKeys = []) {
         'users.view' => ['permission_name' => 'Users View', 'module' => 'users', 'action' => 'VIEW'],
         'users.add' => ['permission_name' => 'Users Add', 'module' => 'users', 'action' => 'ADD'],
         'users.edit' => ['permission_name' => 'Users Edit', 'module' => 'users', 'action' => 'EDIT'],
+        'users.reset_password' => ['permission_name' => 'Users Reset Password', 'module' => 'users', 'action' => 'RESET_PASSWORD'],
+        'users.reveal_credential' => ['permission_name' => 'Users Reveal Credential', 'module' => 'users', 'action' => 'REVEAL_CREDENTIAL'],
         'users.delete' => ['permission_name' => 'Users Delete', 'module' => 'users', 'action' => 'DELETE'],
         'users.status' => ['permission_name' => 'Users Status', 'module' => 'users', 'action' => 'STATUS'],
         'device_alert.view' => ['permission_name' => 'Device Alert View', 'module' => 'device_alert', 'action' => 'VIEW'],
@@ -509,20 +532,6 @@ function getUserPermissions($userId) {
         $permissions[] = $row['permission_key'];
     }
     $stmt->close();
-    $normalizedRole = strtolower(preg_replace('/[^a-z0-9]/', '', $roleName));
-    if (in_array($normalizedRole, ['employee', 'tl'], true)) {
-        foreach ([
-            'customer_renewals.view',
-            'customer_renewals.edit',
-            'customer_renewals.renew',
-            'customer_renewals.history'
-        ] as $renewalPermission) {
-            if (!in_array($renewalPermission, $permissions, true)) {
-                $permissions[] = $renewalPermission;
-            }
-        }
-        sort($permissions);
-    }
     $conn->close();
     return $permissions;
 }

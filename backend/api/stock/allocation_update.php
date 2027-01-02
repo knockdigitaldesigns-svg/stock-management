@@ -56,7 +56,10 @@ if (!$oldAllocation) { $conn->rollback(); $conn->close(); sendResponse(false, 'S
 $stmt->close();
 
 $isSimAllocation = !empty($oldAllocation['sim_id']);
-$isSuperAdmin = isSuperAdminUser((int) ($currentUser['user_id'] ?? 0));
+$canEditSimGivenDate = userHasPermission(
+    (int) ($currentUser['user_id'] ?? 0),
+    'stock.edit_sim_given_date'
+);
 $storedSimGivenDate = $oldAllocation['sim_given_date'] ?? null;
 $existingSimGivenDate = (string) ($storedSimGivenDate ?? $oldAllocation['allocation_date'] ?? '');
 $requestedSimGivenDate = array_key_exists('sim_given_date', $data)
@@ -65,10 +68,10 @@ $requestedSimGivenDate = array_key_exists('sim_given_date', $data)
 $simGivenDateChanged = $requestedSimGivenDate !== $existingSimGivenDate;
 $simGivenDateForUpdate = $storedSimGivenDate;
 if ($isSimAllocation && $simGivenDateChanged) {
-	if (!$isSuperAdmin) {
+	if (!$canEditSimGivenDate) {
 		$conn->rollback();
 		$conn->close();
-		sendResponse(false, 'Only a Super Admin can change the SIM Given Date.', [], [], 403);
+		sendResponse(false, 'You do not have permission to change the SIM Given Date.', [], [], 403);
 	}
 	if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $requestedSimGivenDate, $simGivenDateParts)
 		|| !checkdate((int) $simGivenDateParts[2], (int) $simGivenDateParts[3], (int) $simGivenDateParts[1])) {
@@ -115,7 +118,7 @@ if ($isSimAllocation && $lifecycleUpdateRequested) {
 try {
 	$auditFields = ['owner_type' => $ownerType, 'owner_id' => $ownerId, 'allocation_type' => $allocationType, 'software' => $software ?: null, 'total_amount' => $total, 'amount_paid' => $paid, 'pending_amount' => $pending, 'payment_status' => $status, 'payment_mode' => $paymentMode, 'transaction_id' => $transactionId ?: null, 'notes' => $notes];
 	if (!$isSimAllocation) $auditFields['allocation_date'] = $allocationDate;
-	if ($isSimAllocation && $isSuperAdmin && $simGivenDateChanged) $auditFields['sim_given_date'] = $requestedSimGivenDate;
+	if ($isSimAllocation && $canEditSimGivenDate && $simGivenDateChanged) $auditFields['sim_given_date'] = $requestedSimGivenDate;
 	if ($isSimAllocation && $lifecycleUpdateRequested) {
 		$auditFields['sim_activation_date'] = $activationDate ?: null;
 		$auditFields['sim_validity_id'] = $validityId;

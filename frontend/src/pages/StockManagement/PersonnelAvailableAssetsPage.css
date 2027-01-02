@@ -1,0 +1,43 @@
+.personnel-stock-search {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.personnel-stock-search .search-input-wrapper {
+    flex: 1;
+    max-width: 520px;
+}
+
+.personnel-stock-search .search-input-wrapper svg {
+    position: absolute;
+    top: 10px;
+    left: 11px;
+    color: #64748b;
+}
+
+.personnel-stock-search .search-input-wrapper input {
+    width: 100%;
+    min-height: 38px;
+    padding: 0 12px 0 36px;
+    border: 1px solid #dbe2ea;
+    border-radius: 7px;
+    color: #1e293b;
+}
+
+.personnel-stock-error {
+    margin-bottom: 16px;
+    color: var(--danger-color, #b91c1c);
+}
+
+@media (max-width: 640px) {
+    .personnel-stock-search {
+        align-items: stretch;
+        flex-direction: column;
+    }
+
+    .personnel-stock-search .search-input-wrapper {
+        max-width: none;
+    }
+}

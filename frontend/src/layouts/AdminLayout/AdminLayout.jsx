@@ -176,6 +176,7 @@ const AdminLayout = () => {
         .toLowerCase()
         .replace(/[^a-z0-9]/g, '');
     const isSuperAdmin = currentRole === 'superadmin';
+    const canViewPersonnelAssets = hasPermission('personnel_assets.view');
 
     // =========================
     // MAIN PERMISSIONS
@@ -213,7 +214,7 @@ const AdminLayout = () => {
         hasPermission('dealers.view');
 
     const canViewDealerSimActivation =
-        hasPermission('dealer_sim_activation.view') || hasPermission('dealers.view');
+        hasPermission('dealer_sim_activation.view');
 
     const canViewTechnician =
         hasPermission('technicians.view');
@@ -313,9 +314,6 @@ const AdminLayout = () => {
 const canViewCustomerDetails =
     hasPermission('customers.view');
 
-const canManageCustomerVerification =
-    ['admin', 'superadmin'].includes(currentRole);
-
 const canViewCustomerReports =
     hasPermission('customer_reports.view');
 
@@ -334,11 +332,13 @@ const canViewSimLifecycle =
     hasPermission('sim_lifecycle.view');
 
 const canViewCustomerVerification =
-    hasPermission('customer_payment_verification.review') &&
-    canManageCustomerVerification;
+    hasPermission('customer_payment_verification.review');
+const canViewRenewalVerification =
+    hasPermission('renewal_verification.review');
 
 const canViewMyCustomerVerifications =
-    hasPermission('customers.add') || hasPermission('customers.edit') || hasPermission('courier.add');
+    hasPermission('customers.add') || hasPermission('customers.edit') || hasPermission('courier.add')
+    || hasPermission('customer_verification.delete_draft');
 
 const showCustomerManagement =
     canViewCustomerDetails ||
@@ -346,6 +346,7 @@ const showCustomerManagement =
     canViewCustomerRenewals ||
     canViewSimLifecycle ||
     canViewCustomerVerification ||
+    canViewRenewalVerification ||
     canViewMyCustomerVerifications;
 
 const showCRM =
@@ -643,6 +644,25 @@ const showCRM =
                         STOCK MANAGEMENT
                     ========================================= */}
 
+                    {canViewPersonnelAssets && (
+                        <>
+                            <NavLink
+                                to="/available-devices"
+                                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+                            >
+                                <Cpu size={20} />
+                                <span>Available Devices</span>
+                            </NavLink>
+                            <NavLink
+                                to="/available-sims"
+                                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+                            >
+                                <CreditCard size={20} />
+                                <span>Available SIMs</span>
+                            </NavLink>
+                        </>
+                    )}
+
                     {canViewStock && (
                         <NavLink
                             to="/stock"
@@ -842,7 +862,7 @@ const showCRM =
                     </NavLink>
                 )}
 
-                {canViewCustomerVerification && (
+                {canViewRenewalVerification && (
                     <NavLink
                         to="/customer-management/renewal-verification"
                         className={({ isActive }) =>

@@ -7,6 +7,7 @@ import DateInput from '../DateInput';
 import { softwareDropdownOptions } from '../../constants/software';
 import { usePaymentModes } from '../../constants/paymentModes';
 import { showGlobalError } from '../../context/ErrorContext';
+import { fetchAllPaginatedRecords } from '../../utils/fetchAllPaginatedRecords';
 
 const getDealerAssignedSoftware = (dealer) => {
     if (!dealer) return [];
@@ -43,7 +44,14 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
     const [deviceCount, setDeviceCount] = useState(1);
     const [simCount, setSimCount] = useState(1);
     const [devices, setDevices] = useState([{ id: Date.now(), date: '', item_id: '', amount: '', notes: '' }]);
-    const [sims, setSims] = useState([{ id: Date.now() + 1, date: '', item_id: '', voice_sim: false, amount: '', notes: '' }]);
+    const [sims, setSims] = useState([{ id: Date.now() + 1, date: '', item_id: '', validity_id: '', voice_sim: false, amount: '', notes: '' }]);
+    const [simValidities, setSimValidities] = useState([]);
+    const [validityLoading, setValidityLoading] = useState(false);
+    const [validityError, setValidityError] = useState('');
+    const validityOptions = simValidities.map((validity) => ({
+        value: validity.id,
+        label: `${validity.months} Months`
+    }));
     const [totalAmount, setTotalAmount] = useState('');
     const [amountPaid, setAmountPaid] = useState('');
     const [paymentMode, setPaymentMode] = useState('');
@@ -90,9 +98,13 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
         selectedOwner &&
         (!dealerRequiresPayment || (String(totalAmount).trim() !== '' && Number.isFinite(Number(totalAmount)) && Number(totalAmount) > 0)) &&
         activeDevices.every((row) => row.date && row.item_id) &&
-        activeSims.every((row) => row.date && row.item_id) &&
+        activeSims.every((row) => row.date && row.item_id && (ownerType !== 'dealer' || row.validity_id)) &&
         (activeDevices.length > 0 || activeSims.length > 0) &&
-        (ownerType !== 'dealer' || (paymentFieldsComplete && paymentValuesAreValid))
+        (ownerType !== 'dealer' || (
+            paymentFieldsComplete &&
+            paymentValuesAreValid &&
+            (activeSims.length === 0 || (!validityLoading && !validityError))
+        ))
     );
 
     useEffect(() => {
@@ -127,6 +139,38 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
         };
 
         fetchActiveOwners();
+        return () => {
+            isCurrent = false;
+        };
+    }, [ownerType]);
+
+    useEffect(() => {
+        let isCurrent = true;
+        if (ownerType !== 'dealer') {
+            setSimValidities([]);
+            setValidityError('');
+            return undefined;
+        }
+
+        const fetchSimValidities = async () => {
+            setValidityLoading(true);
+            setValidityError('');
+            try {
+                const validities = await fetchAllPaginatedRecords('/sim_validities/list.php', 'validities');
+                if (!isCurrent) return;
+                setSimValidities(validities.filter((validity) =>
+                    String(validity.status || 'active').trim().toLowerCase() === 'active'
+                ));
+            } catch (fetchError) {
+                if (!isCurrent) return;
+                setSimValidities([]);
+                setValidityError(fetchError.response?.data?.message || fetchError.message || 'Unable to load SIM validities.');
+            } finally {
+                if (isCurrent) setValidityLoading(false);
+            }
+        };
+
+        fetchSimValidities();
         return () => {
             isCurrent = false;
         };
@@ -175,7 +219,8 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
                             value: item.id,
                             label: type === 'device'
                                 ? `${item.imei_no} (${item.model_name})`
-                                : `${item.sim_no}${item.sim_type ? ` (${item.sim_type})` : ''}`
+                                : `${item.sim_no}${item.sim_type ? ` (${item.sim_type})` : ''}`,
+                            sim_validity_id: item.sim_validity_id ?? ''
                         }));
                 };
                 if (!isCurrent) return;
@@ -226,7 +271,7 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
         if (count > sims.length) {
             const newItems = [...sims];
             for (let i = sims.length; i < count; i++) {
-                newItems.push({ id: Date.now() + i, date: sims[0]?.date || '', item_id: '', voice_sim: false, amount: '', notes: '' });
+                newItems.push({ id: Date.now() + i, date: sims[0]?.date || '', item_id: '', validity_id: '', voice_sim: false, amount: '', notes: '' });
             }
             setSims(newItems);
         } else if (count < sims.length && count > 0) {
@@ -236,7 +281,18 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
 
     const handleItemChange = (type, id, field, value) => {
         const collection = type === 'device' ? devices : sims;
-        const updated = collection.map(item => item.id === id ? { ...item, [field]: value } : item);
+        const updated = collection.map((item) => {
+            if (item.id !== id) return item;
+            const nextItem = { ...item, [field]: value };
+            if (type === 'sim' && field === 'item_id' && ownerType === 'dealer' && !item.validity_id) {
+                const selectedSim = availableSims.find((sim) => String(sim.value) === String(value));
+                const defaultValidity = simValidities.find((validity) =>
+                    String(validity.id) === String(selectedSim?.sim_validity_id)
+                );
+                if (defaultValidity) nextItem.validity_id = String(defaultValidity.id);
+            }
+            return nextItem;
+        });
         type === 'device' ? setDevices(updated) : setSims(updated);
 
         if (field === 'amount') {
@@ -285,6 +341,9 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
         const deviceError = validateRows(activeDevices, 'device');
         const simError = validateRows(activeSims, 'SIM');
         if (deviceError || simError) return triggerError(deviceError || simError);
+        if (ownerType === 'dealer' && activeSims.some((row) => !row.validity_id)) {
+            return triggerError('Select a SIM validity for every dealer SIM allocation.');
+        }
         const currentTotalAmount = activeDevices.concat(activeSims).reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0);
         if (dealerRequiresPayment && (!String(totalAmount).trim() || !Number.isFinite(currentTotalAmount) || currentTotalAmount <= 0)) {
             return triggerError('Total Amount is required and must be greater than 0.');
@@ -353,7 +412,14 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
                 transaction_id: transactionRequired ? transactionId.trim() : null,
                 software,
                 devices: activeDevices.map(i => ({ id: i.item_id, allocation_date: i.date, amount: parseFloat(i.amount) || 0, notes: i.notes })),
-                sims: activeSims.map(i => ({ id: i.item_id, allocation_date: i.date, voice_sim: Boolean(i.voice_sim), amount: parseFloat(i.amount) || 0, notes: i.notes }))
+                sims: activeSims.map(i => ({
+                    id: i.item_id,
+                    allocation_date: i.date,
+                    validity_id: i.validity_id || null,
+                    voice_sim: Boolean(i.voice_sim),
+                    amount: parseFloat(i.amount) || 0,
+                    notes: i.notes
+                }))
             };
 
             const response = await api.post('/allocations/create.php', payload);
@@ -391,6 +457,7 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
                 {error && <div className="alert alert-danger">{error}</div>}
                 {ownerError && <div className="alert alert-danger" role="alert">{ownerError}</div>}
                 {stockError && <div className="alert alert-danger" role="alert">{stockError}</div>}
+                {validityError && <div className="alert alert-danger" role="alert">{validityError}</div>}
 
                 {ownerType === 'dealer' && dealerRequiresPayment && (
                     <div className="card" style={{ marginBottom: '1rem', padding: '1rem', border: '1px solid #f0b429', backgroundColor: '#fff8e1' }}>
@@ -427,7 +494,7 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
                             onChange={(value) => {
                                 setAllocationType(value);
                                 setDevices([{ id: Date.now(), date: '', item_id: '', amount: '', notes: '' }]);
-                                setSims([{ id: Date.now() + 1, date: '', item_id: '', voice_sim: false, amount: '', notes: '' }]);
+                                setSims([{ id: Date.now() + 1, date: '', item_id: '', validity_id: '', voice_sim: false, amount: '', notes: '' }]);
                                 setDeviceCount(1);
                                 setSimCount(1);
                             }}
@@ -492,7 +559,7 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
                     </div>
                     <div className="items-list" style={{ marginBottom: '1.5rem' }}>
                         {sims.map((item, index) => (
-                            <div key={item.id} className="device-row" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1rem', alignItems: 'start', marginBottom: '1.5rem' }}>
+                            <div key={item.id} className="device-row" style={{ display: 'grid', gridTemplateColumns: `repeat(${ownerType === 'dealer' ? 4 : 3}, 1fr)`, gap: '1rem', alignItems: 'start', marginBottom: '1.5rem' }}>
                                 {sims.length > 1 && (
                                     <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '-0.25rem' }}>
                                         <span style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-color)' }}>
@@ -527,6 +594,24 @@ const AddStockAllocationModal = ({ onClose, onSuccess, ownerType, ownersList }) 
                                         </label>
                                     )}
                                 </div>
+                                {ownerType === 'dealer' && (
+                                    <div className="form-group" style={{ marginBottom: 0 }}>
+                                        <label className="form-label">SIM Validity *</label>
+                                        <SearchableDropdown
+                                            options={validityOptions}
+                                            value={item.validity_id}
+                                            onChange={(value) => handleItemChange('sim', item.id, 'validity_id', value)}
+                                            disabled={validityLoading || Boolean(validityError) || validityOptions.length === 0}
+                                            placeholder={validityLoading
+                                                ? 'Loading validities...'
+                                                : validityError
+                                                    ? 'Unable to load validities'
+                                                    : validityOptions.length
+                                                        ? 'Select validity...'
+                                                        : 'No active validities'}
+                                        />
+                                    </div>
+                                )}
                                 <div className="form-group" style={{ marginBottom: 0 }}>
                                     <label className="form-label">SIM Amount</label>
                                     <input type="number" step="0.01" className="form-control" value={item.amount} onChange={(e) => handleItemChange('sim', item.id, 'amount', e.target.value)} placeholder="0.00" />

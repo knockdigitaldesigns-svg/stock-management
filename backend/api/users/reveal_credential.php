@@ -13,10 +13,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $currentUser = authenticate();
-requirePermission('users.view');
-if (!isSuperAdminUser((int) ($currentUser['user_id'] ?? 0))) {
-    sendResponse(false, 'Only a Super Admin can view user credentials.', [], [], 403);
-}
+requirePermission('users.reveal_credential');
 
 $data = json_decode(file_get_contents('php://input'));
 $userId = (int) ($data->id ?? 0);

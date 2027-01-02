@@ -12,7 +12,10 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $currentUser = authenticate();
-requireAnyPermission(['dealer_sim_activation.edit', 'dealers.edit', 'stock.update']);
+if (strtolower(trim((string) ($currentUser['role_name'] ?? $currentUser['role'] ?? ''))) === 'dealer') {
+    sendResponse(false, 'Dealer accounts cannot record SIM payments.', [], [], 403);
+}
+requirePermission('dealer_sim_activation.edit');
 
 $data = json_decode(file_get_contents('php://input'), true);
 if (!is_array($data)) {

@@ -8,7 +8,7 @@ handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     sendResponse(false, 'Method not allowed.', [], [], 405);
 }
-authenticate();
+requirePermission('outward_reports.view');
 
 $conn = (new Database())->getConnection();
 if (!$conn) {

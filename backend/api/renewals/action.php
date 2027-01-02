@@ -7,7 +7,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') sendResponse(false, 'Method not allow
 $payload = json_decode(file_get_contents('php://input'), true) ?: [];
 $approvalRequestId = (int)($payload['approval_request_id'] ?? 0);
 if ($approvalRequestId > 0) {
-    $token = requireSuperAdminCustomerPaymentVerificationReviewer();
+    $token = requireRenewalVerificationReviewer();
+    requirePermission('renewal_verification.approve');
 } else {
     $token = authenticate();
 }

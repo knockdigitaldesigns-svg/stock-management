@@ -10,14 +10,20 @@ $conn = (new Database())->getConnection();
 if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
 }
-requireRenewalDistributionAccess($conn);
-ensureRenewalTables($conn);
-
 $assignmentStatus = trim((string) ($_GET['assignment_status'] ?? 'unassigned'));
 if (!in_array($assignmentStatus, ['unassigned', 'assigned', 'all'], true)) {
     $conn->close();
     sendResponse(false, 'Invalid assignment status filter.', [], [], 400);
 }
+requireRenewalDistributionAccess(
+    $conn,
+    $assignmentStatus === 'unassigned'
+        ? ['customer_renewals.assign']
+        : ($assignmentStatus === 'assigned'
+            ? ['customer_renewals.transfer']
+            : ['customer_renewals.assign', 'customer_renewals.transfer'])
+);
+ensureRenewalTables($conn);
 $assigneeId = renewalListAssigneeId($conn, $_GET);
 $filterQuery = renewalListFilters($_GET, $assigneeId);
 $condition = $filterQuery['condition'];

@@ -4,7 +4,7 @@ require_once '../../utils/response.php';
 require_once '../../middleware/auth.php';
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') sendResponse(false, 'Method not allowed', [], [], 405);
-authenticate();
+requirePermission('outward_reports.view');
 $db = new Database();
 $conn = $db->getConnection();
 if (!$conn) sendResponse(false, 'Database connection failed', [], [], 500);

@@ -9,7 +9,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     sendResponse(false, 'Method not allowed', [], [], 405);
 }
 
-authenticate();
+requireAnyPermission(['courier.add', 'courier.edit', 'courier.approve']);
 
 $search = trim((string) ($_GET['search'] ?? ''));
 $customerId = (int) ($_GET['customer_id'] ?? 0);
