@@ -11,7 +11,7 @@ import { useAuth } from '../../context/AuthContext';
 
 const StockAllocationEditModal = ({ allocationId, onClose, onSuccess }) => {
     const PAYMENT_MODES = usePaymentModes();
-    const { currentUser } = useAuth();
+    const { hasPermission } = useAuth();
     const [allocation, setAllocation] = useState(null);
     const [ownerOptions, setOwnerOptions] = useState([]);
     const [form, setForm] = useState({ owner_type: '', owner_id: '', allocation_type: '', allocation_date: '', sim_given_date: '', software: '', total_amount: '', amount_paid: '', payment_mode: '', transaction_id: '', notes: '' });
@@ -60,10 +60,8 @@ const StockAllocationEditModal = ({ allocationId, onClose, onSuccess }) => {
     const status = Number(form.total_amount || 0) <= 0 ? 'No Payment Required' : Number(form.amount_paid || 0) <= 0 ? 'Not Paid' : pending <= 0 ? 'Paid' : 'Partially Paid';
     const transactionRequired = Boolean(form.payment_mode && form.payment_mode !== 'Cash');
     const isSim = Boolean(allocation?.sim_id);
-    const roleName = typeof currentUser?.role === 'string'
-        ? currentUser.role
-        : currentUser?.role?.name || currentUser?.role_name || '';
-    const isSuperAdmin = String(roleName).trim().toLowerCase().replace(/[^a-z0-9]/g, '') === 'superadmin';
+    const canEditSimGivenDate = hasPermission('stock.update')
+        && hasPermission('stock.edit_sim_given_date');
 
     const loadOwnerOptions = (search) => {
         if (ownerSearchTimeoutRef.current) clearTimeout(ownerSearchTimeoutRef.current);
@@ -130,7 +128,7 @@ const StockAllocationEditModal = ({ allocationId, onClose, onSuccess }) => {
         {allocation && <div style={{ display: 'grid', gap: '1rem' }}>
             <div className="form-group"><label className="form-label">Dealer / Technician</label><SearchableDropdown options={ownerOptions} value={ownerValue} onChange={(value) => { const [ownerType, ownerId] = String(value).split(':'); update('owner_type', ownerType); update('owner_id', ownerId); }} onSearchChange={loadOwnerOptions} loading={ownerSearchLoading} placeholder="Select owner" /></div>
             <div className="form-group"><label className="form-label">Allocation Type</label><select className="form-control" value={form.allocation_type} onChange={(event) => update('allocation_type', event.target.value)}><option value="ET">ET</option><option value="dealer">Dealer</option><option value="technician">Technician</option></select></div>
-            <div className="form-group"><label className="form-label">{isSim ? 'SIM Given Date' : 'Allocation Date'}</label><DateInput className="form-control" value={isSim ? form.sim_given_date : form.allocation_date} readOnly={isSim && !isSuperAdmin} onChange={(value) => update(isSim ? 'sim_given_date' : 'allocation_date', value)} allowFuture /></div>
+            <div className="form-group"><label className="form-label">{isSim ? 'SIM Given Date' : 'Allocation Date'}</label><DateInput className="form-control" value={isSim ? form.sim_given_date : form.allocation_date} readOnly={isSim && !canEditSimGivenDate} onChange={(value) => update(isSim ? 'sim_given_date' : 'allocation_date', value)} allowFuture /></div>
             <div><strong>{allocation.device_id ? 'Device' : 'SIM'}:</strong> {allocation.imei_no || allocation.sim_no || '-'} {allocation.device_model ? `(${allocation.device_model})` : allocation.sim_type ? `(${allocation.sim_type})` : ''}</div>
             <div className="form-group"><label className="form-label">Software</label><SearchableDropdown options={softwareDropdownOptions} value={form.software} onChange={(value) => update('software', value)} placeholder="Select software" /></div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.75rem' }}><div className="form-group"><label className="form-label">Total Amount</label><input type="number" min="0" step="0.01" className="form-control" value={form.total_amount} readOnly /></div><div className="form-group"><label className="form-label">Amount Paid</label><input type="number" min="0" step="0.01" className="form-control" value={form.amount_paid} onChange={(event) => update('amount_paid', event.target.value)} /></div><div className="form-group"><label className="form-label">Pending Amount</label><input className="form-control" value={pending.toFixed(2)} readOnly /></div><div className="form-group"><label className="form-label">Payment Status</label><input className="form-control" value={status} readOnly /></div></div>

@@ -5,11 +5,14 @@ import DateInput from '../DateInput';
 import { formatDate, formatDateTime, getTodayDate } from '../../utils/date';
 import { showGlobalError } from '../../context/ErrorContext';
 import { usePaymentModes } from '../../constants/paymentModes';
+import { useAuth } from '../../context/AuthContext';
 
 const money = (value) => `₹${Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const dateTime = (value) => formatDateTime(value);
 
 const CustomerCashCollections = ({ ownerId, recipientType, onSaved }) => {
+    const { hasPermission } = useAuth();
+    const canSettle = hasPermission('cash_collections.settle');
     const PAYMENT_MODES = usePaymentModes();
     const [collections, setCollections] = useState([]);
     const [summary, setSummary] = useState({ total_collected: 0, total_settled: 0, total_pending: 0 });
@@ -189,7 +192,7 @@ const CustomerCashCollections = ({ ownerId, recipientType, onSaved }) => {
                     )}
                 </div>
 
-                <form onSubmit={handleOverallFifoSettle}>
+                {canSettle && <form onSubmit={handleOverallFifoSettle}>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem', alignItems: 'end' }}>
                         <div className="form-group" style={{ marginBottom: 0 }}>
                             <label className="form-label" style={{ fontWeight: '600' }}>Enter Settlement Amount *</label>
@@ -267,7 +270,7 @@ const CustomerCashCollections = ({ ownerId, recipientType, onSaved }) => {
                             disabled={saving || totalPending <= 0}
                         />
                     </div>
-                </form>
+                </form>}
             </div>
 
             <div className="card" style={{ padding: '1.25rem', marginBottom: '1.5rem' }}>
@@ -322,13 +325,13 @@ const CustomerCashCollections = ({ ownerId, recipientType, onSaved }) => {
                                 <th>Amount Settled</th>
                                 <th>Pending Amount</th>
                                 <th>Status</th>
-                                <th>Action</th>
+                                {canSettle && <th>Action</th>}
                             </tr>
                         </thead>
                         <tbody>
                             {collections.length === 0 ? (
                                 <tr>
-                                    <td colSpan="10" className="text-center">No customer cash collections records found.</td>
+                                    <td colSpan={canSettle ? 10 : 9} className="text-center">No customer cash collections records found.</td>
                                 </tr>
                             ) : (
                                 collections.map((collection) => {
@@ -351,7 +354,7 @@ const CustomerCashCollections = ({ ownerId, recipientType, onSaved }) => {
                                                     {statusLabel}
                                                 </span>
                                             </td>
-                                            <td>
+                                            {canSettle && <td>
                                                 <button
                                                     type="button"
                                                     className="btn btn-outline"
@@ -360,7 +363,7 @@ const CustomerCashCollections = ({ ownerId, recipientType, onSaved }) => {
                                                 >
                                                     Settle
                                                 </button>
-                                            </td>
+                                            </td>}
                                         </tr>
                                     );
                                 })

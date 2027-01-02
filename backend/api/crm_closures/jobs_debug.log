@@ -1,0 +1,70 @@
+[31-Dec-2026 11:06:39 Europe/Berlin] [JOBS DEBUG] STEP 1: API started
+[31-Dec-2026 11:06:39 Europe/Berlin] [JOBS DEBUG] STEP 2: Database connected
+[31-Dec-2026 11:06:39 Europe/Berlin] [JOBS DEBUG] STEP 3: Assignment schema checked
+[31-Dec-2026 11:06:39 Europe/Berlin] [JOBS DEBUG] STEP 4: Multi-device schema checked
+[31-Dec-2026 11:06:39 Europe/Berlin] [JOBS DEBUG] STEP 1: API started
+[31-Dec-2026 11:06:39 Europe/Berlin] [JOBS DEBUG] STEP 2: Database connected
+[31-Dec-2026 11:06:40 Europe/Berlin] [JOBS DEBUG] STEP 3: Assignment schema checked
+[31-Dec-2026 11:06:40 Europe/Berlin] [JOBS DEBUG] STEP 4: Multi-device schema checked
+[31-Dec-2026 11:06:41 Europe/Berlin] [JOBS DEBUG] STOCK START owner=technician:88 connected=yes
+[31-Dec-2026 11:06:41 Europe/Berlin] [JOBS DEBUG] STOCK DEVICE QUERY: preparing
+[31-Dec-2026 11:06:41 Europe/Berlin] [JOBS DEBUG] STOCK DEVICE QUERY: prepared
+[31-Dec-2026 11:06:41 Europe/Berlin] [JOBS DEBUG] STOCK DEVICE QUERY: executed
+[31-Dec-2026 11:06:41 Europe/Berlin] [JOBS DEBUG] STOCK DEVICE QUERY: fetched 1 rows
+[31-Dec-2026 11:06:41 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: preparing
+[31-Dec-2026 11:06:41 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: prepared; executing
+[31-Dec-2026 11:06:41 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: executed
+[31-Dec-2026 11:06:41 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: fetched 10 rows
+[31-Dec-2026 11:06:41 Europe/Berlin] [JOBS DEBUG] STOCK COMPLETE owner=technician:88
+[31-Dec-2026 13:35:03 Europe/Berlin] [JOBS DEBUG] STEP 1: API started
+[31-Dec-2026 13:35:03 Europe/Berlin] [JOBS DEBUG] STEP 2: Database connected
+[31-Dec-2026 13:35:04 Europe/Berlin] [JOBS DEBUG] STEP 3: Assignment schema checked
+[31-Dec-2026 13:35:06 Europe/Berlin] [JOBS DEBUG] STEP 4: Multi-device schema checked
+[31-Dec-2026 13:35:06 Europe/Berlin] [JOBS DEBUG] STEP 1: API started
+[31-Dec-2026 13:35:06 Europe/Berlin] [JOBS DEBUG] STEP 2: Database connected
+[31-Dec-2026 13:35:07 Europe/Berlin] [JOBS DEBUG] STEP 3: Assignment schema checked
+[31-Dec-2026 13:35:08 Europe/Berlin] [JOBS DEBUG] STEP 4: Multi-device schema checked
+[31-Dec-2026 13:37:38 Europe/Berlin] [JOBS DEBUG] STEP 1: API started
+[31-Dec-2026 13:37:38 Europe/Berlin] [JOBS DEBUG] STEP 2: Database connected
+[31-Dec-2026 13:37:38 Europe/Berlin] [JOBS DEBUG] STEP 3: Assignment schema checked
+[31-Dec-2026 13:37:38 Europe/Berlin] [JOBS DEBUG] STEP 4: Multi-device schema checked
+[31-Dec-2026 13:40:54 Europe/Berlin] [JOBS DEBUG] STEP 1: API started
+[31-Dec-2026 13:40:54 Europe/Berlin] [JOBS DEBUG] STEP 2: Database connected
+[31-Dec-2026 13:41:01 Europe/Berlin] [JOBS DEBUG] STEP 3: Assignment schema checked
+[31-Dec-2026 13:41:08 Europe/Berlin] [JOBS DEBUG] STEP 4: Multi-device schema checked
+[02-Jan-2027 06:48:58 Europe/Berlin] [JOBS DEBUG] STEP 1: API started
+[02-Jan-2027 06:48:58 Europe/Berlin] [JOBS DEBUG] STEP 2: Database connected
+[02-Jan-2027 06:48:58 Europe/Berlin] [JOBS DEBUG] STEP 3: Assignment schema checked
+[02-Jan-2027 06:48:59 Europe/Berlin] [JOBS DEBUG] STEP 4: Multi-device schema checked
+[02-Jan-2027 06:48:59 Europe/Berlin] [JOBS DEBUG] STEP 1: API started
+[02-Jan-2027 06:48:59 Europe/Berlin] [JOBS DEBUG] STEP 2: Database connected
+[02-Jan-2027 06:48:59 Europe/Berlin] [JOBS DEBUG] STEP 3: Assignment schema checked
+[02-Jan-2027 06:48:59 Europe/Berlin] [JOBS DEBUG] STEP 4: Multi-device schema checked
+[02-Jan-2027 06:51:26 Europe/Berlin] [JOBS DEBUG] STEP 1: API started
+[02-Jan-2027 06:51:26 Europe/Berlin] [JOBS DEBUG] STEP 2: Database connected
+[02-Jan-2027 06:51:27 Europe/Berlin] [JOBS DEBUG] STEP 3: Assignment schema checked
+[02-Jan-2027 06:51:28 Europe/Berlin] [JOBS DEBUG] STEP 4: Multi-device schema checked
+[02-Jan-2027 06:51:30 Europe/Berlin] [JOBS DEBUG] STOCK START owner=technician:88 connected=yes
+[02-Jan-2027 06:51:30 Europe/Berlin] [JOBS DEBUG] STOCK DEVICE QUERY: preparing
+[02-Jan-2027 06:51:30 Europe/Berlin] [JOBS DEBUG] STOCK DEVICE QUERY: prepared
+[02-Jan-2027 06:51:30 Europe/Berlin] [JOBS DEBUG] STOCK DEVICE QUERY: executed
+[02-Jan-2027 06:51:30 Europe/Berlin] [JOBS DEBUG] STOCK DEVICE QUERY: fetched 1 rows
+[02-Jan-2027 06:51:30 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: preparing
+[02-Jan-2027 06:51:30 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: prepared; executing
+[02-Jan-2027 06:51:30 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: executed
+[02-Jan-2027 06:51:30 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: fetched 10 rows
+[02-Jan-2027 06:51:30 Europe/Berlin] [JOBS DEBUG] STOCK COMPLETE owner=technician:88
+[02-Jan-2027 06:51:42 Europe/Berlin] [JOBS DEBUG] STEP 1: API started
+[02-Jan-2027 06:51:42 Europe/Berlin] [JOBS DEBUG] STEP 2: Database connected
+[02-Jan-2027 06:51:43 Europe/Berlin] [JOBS DEBUG] STEP 3: Assignment schema checked
+[02-Jan-2027 06:51:44 Europe/Berlin] [JOBS DEBUG] STEP 4: Multi-device schema checked
+[02-Jan-2027 06:51:46 Europe/Berlin] [JOBS DEBUG] STOCK START owner=technician:88 connected=yes
+[02-Jan-2027 06:51:46 Europe/Berlin] [JOBS DEBUG] STOCK DEVICE QUERY: preparing
+[02-Jan-2027 06:51:46 Europe/Berlin] [JOBS DEBUG] STOCK DEVICE QUERY: prepared
+[02-Jan-2027 06:51:46 Europe/Berlin] [JOBS DEBUG] STOCK DEVICE QUERY: executed
+[02-Jan-2027 06:51:46 Europe/Berlin] [JOBS DEBUG] STOCK DEVICE QUERY: fetched 1 rows
+[02-Jan-2027 06:51:46 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: preparing
+[02-Jan-2027 06:51:46 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: prepared; executing
+[02-Jan-2027 06:51:46 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: executed
+[02-Jan-2027 06:51:46 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: fetched 10 rows
+[02-Jan-2027 06:51:46 Europe/Berlin] [JOBS DEBUG] STOCK COMPLETE owner=technician:88

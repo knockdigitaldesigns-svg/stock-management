@@ -9,7 +9,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     sendResponse(false, "Method not allowed", [], [], 405);
 }
 
-authenticate();
+requirePermission('stock.view');
 
 $db = new Database();
 $conn = $db->getConnection();

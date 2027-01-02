@@ -2,15 +2,12 @@
 
 require_once __DIR__ . '/common.php';
 
-function requireRenewalDistributionAccess($conn) {
-    requirePermission('customer_renewals.edit');
+function requireRenewalDistributionAccess($conn, array $permissions = ['customer_renewals.assign', 'customer_renewals.transfer']) {
+    requireAnyPermission($permissions);
     $user = authenticate();
     $userId = (int) ($user['user_id'] ?? 0);
     if ($userId <= 0) {
         sendResponse(false, 'Invalid authenticated user.', [], [], 401);
-    }
-    if (!isSuperAdminUser($userId)) {
-        sendResponse(false, 'Only Super Admin can assign or transfer renewals.', [], [], 403);
     }
     return $userId;
 }

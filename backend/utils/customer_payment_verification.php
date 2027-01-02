@@ -3,10 +3,15 @@
 require_once __DIR__ . '/../middleware/auth.php';
 
 const CUSTOMER_PAYMENT_VERIFICATION_PERMISSION = 'customer_payment_verification.review';
+const RENEWAL_VERIFICATION_PERMISSION = 'renewal_verification.review';
 
-function requireCustomerPaymentVerificationReviewer(): array
+function requireVerificationReviewerForPermission(
+    string $permission,
+    string $reviewLabel,
+    ?array $allowedRoles = ['admin', 'super admin', 'super_admin']
+): array
 {
-    ensurePermissionDefinitions([CUSTOMER_PAYMENT_VERIFICATION_PERMISSION]);
+    ensurePermissionDefinitions([$permission]);
     $user = authenticate();
     $userId = (int) ($user['user_id'] ?? 0);
     if ($userId <= 0) {
@@ -35,12 +40,22 @@ function requireCustomerPaymentVerificationReviewer(): array
     $conn->close();
 
     $role = strtolower(trim($roleName));
-    $isAdmin = in_array($role, ['admin', 'super admin', 'super_admin'], true);
-    if (!$isAdmin || !userHasPermission($userId, CUSTOMER_PAYMENT_VERIFICATION_PERMISSION)) {
-        sendResponse(false, 'Only authorized Admin or Super Admin users can review customer payments.', [], [], 403);
+    if (($allowedRoles !== null && !in_array($role, $allowedRoles, true))
+        || !userHasPermission($userId, $permission)) {
+        sendResponse(false, 'You are not authorized to review ' . $reviewLabel . '.', [], [], 403);
     }
 
     return $user;
+}
+
+function requireCustomerPaymentVerificationReviewer(): array
+{
+    return requireVerificationReviewerForPermission(CUSTOMER_PAYMENT_VERIFICATION_PERMISSION, 'customer payments', null);
+}
+
+function requireRenewalVerificationReviewer(): array
+{
+    return requireVerificationReviewerForPermission(RENEWAL_VERIFICATION_PERMISSION, 'renewals', null);
 }
 
 function requireSuperAdminCustomerPaymentVerificationReviewer(): array
@@ -49,6 +64,17 @@ function requireSuperAdminCustomerPaymentVerificationReviewer(): array
     $userId = (int) ($user['user_id'] ?? 0);
     if (!$userId || !isSuperAdminUser($userId)) {
         sendResponse(false, 'Only a Super Admin can approve or reject customer payment submissions.', [], [], 403);
+    }
+
+    return $user;
+}
+
+function requireSuperAdminRenewalVerificationReviewer(): array
+{
+    $user = requireRenewalVerificationReviewer();
+    $userId = (int) ($user['user_id'] ?? 0);
+    if (!$userId || !isSuperAdminUser($userId)) {
+        sendResponse(false, 'Only a Super Admin can approve or reject renewal submissions.', [], [], 403);
     }
 
     return $user;

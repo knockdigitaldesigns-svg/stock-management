@@ -17,6 +17,7 @@ if (!$conn) {
 }
 crmClosureRequireWorkflowSchema($conn);
 crmClosureRequireInstallationAssignmentSchema($conn);
+crmClosureRequireMultiDeviceSchema($conn);
 
 $page = max(1, (int) ($_GET['page'] ?? 1));
 $pageSize = min(100, max(1, (int) ($_GET['page_size'] ?? 10)));
@@ -89,9 +90,47 @@ if (!$stmt->bind_param('ssii', $search, $searchLike, $pageSize, $offset) || !$st
 $result = $stmt->get_result();
 $assignments = [];
 while ($row = $result->fetch_assoc()) {
+    $row['device_assignments'] = [];
     $assignments[] = $row;
 }
 $stmt->close();
+$closureIds = array_values(array_filter(array_map(
+    static fn (array $assignment): int => (int) $assignment['closure_id'],
+    $assignments
+)));
+if ($closureIds) {
+    $closureIdList = implode(',', $closureIds);
+    $deviceResult = $conn->query(
+        "SELECT item.closure_id, item.device_sequence, item.vehicle_number,
+                vt.vehicle_type, item.validity_months, dt.device_type, item.sale_amount
+         FROM crm_closure_installation_devices item
+         LEFT JOIN vehicle_types vt ON vt.id = item.vehicle_type_id
+         LEFT JOIN device_types dt ON dt.id = item.device_model_id
+         WHERE item.closure_id IN ({$closureIdList})
+         ORDER BY item.closure_id ASC, item.device_sequence ASC"
+    );
+    if (!$deviceResult) {
+        $error = $conn->error;
+        $conn->close();
+        sendResponse(false, 'Unable to load assigned vehicle device details: ' . $error, [], [], 500);
+    }
+    $devicesByClosure = [];
+    while ($device = $deviceResult->fetch_assoc()) {
+        $devicesByClosure[(int) $device['closure_id']][] = [
+            'device_sequence' => (int) $device['device_sequence'],
+            'vehicle_number' => $device['vehicle_number'] ?? '',
+            'vehicle_type' => $device['vehicle_type'] ?? '',
+            'validity_months' => $device['validity_months'] !== null ? (int) $device['validity_months'] : null,
+            'device_type' => $device['device_type'] ?? '',
+            'sale_amount' => $device['sale_amount'] !== null ? (float) $device['sale_amount'] : null
+        ];
+    }
+    $deviceResult->free();
+    foreach ($assignments as &$assignment) {
+        $assignment['device_assignments'] = $devicesByClosure[(int) $assignment['closure_id']] ?? [];
+    }
+    unset($assignment);
+}
 $conn->close();
 sendResponse(true, 'Installation assignments loaded successfully.', [
     'assignments' => $assignments,

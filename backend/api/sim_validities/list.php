@@ -18,7 +18,8 @@ requireAnyPermission([
     'customers.view',
     'stock.view',
     'stock_transfer.view',
-    'customer_renewals.view'
+    'customer_renewals.view',
+    'dealer_sim_activation.view'
 ]);
 
 $conn = (new Database())->getConnection();

@@ -10,7 +10,7 @@ handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     sendResponse(false, 'Method not allowed.', [], [], 405);
 }
-$reviewer = requireSuperAdminCustomerPaymentVerificationReviewer();
+$reviewer = requireCustomerPaymentVerificationReviewer();
 $reviewerId = (int) ($reviewer['user_id'] ?? 0);
 $data = json_decode(file_get_contents('php://input'), true);
 $submissionId = (int) ($data['submission_id'] ?? 0);
@@ -21,6 +21,9 @@ $isForceReject = $action === 'reject_anyway';
 if ($submissionId <= 0 || !in_array($action, ['approve', 'reject', 'auto_reject', 'reject_anyway'], true)) {
     sendResponse(false, 'A valid submission and decision are required.', [], [], 400);
 }
+requirePermission(in_array($action, ['approve', 'auto_reject'], true)
+    ? 'customer_payment_verification.approve'
+    : 'customer_payment_verification.reject');
 if (in_array($action, ['reject', 'auto_reject', 'reject_anyway'], true) && $reason === '') {
     sendResponse(false, 'A rejection reason is required.', [], [], 400);
 }
@@ -33,7 +36,7 @@ try {
     $conn->begin_transaction();
     $stmt = $conn->prepare(
         'SELECT submitter_user_id, existing_customer_id, linked_customer_id, linked_vehicle_id,
-                linked_payment_id, status, reviewer_user_id, submission_data
+                linked_payment_id, status, reviewer_user_id, rejection_reason, submission_data
          FROM customer_payment_verification_submissions
          WHERE id = ? FOR UPDATE'
     );
@@ -82,7 +85,29 @@ try {
         );
     }
     $submissionData = decodeCustomerPaymentSubmission((string) $row['submission_data']);
+    $retryReplacement = is_array($submissionData['replacement'] ?? null)
+        ? $submissionData['replacement']
+        : [];
+    $courierRequestIdsForRetry = array_values(array_unique(array_filter(
+        array_map('intval', is_array($submissionData['courier_request_ids'] ?? null)
+            ? $submissionData['courier_request_ids']
+            : []),
+        static function (int $requestId): bool {
+            return $requestId > 0;
+        }
+    )));
+    $isRetryableReplacementFailure = $oldStatus === 'Rejected'
+        && strpos((string) ($row['rejection_reason'] ?? ''), 'Approval failed:') === 0
+        && ($submissionData['source'] ?? '') === 'customer_vehicle_replacement'
+        && filter_var($retryReplacement['via_courier'] ?? false, FILTER_VALIDATE_BOOLEAN)
+        && count($courierRequestIdsForRetry) > 0;
     $isCourierSubmission = ($submissionData['source'] ?? '') === 'courier';
+    $replacementUsesCourier = ($submissionData['source'] ?? '') === 'customer_vehicle_replacement'
+        && filter_var($retryReplacement['via_courier'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    if (($isCourierSubmission || $replacementUsesCourier)
+        && !userHasPermission($reviewerId, 'courier.approve')) {
+        throw new RuntimeException('Courier permission is required to decide this courier verification request.');
+    }
     $isMarkerOnlyCustomerEdit = false;
     foreach (($submissionData['vehicles'] ?? []) as $submissionVehicle) {
         if (!is_array($submissionVehicle)) {
@@ -127,6 +152,34 @@ try {
     $restoredVerificationRevision = null;
     $restoredCourierWorkflow = null;
     if ($action === 'approve') {
+        if ($isRetryableReplacementFailure) {
+            $retryStmt = $conn->prepare(
+                "UPDATE customer_payment_verification_submissions
+                 SET status = 'Applying', rejection_reason = NULL, reviewer_user_id = ?,
+                     decided_at = NULL, updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ? AND status = 'Rejected'"
+            );
+            if (!$retryStmt) {
+                throw new RuntimeException('Unable to prepare replacement approval retry.');
+            }
+            $retryStmt->bind_param('ii', $reviewerId, $submissionId);
+            if (!$retryStmt->execute() || $retryStmt->affected_rows !== 1) {
+                $retryStmt->close();
+                throw new RuntimeException('Unable to restart the failed replacement approval.');
+            }
+            $retryStmt->close();
+            insertCustomerPaymentVerificationHistory(
+                $conn,
+                $submissionId,
+                'Rejected',
+                'Applying',
+                'Retrying replacement approval after a previous application failure.',
+                $reviewerId
+            );
+            $conn->commit();
+            $conn->close();
+            sendResponse(true, 'Replacement approval retry started.', ['status' => 'Applying']);
+        }
         if ($oldStatus === 'Approved') {
             $conn->commit();
             $conn->close();

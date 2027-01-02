@@ -36,7 +36,13 @@ const PERMISSION_COLUMNS = [
     'qa_view',
     'qa_manage',
     'self_view',
-    'settings'
+    'settings',
+    'lookup',
+    'followup',
+    'change',
+    'own_view',
+    'my_view',
+    'settle'
 ];
 
 const PERMISSION_COLUMN_LABELS = {
@@ -62,8 +68,12 @@ const PERMISSION_COLUMN_LABELS = {
     qa_view: 'QA View',
     qa_manage: 'QA Manage',
     self_view: 'Self View',
-    settings: 'Settings'
+    settings: 'Settings',
+    settle: 'Settle'
 };
+
+const getPermissionColumnLabel = (column) => PERMISSION_COLUMN_LABELS[column]
+    || column.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
 
 const EXACT_MODULE_PERMISSIONS = [
     {
@@ -124,10 +134,11 @@ const EXACT_MODULE_PERMISSIONS = [
     {
         name: 'Dealer SIM Activation',
         actions: {
-            view: ['dealer_sim_activation.view', 'dealers.view'],
+            view: ['dealer_sim_activation.view'],
+            activate: ['dealer_sim_activation.activate'],
             import: ['dealer_sim_activation.import'],
-            edit: ['dealer_sim_activation.edit', 'dealers.edit'],
-            delete: ['dealer_sim_activation.delete', 'dealers.delete']
+            edit: ['dealer_sim_activation.edit'],
+            delete: ['dealer_sim_activation.delete']
         }
     },
     {
@@ -145,6 +156,12 @@ const EXACT_MODULE_PERMISSIONS = [
             delete: ['stock_management.delete'],
             update: ['stock_management.update', 'stock.update'],
             export: ['stock.export']
+        }
+    },
+    {
+        name: 'Personnel Available Assets',
+        actions: {
+            view: ['personnel_assets.view']
         }
     },
     {
@@ -200,7 +217,27 @@ const EXACT_MODULE_PERMISSIONS = [
             edit: ['renewals.edit', 'customer_renewals.edit'],
             delete: ['renewals.delete', 'customer_renewals.delete'],
             renew: ['customer_renewals.renew'],
-            history: ['customer_renewals.history']
+            history: ['customer_renewals.history'],
+            followup: ['customer_renewals.followup']
+        }
+    },
+    {
+        name: 'Pending Payments',
+        actions: {
+            view: ['pending_payments.view'],
+            export: ['pending_payments.export']
+        }
+    },
+    {
+        name: 'Cash Collections',
+        actions: {
+            settle: ['cash_collections.settle']
+        }
+    },
+    {
+        name: 'Transaction ID Lookup',
+        actions: {
+            lookup: ['transaction_ids.lookup']
         }
     },
     {
@@ -254,6 +291,15 @@ const EXACT_MODULE_PERMISSIONS = [
             add: ['device_types.add'],
             edit: ['device_types.edit'],
             delete: ['device_types.delete']
+        }
+    },
+    {
+        name: 'Payment Modes',
+        actions: {
+            view: ['payment_modes.view'],
+            add: ['payment_modes.add'],
+            edit: ['payment_modes.edit'],
+            delete: ['payment_modes.delete']
         }
     },
     {
@@ -355,6 +401,12 @@ const EXACT_MODULE_PERMISSIONS = [
         }
     },
     {
+        name: 'Renewal Verification',
+        actions: {
+            review: ['renewal_verification.review']
+        }
+    },
+    {
         name: 'CRM Pipelines',
         actions: {
             view: ['crm_pipelines.view'],
@@ -444,27 +496,30 @@ const EXACT_MODULE_PERMISSIONS = [
         }
     },
     {
-        name: 'Installation Management',
+        name: 'My Installations',
         actions: {
-            view: ['crm_installations.view'],
+            view: ['crm_installations.view']
+        }
+    },
+    {
+        name: 'Assigned Installations',
+        actions: {
             assign: ['crm_installations.assign'],
             manage: ['crm_installations.manage']
         }
     }
 ];
 
-const VISIBLE_PERMISSION_COLUMNS = PERMISSION_COLUMNS.filter((column) =>
-    EXACT_MODULE_PERMISSIONS.some((module) => module.actions[column])
-);
-
 const buildPermissionMatrix = (definitions = [], assigned = []) => {
     const defKeys = new Set((definitions || []).map((d) => d.permission_key));
 
-    return EXACT_MODULE_PERMISSIONS.map((modConfig) => {
+    const managedKeys = new Set();
+    const exactRows = EXACT_MODULE_PERMISSIONS.map((modConfig) => {
         const supportedActions = modConfig.actions;
         const permissionKeys = {};
 
         Object.entries(supportedActions).forEach(([action, keys]) => {
+            keys.forEach((key) => managedKeys.add(key));
             const preferredRenewalKey = modConfig.name === 'Renewals'
                 ? {
                     view: 'customer_renewals.view',
@@ -481,13 +536,8 @@ const buildPermissionMatrix = (definitions = [], assigned = []) => {
         });
 
         const columnStates = {};
-        PERMISSION_COLUMNS.forEach((col) => {
-            if (supportedActions[col]) {
-                const isAssigned = supportedActions[col].some((k) => assigned.includes(k));
-                columnStates[col] = Boolean(isAssigned);
-            } else {
-                columnStates[col] = false;
-            }
+        Object.entries(supportedActions).forEach(([column, keys]) => {
+            columnStates[column] = keys.some((key) => assigned.includes(key));
         });
 
         return {
@@ -497,6 +547,49 @@ const buildPermissionMatrix = (definitions = [], assigned = []) => {
             ...columnStates
         };
     });
+
+    const additionalModules = new Map();
+    (definitions || []).forEach((definition) => {
+        const key = String(definition.permission_key || '');
+        if (!key || managedKeys.has(key)) return;
+
+        const moduleKey = String(definition.module || 'other');
+        const action = String(definition.action || key.split('.').pop() || 'access')
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '_')
+            .replace(/^_|_$/g, '');
+        if (!action) return;
+
+        if (!additionalModules.has(moduleKey)) {
+            additionalModules.set(moduleKey, {});
+        }
+        const actions = additionalModules.get(moduleKey);
+        actions[action] = [...(actions[action] || []), key];
+    });
+
+    const formatName = (value) => String(value)
+        .split(/[_\s]+/)
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(' ');
+
+    const additionalRows = Array.from(additionalModules.entries()).map(([moduleKey, supportedActions]) => {
+        const permissionKeys = {};
+        const columnStates = {};
+        Object.entries(supportedActions).forEach(([action, keys]) => {
+            permissionKeys[action] = keys[0];
+            columnStates[action] = keys.some((key) => assigned.includes(key));
+        });
+        return {
+            module: formatName(moduleKey),
+            permissionKeys,
+            supportedActions,
+            ...columnStates
+        };
+    });
+
+    return [...exactRows, ...additionalRows];
 };
 
 const RolesPermissionsPage = () => {
@@ -507,6 +600,14 @@ const RolesPermissionsPage = () => {
     const [selectedRoleId, setSelectedRoleId] = useState('');
     const [matrix, setMatrix] = useState([]);
     const [assignedPermissions, setAssignedPermissions] = useState([]);
+    const visiblePermissionColumns = useMemo(() => {
+        const columns = matrix.flatMap((row) => Object.keys(row.supportedActions || {}));
+        return [
+            ...PERMISSION_COLUMNS.filter((column) => columns.includes(column)),
+            ...columns.filter((column) => !PERMISSION_COLUMNS.includes(column))
+                .filter((column, index, list) => list.indexOf(column) === index)
+        ];
+    }, [matrix]);
     const [showRoleModal, setShowRoleModal] = useState(false);
 const [editingRole, setEditingRole] = useState(null);
 
@@ -586,23 +687,14 @@ const closeFeedback = () => {
     const selectedPermissions = [];
 
     matrix.forEach((row) => {
-        PERMISSION_COLUMNS.forEach((column) => {
-            if (row[column] && row.supportedActions && row.supportedActions[column]) {
-                const keys = row.supportedActions[column];
-                const keyToSave = row.permissionKeys[column] || keys[0];
-                if (keyToSave) {
-                    selectedPermissions.push(keyToSave);
-                }
-                if (keys[0] && keys[0] !== keyToSave) {
-                    selectedPermissions.push(keys[0]);
-                }
-            }
+        Object.entries(row.supportedActions || {}).forEach(([column, keys]) => {
+            if (row[column]) selectedPermissions.push(...keys);
         });
     });
 
     const allManagedPossibleKeys = new Set();
-    EXACT_MODULE_PERMISSIONS.forEach((mod) => {
-        Object.values(mod.actions).forEach((keys) => {
+    matrix.forEach((row) => {
+        Object.values(row.supportedActions || {}).forEach((keys) => {
             keys.forEach((k) => allManagedPossibleKeys.add(k));
         });
     });
@@ -814,8 +906,8 @@ const deleteRole = async () => {
         setMatrix((prev) =>
             prev.map((row) => {
                 const updatedRow = { ...row };
-                PERMISSION_COLUMNS.forEach((column) => {
-                    updatedRow[column] = Boolean(row.supportedActions && row.supportedActions[column]);
+                Object.keys(row.supportedActions || {}).forEach((column) => {
+                    updatedRow[column] = true;
                 });
                 return updatedRow;
             })
@@ -826,7 +918,7 @@ const deleteRole = async () => {
         setMatrix((prev) =>
             prev.map((row) => {
                 const updatedRow = { ...row };
-                PERMISSION_COLUMNS.forEach((column) => {
+                Object.keys(row.supportedActions || {}).forEach((column) => {
                     updatedRow[column] = false;
                 });
                 return updatedRow;
@@ -970,9 +1062,9 @@ const deleteRole = async () => {
                                 <thead>
                                     <tr>
                                         <th style={{ width: '220px', minWidth: '180px' }}>Module</th>
-                                        {VISIBLE_PERMISSION_COLUMNS.map((column) => (
+                                        {visiblePermissionColumns.map((column) => (
                                             <th key={column} style={{ textAlign: 'center', minWidth: '85px' }}>
-                                                {PERMISSION_COLUMN_LABELS[column] || column.charAt(0).toUpperCase() + column.slice(1)}
+                                                {getPermissionColumnLabel(column)}
                                             </th>
                                         ))}
                                     </tr>
@@ -980,7 +1072,7 @@ const deleteRole = async () => {
                                 <tbody>
                                     {matrix.length === 0 ? (
                                         <tr>
-                                            <td colSpan={VISIBLE_PERMISSION_COLUMNS.length + 1} className="text-center empty-state">
+                                            <td colSpan={visiblePermissionColumns.length + 1} className="text-center empty-state">
                                                 No permissions found.
                                             </td>
                                         </tr>
@@ -988,7 +1080,7 @@ const deleteRole = async () => {
                                         matrix.map((row, rowIndex) => (
                                             <tr key={row.module}>
                                                 <td style={{ fontWeight: 500 }}>{row.module}</td>
-                                                {VISIBLE_PERMISSION_COLUMNS.map((column) => {
+                                                {visiblePermissionColumns.map((column) => {
                                                     const isSupported = Boolean(row.supportedActions && row.supportedActions[column]);
                                                     return (
                                                         <td key={column} style={{ textAlign: 'center' }}>
@@ -997,7 +1089,7 @@ const deleteRole = async () => {
                                                                     type="checkbox"
                                                                     checked={Boolean(row[column])}
                                                                     onChange={() => togglePermission(rowIndex, column)}
-                                                                    aria-label={`${row.module} ${PERMISSION_COLUMN_LABELS[column] || column}`}
+                                                                    aria-label={`${row.module} ${getPermissionColumnLabel(column)}`}
                                                                     style={{ cursor: 'pointer', width: '16px', height: '16px' }}
                                                                 />
                                                             ) : (

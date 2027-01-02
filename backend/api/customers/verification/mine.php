@@ -31,6 +31,7 @@ requireAnyPermission([
     'customers.add',
     'customers.edit',
     'courier.add',
+    'customer_verification.delete_draft',
     'customer_renewals.view',
     'customer_renewals.edit',
     'customer_renewals.renew'

@@ -21,22 +21,55 @@ $currentUser = authenticate();
 $data = json_decode(file_get_contents('php://input'), true) ?: [];
 $id = (int) ($data['allocation_id'] ?? 0);
 $action = trim((string) ($data['action'] ?? 'update'));
-$isSuperAdmin = isSuperAdminUser((int)($currentUser['user_id'] ?? 0));
+$canEditActivatedSim = userHasPermission(
+    (int) ($currentUser['user_id'] ?? 0),
+    'dealer_sim_activation.edit_activated'
+);
+$roleName = strtolower(trim((string) ($currentUser['role_name'] ?? $currentUser['role'] ?? '')));
+$isDealerAccount = $roleName === 'dealer';
+$isActivationRequest = $action === 'activate'
+    || ($action === 'update'
+        && array_key_exists('activation_date', $data)
+        && array_key_exists('sim_validity_id', $data)
+        && !array_key_exists('payment_details', $data));
+if ($isDealerAccount && !$isActivationRequest) {
+    sendResponse(false, 'Dealer accounts cannot modify SIM activations.', [], [], 403);
+}
 
-if ($action === 'update') {
-    if ($isSuperAdmin) {
-        requirePermission('dealer_sim_activation.edit');
-    } else {
-        requireAnyPermission(['dealer_sim_activation.edit', 'dealers.edit']);
-    }
+if ($isActivationRequest) {
+    requirePermission('dealer_sim_activation.activate');
+} elseif ($action === 'update') {
+    requirePermission('dealer_sim_activation.edit');
 } else {
-    requireAnyPermission(['dealer_sim_activation.edit', 'dealers.edit']);
+    requirePermission('dealer_sim_activation.edit');
 }
 
 if ($id <= 0) sendResponse(false, 'Valid allocation ID is required', [], [], 400);
 
 $db = new Database();
 $conn = $db->getConnection();
+
+$dealerId = 0;
+if ($isDealerAccount) {
+    $dealerStmt = $conn->prepare('SELECT id FROM dealers WHERE user_id = ? LIMIT 1');
+    if (!$dealerStmt) {
+        $conn->close();
+        sendResponse(false, 'Unable to verify dealer account.', [], [], 500);
+    }
+    $userId = (int) ($currentUser['user_id'] ?? 0);
+    $dealerStmt->bind_param('i', $userId);
+    if (!$dealerStmt->execute()) {
+        $dealerStmt->close();
+        $conn->close();
+        sendResponse(false, 'Unable to verify dealer account.', [], [], 500);
+    }
+    $dealerId = (int) ($dealerStmt->get_result()->fetch_assoc()['id'] ?? 0);
+    $dealerStmt->close();
+    if ($dealerId <= 0) {
+        $conn->close();
+        sendResponse(false, 'No dealer record is linked to this account.', [], [], 403);
+    }
+}
 
 try {
     foreach ([
@@ -61,20 +94,36 @@ try {
     ensureRenewalHistoryPaymentActionType($conn);
     $conn->begin_transaction();
 
-    $stmt = $conn->prepare(
-        "SELECT sa.*, s.sim_no AS provider_msisdn
-         FROM stock_allocations sa
-         INNER JOIN sims s ON s.id = sa.sim_id
-         WHERE sa.id = ? AND sa.owner_type = 'dealer' AND sa.sim_id IS NOT NULL
-         FOR UPDATE"
-    );
-    $stmt->bind_param('i', $id);
+    $allocationQuery = "SELECT sa.*, s.sim_no AS provider_msisdn
+                        FROM stock_allocations sa
+                        INNER JOIN sims s ON s.id = sa.sim_id
+                        WHERE sa.id = ? AND sa.owner_type = 'dealer' AND sa.sim_id IS NOT NULL";
+    if ($isDealerAccount) {
+        $allocationQuery .= ' AND sa.owner_id = ?';
+    }
+    $allocationQuery .= ' FOR UPDATE';
+    $stmt = $conn->prepare($allocationQuery);
+    if ($isDealerAccount) {
+        $stmt->bind_param('ii', $id, $dealerId);
+    } else {
+        $stmt->bind_param('i', $id);
+    }
     $stmt->execute();
     $oldAllocation = $stmt->get_result()->fetch_assoc();
     $stmt->close();
 
     if (!$oldAllocation) {
         throw new Exception('Stock allocation not found or not a valid dealer SIM.');
+    }
+    if ($isDealerAccount) {
+        $allowedActivationFields = ['allocation_id', 'action', 'activation_date', 'sim_validity_id'];
+        if (strtolower(trim((string) ($oldAllocation['sim_status'] ?? ''))) !== 'available'
+            || array_diff(array_keys($data), $allowedActivationFields)) {
+            throw new InvalidArgumentException('Dealer accounts can only activate their Available SIMs.');
+        }
+        if (trim((string) ($data['activation_date'] ?? '')) === '' || (int) ($data['sim_validity_id'] ?? 0) <= 0) {
+            throw new InvalidArgumentException('Enter an Activation Date and select a Validity to activate this SIM.');
+        }
     }
     $providerMsisdn = trim((string) ($oldAllocation['provider_msisdn'] ?? ''));
     unset($oldAllocation['provider_msisdn']);
@@ -122,16 +171,19 @@ try {
             sendResponse(true, 'Renewal payment was already recorded.', ['idempotent_replay' => true]);
         }
     }
-    if ($action === 'update' && !$isSuperAdmin) {
-        if (strtolower(trim((string)($oldAllocation['sim_status'] ?? ''))) !== 'available') {
-            throw new InvalidArgumentException('Only Super Admin can edit an already activated SIM.');
+    if ($action === 'update' && !$canEditActivatedSim) {
+        $isAvailableSim = strtolower(trim((string) ($oldAllocation['sim_status'] ?? ''))) === 'available';
+        if (!$isAvailableSim && !$canEditActivatedSim) {
+            throw new InvalidArgumentException('Edit activated SIM permission is required for this SIM.');
         }
-        $allowedActivationFields = ['allocation_id', 'action', 'activation_date', 'sim_validity_id'];
-        if (array_diff(array_keys($data), $allowedActivationFields)) {
-            throw new InvalidArgumentException('You can only activate an Available SIM by setting its Activation Date and Validity.');
-        }
-        if (trim((string)($data['activation_date'] ?? '')) === '' || (int)($data['sim_validity_id'] ?? 0) <= 0) {
-            throw new InvalidArgumentException('Enter an Activation Date and select a Validity to activate this SIM.');
+        if ($isAvailableSim && !$canEditActivatedSim) {
+            $allowedActivationFields = ['allocation_id', 'action', 'activation_date', 'sim_validity_id'];
+            if (array_diff(array_keys($data), $allowedActivationFields)) {
+                throw new InvalidArgumentException('You can only activate an Available SIM by setting its Activation Date and Validity.');
+            }
+            if (trim((string)($data['activation_date'] ?? '')) === '' || (int)($data['sim_validity_id'] ?? 0) <= 0) {
+                throw new InvalidArgumentException('Enter an Activation Date and select a Validity to activate this SIM.');
+            }
         }
     }
 

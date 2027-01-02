@@ -9,7 +9,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     sendResponse(false, "Method not allowed", [], [], 405);
 }
 
-authenticate();
+requireAnyPermission(['courier.view', 'courier.add', 'courier.edit', 'courier.approve']);
 
 $db = new Database();
 $conn = $db->getConnection();

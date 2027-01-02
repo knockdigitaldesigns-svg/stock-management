@@ -10,9 +10,8 @@ import { showGlobalError } from '../../../context/ErrorContext';
 import { useAuth } from '../../../context/AuthContext';
 
 const EditDealerModal = ({ dealer, onClose, onSuccess, onStockUpdated }) => {
-    const { user } = useAuth();
-    const roleName = String(user?.role?.name ?? user?.role ?? '').trim().toLowerCase().replace(/[\s_-]/g, '');
-    const isSuperAdmin = roleName === 'superadmin';
+    const { hasPermission } = useAuth();
+    const canDeleteDealerAllocation = hasPermission('stock.delete_dealer_allocation');
     const getStatusLabel = (item) => {
         if (item?.is_used_for_customer || item?.is_used_for_et || item?.usage_type) {
             return item?.status_label || `Used for ${String(item.usage_type || 'Customer').replace(/^./, (letter) => letter.toUpperCase())}`;
@@ -105,7 +104,7 @@ const EditDealerModal = ({ dealer, onClose, onSuccess, onStockUpdated }) => {
     }, [fetchAllocatedStock]);
 
     const deleteDealerAllocation = async () => {
-        if (!isSuperAdmin || !deleteTarget || !dealer?.id) return;
+        if (!canDeleteDealerAllocation || !deleteTarget || !dealer?.id) return;
         setDeleting(true);
         setStockSuccess('');
         try {
@@ -429,7 +428,7 @@ const EditDealerModal = ({ dealer, onClose, onSuccess, onStockUpdated }) => {
                 {stockLoading ? <p>Loading allocated devices...</p> : allocatedStock.devices.length === 0 ? <p>No devices currently allocated.</p> : (
                     <div className="table-container">
                         <table>
-                            <thead><tr><th>Device Model</th><th>IMEI No</th><th>Allocation Date</th><th>Software</th><th>Device Status</th>{isSuperAdmin && <th>Actions</th>}</tr></thead>
+                            <thead><tr><th>Device Model</th><th>IMEI No</th><th>Allocation Date</th><th>Software</th><th>Device Status</th>{canDeleteDealerAllocation && <th>Actions</th>}</tr></thead>
                             <tbody>{allocatedStock.devices.map((item) => (
                                 <tr key={item.allocation_id || item.id}>
                                     <td>{item.model_name}</td>
@@ -437,7 +436,7 @@ const EditDealerModal = ({ dealer, onClose, onSuccess, onStockUpdated }) => {
                                     <td>{formatDate(item.allocation_date)}</td>
                                     <td>{item.software || '-'}</td>
                                     <td>{getStatusLabel(item)}</td>
-                                    {isSuperAdmin && <td><button type="button" className="icon-btn delete" title="Delete device allocation" aria-label={`Delete device ${item.imei_no} allocation`} onClick={() => setDeleteTarget({ ...item, asset_type: 'device' })}><Trash2 size={16} /></button></td>}
+                                    {canDeleteDealerAllocation && <td><button type="button" className="icon-btn delete" title="Delete device allocation" aria-label={`Delete device ${item.imei_no} allocation`} onClick={() => setDeleteTarget({ ...item, asset_type: 'device' })}><Trash2 size={16} /></button></td>}
                                 </tr>
                             ))}</tbody>
                         </table>
@@ -447,14 +446,14 @@ const EditDealerModal = ({ dealer, onClose, onSuccess, onStockUpdated }) => {
                 {stockLoading ? <p>Loading allocated SIMs...</p> : allocatedStock.sims.length === 0 ? <p>No SIMs currently allocated.</p> : (
                     <div className="table-container">
                         <table>
-                            <thead><tr><th>SIM No</th><th>SIM Type</th><th>Allocation Date</th><th>SIM Status</th>{isSuperAdmin && <th>Actions</th>}</tr></thead>
+                            <thead><tr><th>SIM No</th><th>SIM Type</th><th>Allocation Date</th><th>SIM Status</th>{canDeleteDealerAllocation && <th>Actions</th>}</tr></thead>
                             <tbody>{allocatedStock.sims.map((item) => (
                                 <tr key={item.allocation_id || item.id}>
                                     <td>{item.sim_no}</td>
                                     <td>{item.sim_type || '-'}</td>
                                     <td>{formatDate(item.allocation_date)}</td>
                                     <td>{getStatusLabel(item)}</td>
-                                    {isSuperAdmin && <td><button type="button" className="icon-btn delete" title="Delete SIM allocation" aria-label={`Delete SIM ${item.sim_no} allocation`} onClick={() => setDeleteTarget({ ...item, asset_type: 'sim' })}><Trash2 size={16} /></button></td>}
+                                    {canDeleteDealerAllocation && <td><button type="button" className="icon-btn delete" title="Delete SIM allocation" aria-label={`Delete SIM ${item.sim_no} allocation`} onClick={() => setDeleteTarget({ ...item, asset_type: 'sim' })}><Trash2 size={16} /></button></td>}
                                 </tr>
                             ))}</tbody>
                         </table>
@@ -472,7 +471,7 @@ const EditDealerModal = ({ dealer, onClose, onSuccess, onStockUpdated }) => {
                     footer={
                         <>
                             <button type="button" className="btn btn-outline" onClick={() => setDeleteTarget(null)} disabled={deleting}>Cancel</button>
-                            <button type="button" className="btn btn-danger" onClick={deleteDealerAllocation} disabled={deleting || !isSuperAdmin}>
+                            <button type="button" className="btn btn-danger" onClick={deleteDealerAllocation} disabled={deleting || !canDeleteDealerAllocation}>
                                 {deleting ? 'Deleting...' : 'Confirm Delete'}
                             </button>
                         </>

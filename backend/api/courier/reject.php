@@ -14,12 +14,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $currentUser = authenticate();
 ensurePermissionDefinitions(['courier.approve', 'courier.view']);
 
-// Check if user is authorized Admin
-if (!isSuperAdminUser((int)($currentUser['user_id'] ?? 0))) {
-    $userPermissions = getUserPermissions((int)($currentUser['user_id'] ?? 0));
-    if (!in_array('courier.approve', $userPermissions, true)) {
-        sendResponse(false, "Unauthorized: Only authorized Admin users can reject courier requests.", [], [], 403);
-    }
+if (!userHasPermission((int) ($currentUser['user_id'] ?? 0), 'courier.approve')) {
+    sendResponse(false, "Unauthorized: Only authorized Admin users can reject courier requests.", [], [], 403);
 }
 
 $data = json_decode(file_get_contents("php://input"));

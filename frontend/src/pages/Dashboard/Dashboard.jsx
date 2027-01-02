@@ -93,6 +93,7 @@ const Dashboard = () => {
     const { user, hasPermission } = useAuth();
     const canViewDashboard = hasPermission('dashboard.view');
     const canViewRenewals = hasPermission('customer_renewals.view');
+    const canViewPendingPayments = hasPermission('pending_payments.view');
     const navigate = useNavigate();
 
     const [stats, setStats] = useState(null);
@@ -1343,7 +1344,7 @@ const Dashboard = () => {
                     Click → /payments/pending
                 ================================================= */}
 
-                <div
+                {canViewPendingPayments && <div
                     className="metric-card"
                     onClick={() =>
                         navigate('/payments/pending')
@@ -1374,8 +1375,7 @@ const Dashboard = () => {
                         </h3>
 
                     </div>
-
-                </div>
+                </div>}
 
             </div>
 

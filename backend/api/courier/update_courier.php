@@ -15,9 +15,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $currentUser = authenticate();
 ensurePermissionDefinitions(['courier.edit', 'courier.approve', 'courier.view']);
 $userId = (int) ($currentUser['user_id'] ?? 0);
-$isSuperAdmin = isSuperAdminUser($userId);
-$userPermissions = getUserPermissions($userId);
-if (!$isSuperAdmin && !in_array('courier.edit', $userPermissions, true) && !in_array('courier.approve', $userPermissions, true)) {
+if (!userHasPermission($userId, 'courier.edit') && !userHasPermission($userId, 'courier.approve')) {
     sendResponse(false, 'Unauthorized: You do not have permission to update courier tracking details.', [], [], 403);
 }
 

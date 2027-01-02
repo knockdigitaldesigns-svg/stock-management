@@ -20,6 +20,7 @@ const emptyForm = {
     pincode: '',
     device_type: '',
     device_count: '1',
+    device_assignments: [{ vehicle_number: '', vehicle_type: '', validity_months: '', device_type: '', sale_amount_id: '' }],
     validity_months: '',
     sale_amount_id: '',
     amount: '',
@@ -94,11 +95,46 @@ const LeadConverterPage = () => {
     const chooseLead = useCallback((lead) => {
         const prices = deviceTypePrices[lead.device_type] || [];
         const deviceCount = Math.max(1, Number(lead.device_count) || 1);
+        const vehicleNumbers = String(lead.vehicle_number || '').split(',').map((number) => number.trim());
         const existingUnitAmount = Math.round((Number(lead.amount) / deviceCount) * 100) / 100;
         const matchingPrice = prices.find(
             (price) => Number(price.amount) === existingUnitAmount
         );
         const selectedPrice = matchingPrice || (prices.length === 1 ? prices[0] : null);
+        const deviceAssignments = Array.from({ length: deviceCount }, (_, index) => {
+            const savedAssignment = lead.device_assignments?.[index] || {};
+            const assignmentType = savedAssignment.device_type || lead.device_type || '';
+            const assignmentVehicleType = savedAssignment.vehicle_type || lead.vehicle_type || '';
+            const assignmentValidity = savedAssignment.validity_months || lead.validity_months || '';
+            const assignmentPrices = deviceTypePrices[assignmentType] || [];
+            const savedPrice = assignmentPrices.find((price) => (
+                (savedAssignment.sale_amount_id && String(price.id) === String(savedAssignment.sale_amount_id)) ||
+                (savedAssignment.sale_amount !== null && savedAssignment.sale_amount !== undefined &&
+                    Number(price.amount) === Number(savedAssignment.sale_amount))
+            ));
+            const hasSavedPrice = savedAssignment.sale_amount_id ||
+                (savedAssignment.sale_amount !== null && savedAssignment.sale_amount !== undefined);
+            const fallbackPrice = !hasSavedPrice && assignmentType === lead.device_type ? selectedPrice : null;
+            return {
+                vehicle_number: savedAssignment.vehicle_number || vehicleNumbers[index] || '',
+                vehicle_type: assignmentVehicleType,
+                validity_months: String(assignmentValidity || ''),
+                device_type: assignmentType,
+                sale_amount_id: savedPrice
+                    ? String(savedPrice.id)
+                    : (fallbackPrice ? String(fallbackPrice.id) : '')
+            };
+        });
+        const prefilledAmount = deviceAssignments.every((assignment) => (
+            (deviceTypePrices[assignment.device_type] || [])
+                .some((price) => String(price.id) === assignment.sale_amount_id)
+        ))
+            ? deviceAssignments.reduce((total, assignment) => {
+                const price = (deviceTypePrices[assignment.device_type] || [])
+                    .find((item) => String(item.id) === assignment.sale_amount_id);
+                return total + Number(price.amount);
+            }, 0)
+            : 0;
         setSelectedLead(lead);
         setForm({
             ...emptyForm,
@@ -106,15 +142,16 @@ const LeadConverterPage = () => {
             customer_number: lead.customer_number || '',
             username: lead.username || '',
             vehicle_type: lead.vehicle_type || '',
-            vehicle_number: lead.vehicle_number || '',
+            vehicle_number: deviceAssignments.map((assignment) => assignment.vehicle_number).join(','),
             commitment_date: lead.commitment_date || '',
             location: lead.closure_location || lead.location || '',
             pincode: lead.closure_pincode || lead.pincode || '',
             device_type: lead.device_type || '',
             device_count: String(deviceCount),
+            device_assignments: deviceAssignments,
             validity_months: lead.validity_months ? String(lead.validity_months) : '',
             sale_amount_id: selectedPrice ? String(selectedPrice.id) : '',
-            amount: selectedPrice ? String(Number(selectedPrice.amount) * deviceCount) : '',
+            amount: prefilledAmount > 0 ? prefilledAmount.toFixed(2) : '',
             amount_status: lead.amount_status || '',
             amount_paid: lead.amount_paid ? String(lead.amount_paid) : ''
         });
@@ -122,6 +159,40 @@ const LeadConverterPage = () => {
         setMessage('');
         setError('');
     }, [deviceTypePrices]);
+
+    const updateDeviceAssignments = (deviceAssignments, deviceCount = String(deviceAssignments.length)) => {
+        const allPricesSelected = deviceAssignments.length > 0 && deviceAssignments.every((assignment) => (
+            (deviceTypePrices[assignment.device_type] || [])
+                .some((price) => String(price.id) === assignment.sale_amount_id)
+        ));
+        const totalAmount = deviceAssignments.reduce((total, assignment) => {
+            const price = (deviceTypePrices[assignment.device_type] || [])
+                .find((item) => String(item.id) === assignment.sale_amount_id);
+            return total + (price ? Number(price.amount) : 0);
+        }, 0);
+        const firstAssignment = deviceAssignments[0] || {};
+        setForm((current) => ({
+            ...current,
+            device_count: deviceCount,
+            device_assignments: deviceAssignments,
+            vehicle_number: deviceAssignments.map((assignment) => assignment.vehicle_number.trim()).join(','),
+            vehicle_type: firstAssignment.vehicle_type || '',
+            validity_months: firstAssignment.validity_months || '',
+            device_type: firstAssignment.device_type || '',
+            sale_amount_id: firstAssignment.sale_amount_id || '',
+            amount: allPricesSelected ? totalAmount.toFixed(2) : ''
+        }));
+    };
+    const hasCompleteDeviceAssignments = form.device_assignments.length === Number(form.device_count) &&
+        form.device_assignments.length > 0 &&
+        form.device_assignments.every((assignment) => (
+            assignment.vehicle_number.trim() !== '' &&
+            vehicleTypes.includes(assignment.vehicle_type) &&
+            validities.some((validity) => String(validity.months) === assignment.validity_months) &&
+            assignment.device_type !== '' &&
+            (deviceTypePrices[assignment.device_type] || [])
+                .some((price) => String(price.id) === assignment.sale_amount_id)
+        ));
 
     useEffect(() => {
         loadData();
@@ -243,6 +314,13 @@ const LeadConverterPage = () => {
         try {
             const response = await api.post('/crm_closures/submit.php', {
                 ...form,
+                device_assignments: form.device_assignments.map((assignment) => ({
+                    vehicle_number: assignment.vehicle_number.trim().toUpperCase(),
+                    vehicle_type: assignment.vehicle_type,
+                    validity_months: Number(assignment.validity_months),
+                    device_type: assignment.device_type,
+                    sale_amount_id: Number(assignment.sale_amount_id)
+                })),
                 lead_id: Number(selectedLead.id),
                 platform_id: Number(form.platform_id),
                 device_count: Number(form.device_count),
@@ -382,25 +460,134 @@ const LeadConverterPage = () => {
                             />
                         </label>
                         <label className="form-group">
-                            <span>Vehicle Type <b>*</b></span>
-                            <select className="form-control" required value={form.vehicle_type} onChange={(event) => setForm((old) => ({ ...old, vehicle_type: event.target.value }))}>
-                                <option value="">Select vehicle type</option>
-                                {vehicleTypes.map((type) => <option key={type} value={type}>{type}</option>)}
-                            </select>
-                        </label>
-                        <label className="form-group">
-                            <span>Vehicle Number{Number(form.device_count) > 1 ? 's (comma-separated in device order)' : ''} <b>*</b></span>
+                            <span>Device Count <b>*</b></span>
                             <input
                                 className="form-control"
+                                type="number"
+                                min="1"
+                                max="65535"
+                                step="1"
                                 required
-                                maxLength={Math.min(65535, Number(form.device_count) > 1
-                                    ? Math.max(10, Number(form.device_count) * 11 - 1)
-                                    : 10)}
-                                value={form.vehicle_number}
-                                onChange={(event) => setForm((old) => ({ ...old, vehicle_number: event.target.value.toUpperCase() }))}
-                                placeholder={Number(form.device_count) > 1 ? 'Example: TN83HD7365, TN92CJ3728' : ''}
+                                value={form.device_count}
+                                onChange={(event) => {
+                                    const deviceCount = event.target.value;
+                                    const nextLength = Math.max(0, Math.min(65535, Number(deviceCount) || 0));
+                                    const assignments = form.device_assignments.slice(0, nextLength);
+                                    while (assignments.length < nextLength) {
+                                        assignments.push({ vehicle_number: '', vehicle_type: '', validity_months: '', device_type: '', sale_amount_id: '' });
+                                    }
+                                    updateDeviceAssignments(assignments, deviceCount);
+                                }}
                             />
                         </label>
+                        <div className="form-group closure-device-assignments">
+                            <span>Vehicle and Device Assignment <b>*</b></span>
+                            <div className="table-container">
+                                <table>
+                                    <thead><tr><th>Vehicle Type</th><th>Validity</th><th>Vehicle Number</th><th>Device Type / Model</th><th>Unit Sale Amount</th></tr></thead>
+                                    <tbody>
+                                        {form.device_assignments.map((assignment, index) => (
+                                            <tr key={index}>
+                                                <td>
+                                                    <select
+                                                        className="form-control"
+                                                        required
+                                                        value={assignment.vehicle_type}
+                                                        aria-label={`Vehicle type for vehicle ${index + 1}`}
+                                                        onChange={(event) => updateDeviceAssignments(form.device_assignments.map((item, itemIndex) => (
+                                                            itemIndex === index
+                                                                ? { ...item, vehicle_type: event.target.value }
+                                                                : item
+                                                        )), form.device_count)}
+                                                    >
+                                                        <option value="">Select vehicle type</option>
+                                                        {vehicleTypes.map((type) => <option key={type} value={type}>{type}</option>)}
+                                                    </select>
+                                                </td>
+                                                <td>
+                                                    <select
+                                                        className="form-control"
+                                                        required
+                                                        value={assignment.validity_months}
+                                                        aria-label={`Validity for vehicle ${index + 1}`}
+                                                        onChange={(event) => updateDeviceAssignments(form.device_assignments.map((item, itemIndex) => (
+                                                            itemIndex === index
+                                                                ? { ...item, validity_months: event.target.value }
+                                                                : item
+                                                        )), form.device_count)}
+                                                    >
+                                                        <option value="">Select validity</option>
+                                                        {validities.map((validity) => (
+                                                            <option key={validity.id} value={validity.months}>{validity.months} Months</option>
+                                                        ))}
+                                                    </select>
+                                                </td>
+                                                <td>
+                                                    <input
+                                                        className="form-control"
+                                                        required
+                                                        maxLength="10"
+                                                        value={assignment.vehicle_number}
+                                                        aria-label={`Vehicle number ${index + 1}`}
+                                                        onChange={(event) => updateDeviceAssignments(form.device_assignments.map((item, itemIndex) => (
+                                                            itemIndex === index
+                                                                ? { ...item, vehicle_number: event.target.value.toUpperCase() }
+                                                                : item
+                                                        )), form.device_count)}
+                                                    />
+                                                </td>
+                                                <td>
+                                                    <select
+                                                        className="form-control"
+                                                        required
+                                                        value={assignment.device_type}
+                                                        aria-label={`Device type or model for vehicle ${index + 1}`}
+                                                        onChange={(event) => updateDeviceAssignments(form.device_assignments.map((item, itemIndex) => (
+                                                            itemIndex === index
+                                                                ? {
+                                                                    ...item,
+                                                                    device_type: event.target.value,
+                                                                    sale_amount_id: (deviceTypePrices[event.target.value] || []).length === 1
+                                                                        ? String(deviceTypePrices[event.target.value][0].id)
+                                                                        : ''
+                                                                }
+                                                                : item
+                                                        )), form.device_count)}
+                                                    >
+                                                        <option value="">Select device model</option>
+                                                        {deviceTypes.map((type) => <option key={type} value={type}>{type}</option>)}
+                                                    </select>
+                                                </td>
+                                                <td>
+                                                    <select
+                                                        className="form-control"
+                                                        required
+                                                        disabled={!assignment.device_type || (deviceTypePrices[assignment.device_type] || []).length === 0}
+                                                        value={assignment.sale_amount_id}
+                                                        aria-label={`Sale amount for vehicle ${index + 1}`}
+                                                        onChange={(event) => updateDeviceAssignments(form.device_assignments.map((item, itemIndex) => (
+                                                            itemIndex === index
+                                                                ? { ...item, sale_amount_id: event.target.value }
+                                                                : item
+                                                        )), form.device_count)}
+                                                    >
+                                                        <option value="">Select unit amount</option>
+                                                        {(deviceTypePrices[assignment.device_type] || []).map((price) => (
+                                                            <option key={price.id} value={String(price.id)}>{formatSaleAmount(price.amount)}</option>
+                                                        ))}
+                                                    </select>
+                                                    {assignment.device_type && (deviceTypePrices[assignment.device_type] || []).length === 0 && (
+                                                        <small>No active preset prices are mapped to this device type.</small>
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                            <small>Select a device model and its unit price for each vehicle. The total is calculated from all rows.</small>
+                            {validities.length === 0 && <small>No active SIM validities are configured in Master Settings.</small>}
+                        </div>
                         <label className="form-group">
                             <span>Commitment Date <b>*</b></span>
                             <input className="form-control" type="date" required value={form.commitment_date} onChange={(event) => setForm((old) => ({ ...old, commitment_date: event.target.value }))} />
@@ -414,98 +601,8 @@ const LeadConverterPage = () => {
                             <input className="form-control" required inputMode="numeric" pattern="[0-9]{6}" maxLength="6" value={form.pincode} onChange={(event) => setForm((old) => ({ ...old, pincode: event.target.value }))} />
                         </label>
                         <label className="form-group">
-                            <span>Device Type <b>*</b></span>
-                            <select className="form-control" required value={form.device_type} onChange={(event) => {
-                                const deviceType = event.target.value;
-                                const prices = deviceTypePrices[deviceType] || [];
-                                const selectedPrice = prices.length === 1 ? prices[0] : null;
-                                const deviceCount = Math.max(1, Number(form.device_count) || 1);
-                                setForm((old) => ({
-                                    ...old,
-                                    device_type: deviceType,
-                                    sale_amount_id: selectedPrice ? String(selectedPrice.id) : '',
-                                    amount: selectedPrice
-                                        ? String(Number(selectedPrice.amount) * deviceCount)
-                                        : ''
-                                }));
-                            }}>
-                                <option value="">Select device type</option>
-                                {deviceTypes.map((type) => <option key={type} value={type}>{type}</option>)}
-                            </select>
-                        </label>
-                        <label className="form-group">
-                            <span>SIM Validity (Months) <b>*</b></span>
-                            <select
-                                className="form-control"
-                                required
-                                value={form.validity_months}
-                                onChange={(event) => setForm((old) => ({ ...old, validity_months: event.target.value }))}
-                            >
-                                <option value="">Select validity</option>
-                                {validities.map((validity) => (
-                                    <option key={validity.id} value={validity.months}>{validity.months} Months</option>
-                                ))}
-                            </select>
-                            {validities.length === 0 && <small>No active SIM validities are configured in Master Settings.</small>}
-                        </label>
-                        <label className="form-group">
-                            <span>Device Count <b>*</b></span>
-                            <input
-                                className="form-control"
-                                type="number"
-                                min="1"
-                                max="65535"
-                                step="1"
-                                required
-                                value={form.device_count}
-                                onChange={(event) => {
-                                    const deviceCount = event.target.value;
-                                    const selectedPrice = (deviceTypePrices[form.device_type] || [])
-                                        .find((price) => String(price.id) === form.sale_amount_id);
-                                    setForm((old) => ({
-                                        ...old,
-                                        device_count: deviceCount,
-                                        amount: selectedPrice && Number(deviceCount) > 0
-                                            ? String(Number(selectedPrice.amount) * Number(deviceCount))
-                                            : ''
-                                    }));
-                                }}
-                            />
-                        </label>
-                        <label className="form-group">
-                            <span>Total Sale Amount <b>*</b></span>
-                            <select
-                                className="form-control"
-                                required
-                                disabled={!form.device_type || (deviceTypePrices[form.device_type] || []).length === 0}
-                                value={form.sale_amount_id}
-                                onChange={(event) => {
-                                    const selectedPrice = (deviceTypePrices[form.device_type] || [])
-                                        .find((price) => String(price.id) === event.target.value);
-                                    setForm((old) => ({
-                                        ...old,
-                                        sale_amount_id: selectedPrice ? String(selectedPrice.id) : '',
-                                        amount: selectedPrice
-                                            ? String(Number(selectedPrice.amount) * Math.max(1, Number(old.device_count) || 1))
-                                            : ''
-                                    }));
-                                }}
-                            >
-                                <option value="">
-                                    {form.device_type ? 'Select preset amount' : 'Select device type first'}
-                                </option>
-                                {(deviceTypePrices[form.device_type] || []).map((price) => (
-                                    <option key={price.id} value={String(price.id)}>
-                                        {formatSaleAmount(price.amount)} per device
-                                        {Number(form.device_count) > 1
-                                            ? ` — total ${formatSaleAmount(Number(price.amount) * Number(form.device_count))}`
-                                            : ''}
-                                    </option>
-                                ))}
-                            </select>
-                            {form.device_type && (deviceTypePrices[form.device_type] || []).length === 0 && (
-                                <small>No active preset prices are mapped to this device type. Configure them in Sale Amounts.</small>
-                            )}
+                            <span>Total Sale Amount</span>
+                            <input className="form-control" readOnly value={form.amount ? formatSaleAmount(form.amount) : ''} placeholder="Select each vehicle's model and amount" />
                         </label>
                         <label className="form-group">
                             <span>Amount Status <b>*</b></span>
@@ -552,7 +649,7 @@ const LeadConverterPage = () => {
                         )}
                         <div className="form-actions">
                             <button type="button" className="btn btn-outline" onClick={() => setSelectedLead(null)}>Cancel</button>
-                            <button type="submit" className="btn btn-primary" disabled={saving || customerLookup.conflict || customerLookup.status === 'loading' || platforms.length === 0 || !form.sale_amount_id}>
+                            <button type="submit" className="btn btn-primary" disabled={saving || customerLookup.conflict || customerLookup.status === 'loading' || platforms.length === 0 || !hasCompleteDeviceAssignments}>
                                 <Check size={16} /> {saving ? 'Submitting...' : 'Submit for Approval'}
                             </button>
                         </div>

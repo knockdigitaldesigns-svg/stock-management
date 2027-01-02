@@ -239,8 +239,17 @@ const AssignedInstallationsPage = () => {
                                             <small style={{ display: 'block' }}>{assignment.lead_name} · {assignment.primary_mobile_no}</small>
                                         </td>
                                         <td data-label="Vehicle / Device">
-                                            {assignment.vehicle_number}
-                                            <small style={{ display: 'block' }}>{assignment.vehicle_type} · {assignment.device_type} × {assignment.device_count}</small>
+                                            {assignment.device_assignments?.length
+                                                ? assignment.device_assignments.map((device) => (
+                                                    <small key={device.device_sequence} style={{ display: 'block' }}>
+                                                        Vehicle {device.device_sequence}: {device.vehicle_number || '—'} · {device.vehicle_type || '—'} · {device.validity_months ? `${device.validity_months} months` : '—'} · {device.device_type || '—'}
+                                                        {device.sale_amount !== null ? ` · ₹${Number(device.sale_amount).toFixed(2)}` : ''}
+                                                    </small>
+                                                ))
+                                                : <>
+                                                    {assignment.vehicle_number}
+                                                    <small style={{ display: 'block' }}>{assignment.vehicle_type} · {assignment.device_type} × {assignment.device_count}</small>
+                                                </>}
                                         </td>
                                         <td data-label="Location">{assignment.location}, {assignment.pincode}</td>
                                         <td data-label="Current Assignee">

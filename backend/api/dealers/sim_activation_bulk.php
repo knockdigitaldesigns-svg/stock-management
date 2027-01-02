@@ -13,6 +13,9 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $currentUser = authenticate();
+if (strtolower(trim((string) ($currentUser['role_name'] ?? $currentUser['role'] ?? ''))) === 'dealer') {
+    sendResponse(false, 'Dealer accounts cannot import SIM activations.', [], [], 403);
+}
 requirePermission('dealer_sim_activation.import');
 
 $data = json_decode(file_get_contents('php://input'), true);

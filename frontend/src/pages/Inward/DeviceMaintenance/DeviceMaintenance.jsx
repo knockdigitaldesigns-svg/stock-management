@@ -15,12 +15,9 @@ import { useAuth } from '../../../context/AuthContext';
 import InventoryLookup from './InventoryLookup';
 
 const DeviceMaintenance = () => {
-    const { hasPermission, user } = useAuth();
-    const isSuperAdmin = ['super admin', 'super_admin'].includes(
-        String(user?.role?.name ?? user?.role ?? '').trim().toLowerCase()
-    );
-    const canEditDevices = isSuperAdmin || hasPermission('devices.edit');
-    const canDeleteDevices = isSuperAdmin || hasPermission('devices.delete');
+    const { hasPermission } = useAuth();
+    const canEditDevices = hasPermission('devices.edit');
+    const canDeleteDevices = hasPermission('devices.delete');
     const [devices, setDevices] = useState([]);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState('');

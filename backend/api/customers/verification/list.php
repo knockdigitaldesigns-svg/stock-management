@@ -9,8 +9,10 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     sendResponse(false, 'Method not allowed.', [], [], 405);
 }
 $reviewer = requireCustomerPaymentVerificationReviewer();
-$canDecide = isSuperAdminUser((int) ($reviewer['user_id'] ?? 0));
-$canDelete = $canDecide;
+$reviewerId = (int) ($reviewer['user_id'] ?? 0);
+$canApprove = userHasPermission($reviewerId, 'customer_payment_verification.approve');
+$canReject = userHasPermission($reviewerId, 'customer_payment_verification.reject');
+$canDelete = userHasPermission($reviewerId, 'customer_payment_verification.delete');
 
 $status = trim((string) ($_GET['status'] ?? 'Pending Verification'));
 $search = trim((string) ($_GET['search'] ?? ''));
@@ -192,6 +194,17 @@ while ($row = $result->fetch_assoc()) {
     } elseif (($detail['source'] ?? '') === 'customer_vehicle_replacement') {
         $submissionType = 'Vehicle Replacement';
     }
+    $replacementDetails = is_array($detail['replacement'] ?? null) ? $detail['replacement'] : [];
+    $replacementUsesCourier = ($detail['source'] ?? '') === 'customer_vehicle_replacement'
+        && filter_var($replacementDetails['via_courier'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    $canReviewCourierSubmission = (($detail['source'] ?? '') !== 'courier' && !$replacementUsesCourier)
+        || userHasPermission($reviewerId, 'courier.approve');
+    $canApproveSubmission = $canApprove && $canReviewCourierSubmission;
+    $isRetryableReplacementFailure = $row['status'] === 'Rejected'
+        && strpos((string) ($row['rejection_reason'] ?? ''), 'Approval failed:') === 0
+        && ($detail['source'] ?? '') === 'customer_vehicle_replacement'
+        && filter_var($replacementDetails['via_courier'] ?? false, FILTER_VALIDATE_BOOLEAN)
+        && !empty($detail['courier_request_ids']);
     $submissions[] = [
         'id' => (int) $row['id'],
         'submission_type' => $submissionType,
@@ -213,7 +226,17 @@ while ($row = $result->fetch_assoc()) {
         'reviewed_by' => (string) ($row['reviewed_by'] ?? ''),
         'submitted_at' => $row['submitted_at'] ?? $row['created_at'],
         'rejection_reason' => $row['rejection_reason'],
-        'can_decide' => $canDecide && in_array($row['status'], ['Pending Verification', 'Applying'], true),
+        'can_approve' => $canApproveSubmission && (
+            in_array($row['status'], ['Pending Verification', 'Applying'], true)
+            || $isRetryableReplacementFailure
+        ),
+        'can_reject' => $canReject
+            && $canReviewCourierSubmission
+            && in_array($row['status'], ['Pending Verification', 'Applying'], true),
+        'can_decide' => ($canApprove || $canReject) && (
+            in_array($row['status'], ['Pending Verification', 'Applying'], true)
+            || $isRetryableReplacementFailure
+        ),
         'can_delete' => $canDelete && $row['status'] === 'Rejected'
     ];
 }
@@ -236,7 +259,10 @@ $conn->close();
 sendResponse(true, 'Verification submissions fetched.', [
     'submissions' => $submissions,
     'counts' => $counts,
-    'can_decide' => $canDecide,
+    'can_decide' => $canApprove || $canReject,
+    'can_approve' => $canApprove,
+    'can_reject' => $canReject,
+    'can_delete' => $canDelete,
     'pagination' => [
         'total' => $total,
         'page' => $page,

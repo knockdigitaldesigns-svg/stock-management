@@ -18,6 +18,7 @@ if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
 }
 crmClosureRequireWorkflowSchema($conn);
+crmClosureRequireMultiDeviceSchema($conn);
 $activeLeadCondition = crmLeadsHasSoftDeleteSchema($conn)
     ? ' AND l.deleted_at IS NULL'
     : '';
@@ -141,10 +142,48 @@ if (!$stmt->execute()) {
 $result = $stmt->get_result();
 $leads = [];
 while ($row = $result->fetch_assoc()) {
+    $row['device_assignments'] = [];
     $leads[] = $row;
 }
 
 $stmt->close();
+$closureIds = array_values(array_filter(array_map(
+    static fn (array $lead): int => (int) ($lead['closure_id'] ?? 0),
+    $leads
+)));
+if ($closureIds) {
+    $closureIdList = implode(',', $closureIds);
+    $assignmentResult = $conn->query(
+        "SELECT item.closure_id, item.vehicle_number, vt.vehicle_type,
+                COALESCE(item.validity_months, 0) AS validity_months,
+                dt.device_type, item.sale_amount
+         FROM crm_closure_installation_devices item
+         LEFT JOIN vehicle_types vt ON vt.id = item.vehicle_type_id
+         LEFT JOIN device_types dt ON dt.id = item.device_model_id
+         WHERE item.closure_id IN ({$closureIdList})
+         ORDER BY item.closure_id ASC, item.device_sequence ASC"
+    );
+    if (!$assignmentResult) {
+        $error = $conn->error;
+        $conn->close();
+        sendResponse(false, 'Unable to load saved vehicle device assignments: ' . $error, [], [], 500);
+    }
+    $assignmentsByClosure = [];
+    while ($assignment = $assignmentResult->fetch_assoc()) {
+        $assignmentsByClosure[(int) $assignment['closure_id']][] = [
+            'vehicle_number' => $assignment['vehicle_number'] ?? '',
+            'vehicle_type' => $assignment['vehicle_type'] ?? '',
+            'validity_months' => (int) $assignment['validity_months'],
+            'device_type' => $assignment['device_type'] ?? '',
+            'sale_amount' => $assignment['sale_amount'] !== null ? (float) $assignment['sale_amount'] : null
+        ];
+    }
+    $assignmentResult->free();
+    foreach ($leads as &$lead) {
+        $lead['device_assignments'] = $assignmentsByClosure[(int) ($lead['closure_id'] ?? 0)] ?? [];
+    }
+    unset($lead);
+}
 $conn->close();
 sendResponse(true, 'Conversion-ready leads loaded successfully.', [
     'leads' => $leads,

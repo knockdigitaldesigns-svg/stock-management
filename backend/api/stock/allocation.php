@@ -5,7 +5,7 @@ require_once '../../middleware/auth.php';
 
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') sendResponse(false, 'Method not allowed', [], [], 405);
-authenticate();
+requirePermission('stock.view');
 $id = (int) ($_GET['id'] ?? 0);
 if ($id <= 0) sendResponse(false, 'Valid allocation ID is required', [], [], 400);
 

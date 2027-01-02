@@ -18,10 +18,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $currentUser = authenticate();
 ensurePermissionDefinitions(['courier.edit', 'courier.approve', 'courier.view']);
 $userId = (int) ($currentUser['user_id'] ?? 0);
-$isSuperAdmin = isSuperAdminUser($userId);
-$userPermissions = getUserPermissions($userId);
-$canEditCourier = $isSuperAdmin || in_array('courier.edit', $userPermissions, true);
-$canApproveCourier = $isSuperAdmin || in_array('courier.approve', $userPermissions, true);
+$canEditCourier = userHasPermission($userId, 'courier.edit');
+$canApproveCourier = userHasPermission($userId, 'courier.approve');
 if (!$canEditCourier && !$canApproveCourier) {
     sendResponse(false, 'Unauthorized: You do not have permission to edit or approve courier requests.', [], [], 403);
 }
@@ -68,7 +66,16 @@ if (($existing['recipient_verification_status'] ?? null) === 'Rejected') {
     $conn->close();
     sendResponse(false, 'A courier rejected during recipient verification cannot be edited or allocated again.', [], [], 409);
 }
-if ($existing['approval_status'] !== 'Approved' && !$canEditCourier) {
+$isPendingCustomerDeviceAssignment = $existing['approval_status'] === 'Pending Approval'
+    && $existing['courier_to_person'] === 'Customer'
+    && in_array($existing['asset_type'], ['device', 'both'], true)
+    && (int)($existing['device_model_id'] ?? 0) > 0
+    && (int)($existing['device_id'] ?? 0) <= 0;
+if (
+    $existing['approval_status'] !== 'Approved'
+    && !$canEditCourier
+    && !($canApproveCourier && $isPendingCustomerDeviceAssignment)
+) {
     $conn->rollback();
     $conn->close();
     sendResponse(false, 'Only users with courier edit permission can change requests before approval.', [], [], 403);
@@ -76,14 +83,6 @@ if ($existing['approval_status'] !== 'Approved' && !$canEditCourier) {
 
 try {
     $courierDetails = courierRequestDetails($data, $existing);
-    $paymentWorkflowData = isset($data->new_customer_data) && is_object($data->new_customer_data)
-        ? json_decode(json_encode($data->new_customer_data), true)
-        : json_decode((string)($existing['new_customer_data'] ?? ''), true);
-    validateCourierPaymentWorkflow(
-        $paymentWorkflowData,
-        (string)($data->courier_to_person ?? $existing['courier_to_person']),
-        $conn
-    );
 } catch (InvalidArgumentException $e) {
     $conn->rollback();
     $conn->close();
@@ -183,6 +182,180 @@ $newCustomerDataJson = $existing['new_customer_data'];
 $newCustomerData = null;
 if ($newCourierTo === 'Customer' && isset($data->new_customer_data)) {
     $newCustomerData = json_decode(json_encode($data->new_customer_data), true) ?: [];
+    $storedReplacementData = is_array($storedWorkflowData)
+        && ($storedWorkflowData['source'] ?? '') === 'customer_vehicle_replacement'
+        ? $storedWorkflowData
+        : null;
+    if ($storedReplacementData !== null) {
+        $newCustomerData['source'] = 'customer_vehicle_replacement';
+        $newCustomerData['replacement'] = $storedReplacementData['replacement'] ?? [];
+        $newCustomerData['replacement_display'] = $storedReplacementData['replacement_display'] ?? [];
+        $replacementInfo = $newCustomerData['replacement'];
+        $replacementSubmitterId = (int) (
+            $replacementInfo['submitted_by_user_id']
+            ?? $replacementInfo['lead_closure_by_user_id']
+            ?? 0
+        );
+        if ($replacementSubmitterId <= 0
+            && is_array($newCustomerData['vehicles'][0] ?? null)) {
+            $replacementSubmitterId = (int) (
+                $newCustomerData['vehicles'][0]['installation']['lead_closure_by_user_id'] ?? 0
+            );
+        }
+        $replacementSubmitterName = (string) (
+            $replacementInfo['submitted_by_name']
+            ?? $storedReplacementData['replacement_display']['Lead Closure By']
+            ?? ''
+        );
+        $replacementOldInstallationDate = (string) (
+            $replacementInfo['existing_installation_date']
+            ?? $storedReplacementData['replacement_display']['Existing Installation Date']
+            ?? ''
+        );
+        if ($replacementOldInstallationDate === ''
+            && is_array($newCustomerData['vehicles'][0] ?? null)) {
+            $replacementOldInstallationDate = (string) (
+                $newCustomerData['vehicles'][0]['installation']['installation_date'] ?? ''
+            );
+        }
+        $replacementVehicleCount = (int) ($newCustomerData['vehicle_count'] ?? 1);
+        $replacementVehicles = is_array($newCustomerData['vehicles'] ?? null)
+            ? $newCustomerData['vehicles']
+            : [];
+        $replacementStep2 = is_array($storedReplacementData['step2'] ?? null)
+            ? $storedReplacementData['step2']
+            : [];
+        if (!$replacementStep2 && is_array($replacementVehicles[0] ?? null)) {
+            $firstReplacementVehicle = $replacementVehicles[0];
+            $replacementStep2 = [
+                'vehicle_record_id' => (int) (
+                    $replacementInfo['vehicle_id']
+                    ?? $firstReplacementVehicle['vehicle_record_id']
+                    ?? 0
+                ),
+                'vehicle_no' => (string) ($firstReplacementVehicle['vehicle_no'] ?? ''),
+                'vehicle_type_id' => (int) ($firstReplacementVehicle['vehicle_type_id'] ?? 0),
+                'device_model_id' => (int) ($firstReplacementVehicle['device_model_id'] ?? 0),
+                'imei_no' => (string) ($firstReplacementVehicle['imei_no'] ?? ''),
+                'sim_no_1' => (string) ($firstReplacementVehicle['sim_no_1'] ?? ''),
+                'sim_no_2' => (string) ($firstReplacementVehicle['sim_no_2'] ?? ''),
+                'validity_id' => (int) ($firstReplacementVehicle['validity_id'] ?? 0),
+                'append_vehicle' => false
+            ];
+        }
+        $newCustomerData['step2'] = $replacementStep2;
+        $replacementTotal = (float) ($replacementInfo['replacement_total_amount'] ?? 0);
+        $replacementPaid = (float) ($replacementInfo['replacement_amount_paid'] ?? 0);
+        $replacementPending = (float) (
+            $replacementInfo['replacement_amount_pending']
+            ?? max(0, $replacementTotal - $replacementPaid)
+        );
+        $replacementStatus = (string) (
+            $replacementInfo['replacement_payment_status']
+            ?? ($replacementTotal <= 0
+                ? 'Not Paid'
+                : ($replacementPaid >= $replacementTotal
+                    ? 'Paid'
+                    : ($replacementPaid > 0 ? 'Partially Paid' : 'Not Paid')))
+        );
+        $replacementType = (string) ($replacementInfo['replacement_type'] ?? '');
+        $replacementDeviceCharge = (float) (
+            $replacementInfo['replacement_device_charge']
+            ?? (in_array($replacementType, ['Device Change', 'Both Change (Device + SIM)'], true)
+                ? $replacementTotal
+                : 0)
+        );
+        $replacementSimCharge = (float) (
+            $replacementInfo['replacement_sim_charge']
+            ?? ($replacementType === 'SIM Change' ? $replacementTotal : 0)
+        );
+        $replacementPaymentMode = trim((string) ($replacementInfo['payment_mode'] ?? ''));
+        $replacementTransactionId = trim((string) ($replacementInfo['transaction_id'] ?? ''));
+        $replacementPaymentDate = trim((string) (
+            $replacementInfo['payment_date']
+            ?? $replacementInfo['replacement_date']
+            ?? date('Y-m-d')
+        ));
+        if ($replacementPaymentDate === '') {
+            $replacementPaymentDate = trim((string) ($replacementInfo['replacement_date'] ?? date('Y-m-d')));
+        }
+        $replacementPaymentEntries = [];
+        if ($replacementPaid > 0) {
+            $replacementPaymentEntries[] = [
+                'request_key' => 'replacement-' . substr(
+                    hash('sha256', (string) ($replacementInfo['request_key'] ?? $id)),
+                    0,
+                    24
+                ),
+                'transaction_type' => $replacementPaymentMode === 'Cash' ? 'none' : 'new',
+                'transaction_id' => $replacementPaymentMode === 'Cash' ? '' : $replacementTransactionId,
+                'original_transaction_amount' => $replacementPaymentMode === 'Cash' ? null : $replacementPaid,
+                'allocation_amount' => $replacementPaid,
+                'amount' => $replacementPaid,
+                'payment_mode' => $replacementPaymentMode,
+                'payment_date' => $replacementPaymentDate
+            ];
+        }
+        foreach ($replacementVehicles as &$replacementVehicle) {
+            $replacementVehicle['installation'] = [
+                'installation_person_type' => 'Direct',
+                'installation_person_id' => null,
+                'lead_closure_by_type' => 'ET Office',
+                'lead_closure_by_user_id' => $replacementSubmitterId,
+                'lead_closure_by_name' => $replacementSubmitterName,
+                'installation_date' => $replacementOldInstallationDate
+            ];
+            $replacementVehicle['payment_part1'] = [
+                'total_sale_amount' => $replacementTotal,
+                'payment_mode' => $replacementPaymentMode,
+                'transaction_id' => $replacementTransactionId,
+                'payment_date' => $replacementPaymentDate
+            ];
+            $replacementVehicle['payment_part2'] = [
+                'total_sale_amount' => $replacementTotal,
+                'device_charge' => $replacementDeviceCharge,
+                'software_charge' => 0,
+                'technician_charge' => 0,
+                'sim_charge' => $replacementSimCharge,
+                'courier_charge' => 0,
+                'total_amount' => $replacementTotal,
+                'amount_paid' => $replacementPaid,
+                'amount_pending' => $replacementPending,
+                'payment_status' => $replacementStatus,
+                'payment_mode' => $replacementPaymentMode,
+                'transaction_id' => $replacementTransactionId,
+                'payment_date' => $replacementPaymentDate,
+                'transaction_entries' => $replacementPaymentEntries
+            ];
+        }
+        unset($replacementVehicle);
+        $newCustomerData['vehicle_count'] = $replacementVehicleCount;
+        $newCustomerData['vehicles'] = $replacementVehicles;
+        $newCustomerData['step3'] = $replacementVehicles[0]['installation'] ?? [];
+        $newCustomerData['step4'] = [
+            'totalSaleAmount' => $replacementTotal,
+            'paymentMode' => $replacementPaymentMode,
+            'transactionId' => $replacementTransactionId
+        ];
+        $newCustomerData['step5'] = [
+            'totalAmount' => $replacementTotal,
+            'amountPaid' => $replacementPaid,
+            'amountPending' => $replacementPending,
+            'paymentStatus' => $replacementStatus,
+            'paymentMode' => $replacementPaymentMode,
+            'transactionId' => $replacementTransactionId,
+            'transaction_entries' => $replacementPaymentEntries,
+            'deviceCharge' => $replacementDeviceCharge,
+            'softwareCharge' => 0,
+            'technicianCharge' => 0,
+            'simCharge' => $replacementSimCharge,
+            'courierCharge' => 0
+        ];
+        $newCustomerData['replacement']['replacement_device_charge'] = $replacementDeviceCharge;
+        $newCustomerData['replacement']['replacement_sim_charge'] = $replacementSimCharge;
+        $newCustomerData['replacement']['replacement_amount_pending'] = $replacementPending;
+        $newCustomerData['replacement']['replacement_payment_status'] = $replacementStatus;
+    }
     try {
         $newCustomerData = mapCourierSoftwareToCustomerPlatform($conn, $newCustomerData, $newSoftware);
         if ($newIsNewCustomer) {
@@ -251,6 +424,20 @@ if ($newCourierTo === 'Customer' && isset($data->new_customer_data)) {
     && is_object($data->new_customer_data)
 ) {
     $newCustomerDataJson = json_encode($data->new_customer_data);
+}
+
+try {
+    $paymentWorkflowData = $newCustomerData;
+    if ($paymentWorkflowData === null) {
+        $paymentWorkflowData = isset($data->new_customer_data) && is_object($data->new_customer_data)
+            ? json_decode(json_encode($data->new_customer_data), true)
+            : json_decode((string) ($existing['new_customer_data'] ?? ''), true);
+    }
+    validateCourierPaymentWorkflow($paymentWorkflowData, $newCourierTo, $conn);
+} catch (InvalidArgumentException $e) {
+    $conn->rollback();
+    $conn->close();
+    sendResponse(false, $e->getMessage(), [], [], 400);
 }
 
 $verificationRevisionSnapshot = null;

@@ -335,6 +335,7 @@ const CustomerViewPage = () => {
     const [replacementForms, setReplacementForms] = useState({});
     const [resumedVehicleIds, setResumedVehicleIds] = useState([]);
     const [resumedSubmissionData, setResumedSubmissionData] = useState(null);
+    const [resubmitReplacementSubmissionId, setResubmitReplacementSubmissionId] = useState(0);
     const [verificationDraftId, setVerificationDraftId] = useState(0);
     const [verificationRejectionReason, setVerificationRejectionReason] = useState('');
     const [verificationRejectionReasonsByVehicle, setVerificationRejectionReasonsByVehicle] = useState({});
@@ -451,6 +452,7 @@ const CustomerViewPage = () => {
             const resumedReplacement = resumedData?.source === 'customer_vehicle_replacement'
                 ? resumedData.replacement
                 : null;
+            const isReplacementCorrection = Boolean(resumedReplacement);
             const resumedDataWithLinks = resumedData ? {
                 ...resumedData,
                 linked_customer_id: resumedSubmission?.linked_customer_id || resumedData.linked_customer_id || null,
@@ -788,14 +790,16 @@ const CustomerViewPage = () => {
                     }
                 ];
             }));
-            setCustomerChanged(Boolean(resumedData?.customer_changed));
-            setChangedVehicles(resumedChanges);
-            const resumedIds = correctionVehicles
-                .filter((vehicle) =>
-                    Object.values(vehicle.changed || {}).some(Boolean)
-                )
-                .map((vehicle) => Number(vehicle.vehicle_record_id || vehicle.id || 0))
-                .filter((vehicleId) => vehicleId > 0);
+            setCustomerChanged(isReplacementCorrection ? false : Boolean(resumedData?.customer_changed));
+            setChangedVehicles(isReplacementCorrection ? {} : resumedChanges);
+            const resumedIds = isReplacementCorrection
+                ? []
+                : correctionVehicles
+                    .filter((vehicle) =>
+                        Object.values(vehicle.changed || {}).some(Boolean)
+                    )
+                    .map((vehicle) => Number(vehicle.vehicle_record_id || vehicle.id || 0))
+                    .filter((vehicleId) => vehicleId > 0);
             setResumedVehicleIds(resumedIds);
             if (resumedReplacement) {
                 const replacementVehicle = allHydratedVehicles.find(
@@ -834,6 +838,9 @@ const CustomerViewPage = () => {
                 }
             }
             setResumedSubmissionData(resumedDataWithLinks);
+            setResubmitReplacementSubmissionId(
+                isReplacementCorrection ? resumedSubmissionId : 0
+            );
             setVerificationDraftId(resumedReplacement ? 0 : Number(resumedSubmission?.id || 0));
             setVerificationRejectionReason(String(resumedSubmission?.rejection_reason || ''));
             return true;
@@ -2182,6 +2189,7 @@ const CustomerViewPage = () => {
                 response = await api.post('/customers/replacements/create.php', {
                     action: 'submit',
                     vehicle_id: vehicleId,
+                    resubmit_submission_id: resubmitReplacementSubmissionId,
                     request_key: replacementForm.request_key || createPaymentRequestKey(),
                     replacement_type: replacementForm.replacement_type,
                     via_courier: Boolean(replacementForm.via_courier),
@@ -2212,6 +2220,7 @@ const CustomerViewPage = () => {
                 }
                 sessionStorage.removeItem(`customer_edit_verification_${customerId}`);
                 setResumedSubmissionData(null);
+                setResubmitReplacementSubmissionId(0);
                 setVerificationRejectionReason('');
                 if (!(await loadCustomerDetails())) {
                     return false;

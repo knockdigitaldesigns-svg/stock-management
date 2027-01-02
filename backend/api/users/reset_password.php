@@ -13,7 +13,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $currentUser = authenticate();
-requirePermission('users.edit');
+requirePermission('users.reset_password');
 
 $data = json_decode(file_get_contents('php://input'));
 $id = (int) ($data->id ?? 0);
@@ -23,9 +23,6 @@ if ($id <= 0 || $password === '') {
 }
 if (strlen($password) < 8) {
     sendResponse(false, 'Password must be at least 8 characters long.', [], [], 400);
-}
-if (!isSuperAdminUser((int) ($currentUser['user_id'] ?? 0))) {
-    sendResponse(false, 'Only a Super Admin can reset another user password.', [], [], 403);
 }
 try {
     getUserCredentialEncryptionKey();

@@ -20,6 +20,13 @@ import { fetchAllPaginatedRecords } from '../../../utils/fetchAllPaginatedRecord
 const Dealers = () => {
     const { hasPermission, refreshPermissions } = useAuth();
     const canManagePayments = hasPermission('dealers.edit') || hasPermission('stock.update');
+    const canAddDealer = hasPermission('dealers.add');
+    const canEditDealer = hasPermission('dealers.edit');
+    const canDeleteDealer = hasPermission('dealers.delete');
+    const canImportDealers = hasPermission('dealers.import');
+    const canExportDealers = hasPermission('dealers.export');
+    const canAllocateStock = hasPermission('stock.update');
+    const canSettleCash = hasPermission('cash_collections.settle');
     const [dealers, setDealers] = useState([]);
     const [loading, setLoading] = useState(true);
     const [isExporting, setIsExporting] = useState(false);
@@ -35,6 +42,7 @@ const Dealers = () => {
     const [deleteTarget, setDeleteTarget] = useState(null);
     const [paymentDealer, setPaymentDealer] = useState(null);
     const [viewingDealer, setViewingDealer] = useState(null);
+    const [inventoryViewType, setInventoryViewType] = useState('all');
     const [cashDealer, setCashDealer] = useState(null);
     const [dealerDropdownResetKey, setDealerDropdownResetKey] = useState(0);
     const [masterData, setMasterData] = useState({
@@ -209,21 +217,21 @@ const Dealers = () => {
                     <p className="page-subtitle">Manage dealer profiles, contact details, and allocated stock.</p>
                 </div>
                 <div className="header-actions">
-                    <button className="btn btn-outline" disabled={isExporting || pagination.total === 0} onClick={() => exportDealers('excel')}>
+                    {canExportDealers && <button className="btn btn-outline" disabled={isExporting || pagination.total === 0} onClick={() => exportDealers('excel')}>
                         <Download size={16} /> Export Excel
-                    </button>
-                    <button className="btn btn-outline" disabled={isExporting || pagination.total === 0} onClick={() => exportDealers('pdf')}>
+                    </button>}
+                    {canExportDealers && <button className="btn btn-outline" disabled={isExporting || pagination.total === 0} onClick={() => exportDealers('pdf')}>
                         <Download size={16} /> Export PDF
-                    </button>
-                    <button className="btn btn-outline" onClick={() => setIsAddStockModalOpen(true)}>
+                    </button>}
+                    {canAllocateStock && <button className="btn btn-outline" onClick={() => setIsAddStockModalOpen(true)}>
                         <PackagePlus size={16} /> Add Device / SIM
-                    </button>
-                        {hasPermission('dealers.import') && <button className="btn btn-outline" onClick={() => setIsDealerUploadModalOpen(true)}>
+                    </button>}
+                        {canImportDealers && <button className="btn btn-outline" onClick={() => setIsDealerUploadModalOpen(true)}>
                             <Upload size={16} /> Upload Excel
                         </button>}
-                    <button className="btn btn-primary" onClick={() => setIsAddDealerModalOpen(true)}>
+                    {canAddDealer && <button className="btn btn-primary" onClick={() => setIsAddDealerModalOpen(true)}>
                         <Plus size={16} /> Add Dealer
-                    </button>
+                    </button>}
                 </div>
             </div>
 
@@ -318,8 +326,8 @@ const Dealers = () => {
                                             </span>
                                         </td>
                                         <td>{dealer.software || '-'}</td>
-                                        <td>{dealer.available_device_count ?? dealer.device_count ?? 0}</td>
-                                        <td>{dealer.available_sim_count ?? dealer.sim_count ?? 0}</td>
+                                        <td><button type="button" className="inventory-count-button" aria-label={`View devices assigned to ${dealer.dealer_name}`} onClick={() => { setInventoryViewType('devices'); setViewingDealer(dealer); }}>{dealer.available_device_count ?? dealer.device_count ?? 0}</button></td>
+                                        <td><button type="button" className="inventory-count-button" aria-label={`View SIMs assigned to ${dealer.dealer_name}`} onClick={() => { setInventoryViewType('sims'); setViewingDealer(dealer); }}>{dealer.available_sim_count ?? dealer.sim_count ?? 0}</button></td>
                                         <td>{dealer.total_amount > 0 ? <span className={`badge ${dealer.payment_status === 'Paid' ? 'badge-success' : dealer.payment_status === 'Partially Paid' ? 'badge-warning' : 'badge-danger'}`}>{dealer.payment_status}</span> : '-'}</td>
                                         <td>₹{Number(dealer.total_amount || 0).toFixed(2)}</td>
                                         <td>₹{Number(dealer.amount_paid || 0).toFixed(2)}</td>
@@ -327,10 +335,10 @@ const Dealers = () => {
                                         <td>{canManagePayments && <button type="button" className="btn btn-outline" onClick={() => setPaymentDealer(dealer)}>Payment</button>}</td>
                                         <td>
                                             <div className="action-buttons dealer-actions">
-                                                <button className="btn btn-outline" type="button" onClick={() => setCashDealer(dealer)}>Cash</button>
-                                                <button className="icon-btn view" type="button" aria-label="View dealer" title="View" onClick={() => setViewingDealer(dealer)}><Eye size={16} /></button>
-                                                <button className="icon-btn edit" type="button" aria-label="Edit dealer" onClick={() => setEditingDealer(dealer)}><Edit size={16} /></button>
-                                                <button className="icon-btn delete" type="button" aria-label="Delete dealer" onClick={() => setDeleteTarget(dealer)}><Trash2 size={16} /></button>
+                                                {canSettleCash && <button className="btn btn-outline" type="button" onClick={() => setCashDealer(dealer)}>Cash</button>}
+                                                <button className="icon-btn view" type="button" aria-label="View dealer" title="View" onClick={() => { setInventoryViewType('all'); setViewingDealer(dealer); }}><Eye size={16} /></button>
+                                                {canEditDealer && <button className="icon-btn edit" type="button" aria-label="Edit dealer" onClick={() => setEditingDealer(dealer)}><Edit size={16} /></button>}
+                                                {canDeleteDealer && <button className="icon-btn delete" type="button" aria-label="Delete dealer" onClick={() => setDeleteTarget(dealer)}><Trash2 size={16} /></button>}
                                             </div>
                                         </td>
                                     </tr>
@@ -411,7 +419,24 @@ const Dealers = () => {
                 </Modal>
             )}
             {paymentDealer && <PaymentModal dealer={paymentDealer} onClose={() => setPaymentDealer(null)} onSuccess={() => { setPaymentDealer(null); fetchDealers(); }} />}
-            {viewingDealer && <RecordViewModal isOpen onClose={() => setViewingDealer(null)} title="Dealer Details" record={viewingDealer} fetchRecord={async (dealer) => { const details = (await api.get(`/stock/owner_details.php?owner_type=dealer&owner_id=${dealer.id}`)).data.data; return { ...dealer, ...details }; }} fields={[{ label: 'Dealer ID', key: 'dealer_code' }, { label: 'Dealer Name', key: 'dealer_name' }, { label: 'Mobile No', key: 'mobile_no' }, { label: 'Location', key: 'location' }, { label: 'Enrolled Date', key: 'enrolled_date' }, { label: 'Status', key: 'status', format: (value) => value === 'inactive' ? 'Inactive' : 'Active' }, { label: 'Installation Status', key: 'installation_status' }, { label: 'Threshold Amount', key: 'threshold_amount', format: (val) => val ? `₹${Number(val).toFixed(2)}` : '-' }, { label: 'Software', key: 'software' }, { label: 'Total Device', key: 'summary', format: (value) => value?.total_device ?? 0 }, { label: 'Used Device', key: 'summary', format: (value) => value?.used_device ?? 0 }, { label: 'Available Device', key: 'summary', format: (value) => value?.available_device ?? 0 }, { label: 'Total SIM', key: 'summary', format: (value) => value?.total_sim ?? 0 }, { label: 'Used SIM', key: 'summary', format: (value) => value?.used_sim ?? 0 }, { label: 'Available SIM', key: 'summary', format: (value) => value?.available_sim ?? 0 }, { label: 'Notes', key: 'notes' }]} renderDetails={(details) => <><h4>Allocated Devices</h4><div className="table-container"><table><thead><tr><th>Device Model</th><th>IMEI No</th><th>Status</th></tr></thead><tbody>{(details.devices || []).map((device) => <tr key={device.allocation_id}><td>{device.model_name}</td><td>{device.imei_no}</td><td>{device.status}</td></tr>)}</tbody></table></div><h4>Allocated SIMs</h4><div className="table-container"><table><thead><tr><th>SIM No</th><th>SIM Type</th><th>Given Date</th><th>Activation Date</th><th>Validity</th><th>Expiry / Renewal</th><th>Deactivation Date</th><th>SIM Status</th></tr></thead><tbody>{(details.sims || []).map((sim) => <tr key={sim.allocation_id}><td>{sim.sim_no}</td><td>{sim.sim_type || '-'}</td><td>{formatDate(sim.given_date)}</td><td>{formatDate(sim.activation_date)}</td><td>{sim.sim_validity_months ? `${sim.sim_validity_months} Months` : '-'}</td><td>{formatDate(sim.expiry_date)}</td><td>{formatDate(sim.deactivation_date)}</td><td>{sim.sim_status || '-'}</td></tr>)}</tbody></table></div></>} />}
+            {viewingDealer && <RecordViewModal
+                isOpen
+                onClose={() => setViewingDealer(null)}
+                title={inventoryViewType === 'all' ? 'Dealer Details' : `Assigned ${inventoryViewType === 'devices' ? 'Devices' : 'SIMs'} - ${viewingDealer.dealer_name}`}
+                record={viewingDealer}
+                fetchRecord={async (dealer) => { const details = (await api.get(`/stock/owner_details.php?owner_type=dealer&owner_id=${dealer.id}`)).data.data; return { ...dealer, ...details }; }}
+                fields={[{ label: 'Dealer ID', key: 'dealer_code' }, { label: 'Dealer Name', key: 'dealer_name' }, { label: 'Mobile No', key: 'mobile_no' }, { label: 'Location', key: 'location' }, { label: 'Enrolled Date', key: 'enrolled_date' }, { label: 'Status', key: 'status', format: (value) => value === 'inactive' ? 'Inactive' : 'Active' }, { label: 'Installation Status', key: 'installation_status' }, { label: 'Threshold Amount', key: 'threshold_amount', format: (val) => val ? `₹${Number(val).toFixed(2)}` : '-' }, { label: 'Software', key: 'software' }, { label: 'Total Device', key: 'summary', format: (value) => value?.total_device ?? 0 }, { label: 'Used Device', key: 'summary', format: (value) => value?.used_device ?? 0 }, { label: 'Available Device', key: 'summary', format: (value) => value?.available_device ?? 0 }, { label: 'Total SIM', key: 'summary', format: (value) => value?.total_sim ?? 0 }, { label: 'Used SIM', key: 'summary', format: (value) => value?.used_sim ?? 0 }, { label: 'Available SIM', key: 'summary', format: (value) => value?.available_sim ?? 0 }, { label: 'Notes', key: 'notes' }]}
+                renderDetails={(details) => <>
+                    {inventoryViewType !== 'sims' && <>
+                        <h4>Allocated Devices</h4>
+                        <div className="table-container"><table><thead><tr><th>Device Model</th><th>IMEI No</th><th>Status</th></tr></thead><tbody>{(details.devices || []).length ? details.devices.map((device) => <tr key={device.allocation_id}><td>{device.model_name}</td><td>{device.imei_no}</td><td>{device.status}</td></tr>) : <tr><td colSpan="3" className="text-center">No devices assigned.</td></tr>}</tbody></table></div>
+                    </>}
+                    {inventoryViewType !== 'devices' && <>
+                        <h4>Allocated SIMs</h4>
+                        <div className="table-container"><table><thead><tr><th>SIM No</th><th>SIM Type</th><th>Given Date</th><th>Activation Date</th><th>Validity</th><th>Expiry / Renewal</th><th>Deactivation Date</th><th>SIM Status</th></tr></thead><tbody>{(details.sims || []).length ? details.sims.map((sim) => <tr key={sim.allocation_id}><td>{sim.sim_no}</td><td>{sim.sim_type || '-'}</td><td>{formatDate(sim.given_date)}</td><td>{formatDate(sim.activation_date)}</td><td>{sim.sim_validity_months ? `${sim.sim_validity_months} Months` : '-'}</td><td>{formatDate(sim.expiry_date)}</td><td>{formatDate(sim.deactivation_date)}</td><td>{sim.sim_status || '-'}</td></tr>) : <tr><td colSpan="8" className="text-center">No SIMs assigned.</td></tr>}</tbody></table></div>
+                    </>}
+                </>}
+            />}
             {cashDealer && <Modal isOpen onClose={() => setCashDealer(null)} title={`Cash Collections - ${cashDealer.dealer_name}`} maxWidth="1250px" footer={<button type="button" className="btn btn-outline" onClick={() => setCashDealer(null)}>Close</button>}><CustomerCashCollections ownerId={cashDealer.id} recipientType="Dealer" onSaved={fetchDealers} /></Modal>}
         </div>
     );

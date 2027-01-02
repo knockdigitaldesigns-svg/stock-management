@@ -9,8 +9,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     sendResponse(false, 'Method not allowed', [], [], 405);
 }
 
-authenticate();
-requireAnyPermission(['dealer_sim_activation.view', 'dealers.view']);
+$currentUser = authenticate();
+requirePermission('dealer_sim_activation.view');
 
 $allocationId = (int) ($_GET['allocation_id'] ?? 0);
 if ($allocationId <= 0) {
@@ -20,6 +20,28 @@ if ($allocationId <= 0) {
 $conn = (new Database())->getConnection();
 if (!$conn) {
     sendResponse(false, 'Database connection failed.', [], [], 500);
+}
+$roleName = strtolower(trim((string) ($currentUser['role_name'] ?? $currentUser['role'] ?? '')));
+$dealerId = 0;
+if ($roleName === 'dealer') {
+    $dealerStmt = $conn->prepare('SELECT id FROM dealers WHERE user_id = ? LIMIT 1');
+    if (!$dealerStmt) {
+        $conn->close();
+        sendResponse(false, 'Unable to verify dealer account.', [], [], 500);
+    }
+    $userId = (int) ($currentUser['user_id'] ?? 0);
+    $dealerStmt->bind_param('i', $userId);
+    if (!$dealerStmt->execute()) {
+        $dealerStmt->close();
+        $conn->close();
+        sendResponse(false, 'Unable to verify dealer account.', [], [], 500);
+    }
+    $dealerId = (int) ($dealerStmt->get_result()->fetch_assoc()['id'] ?? 0);
+    $dealerStmt->close();
+    if ($dealerId <= 0) {
+        $conn->close();
+        sendResponse(false, 'No dealer record is linked to this account.', [], [], 403);
+    }
 }
 
 $historyColumns = [
@@ -113,7 +135,11 @@ $query = "SELECT
           INNER JOIN sims s ON s.id = sa.sim_id
           INNER JOIN dealers d ON d.id = sa.owner_id
           LEFT JOIN sim_validities v ON v.id = COALESCE(sa.sim_validity_id, s.sim_validity_id)
-          WHERE sa.id = ? AND sa.owner_type = 'dealer' AND sa.sim_id IS NOT NULL
+          WHERE sa.id = ? AND sa.owner_type = 'dealer' AND sa.sim_id IS NOT NULL";
+if ($dealerId > 0) {
+    $query .= ' AND sa.owner_id = ?';
+}
+$query .= "
           LIMIT 1";
 $stmt = $conn->prepare($query);
 if (!$stmt) {
@@ -121,7 +147,11 @@ if (!$stmt) {
     $conn->close();
     sendResponse(false, 'Unable to prepare SIM activation details query: ' . $error, [], [], 500);
 }
-$stmt->bind_param('i', $allocationId);
+if ($dealerId > 0) {
+    $stmt->bind_param('ii', $allocationId, $dealerId);
+} else {
+    $stmt->bind_param('i', $allocationId);
+}
 if (!$stmt->execute()) {
     $error = $stmt->error;
     $stmt->close();

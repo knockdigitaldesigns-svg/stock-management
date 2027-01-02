@@ -3,8 +3,10 @@ require_once __DIR__ . '/common.php';
 require_once __DIR__ . '/../../utils/customer_payment_verification.php';
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') sendResponse(false, 'Method not allowed.', [], [], 405);
-$reviewer = requireCustomerPaymentVerificationReviewer();
-$canDecide = isSuperAdminUser((int)($reviewer['user_id'] ?? 0));
+$reviewer = requireRenewalVerificationReviewer();
+$reviewerId = (int)($reviewer['user_id'] ?? 0);
+$canApprove = userHasPermission($reviewerId, 'renewal_verification.approve');
+$canReject = userHasPermission($reviewerId, 'renewal_verification.reject');
 $status = trim((string)($_GET['status'] ?? 'Pending Verification'));
 $search = trim((string)($_GET['search'] ?? ''));
 $allowedStatuses = ['Pending Verification', 'Approved', 'Rejected'];
@@ -180,7 +182,9 @@ try {
         $requestPayload['review_payment_entries'] = $reviewPaymentEntries;
         unset($row['payload']);
         $row['payload'] = $requestPayload;
-        $row['can_decide'] = $canDecide && $row['status'] === 'Pending Verification';
+        $row['can_approve'] = $canApprove && $row['status'] === 'Pending Verification';
+        $row['can_reject'] = $canReject && $row['status'] === 'Pending Verification';
+        $row['can_decide'] = $row['can_approve'] || $row['can_reject'];
         $requests[] = $row;
     }
     $stmt->close();
@@ -196,7 +200,9 @@ try {
             'page_size' => $pageSize,
             'total_pages' => max(1, (int)ceil($total / $pageSize))
         ],
-        'can_decide' => $canDecide
+        'can_decide' => $canApprove || $canReject,
+        'can_approve' => $canApprove,
+        'can_reject' => $canReject
     ]);
 } catch (Throwable $error) {
     $conn->close();

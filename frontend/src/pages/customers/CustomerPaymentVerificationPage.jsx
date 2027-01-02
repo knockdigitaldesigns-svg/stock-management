@@ -261,7 +261,7 @@ const CustomerPaymentVerificationPage = () => {
             setSubmissions(nextSubmissions);
             const actionableIds = new Set(
                 nextSubmissions
-                    .filter((submission) => submission.can_decide)
+                    .filter((submission) => submission.can_approve)
                     .map((submission) => Number(submission.id))
             );
             setSelectedSubmissionIds((previous) => {
@@ -269,7 +269,7 @@ const CustomerPaymentVerificationPage = () => {
                 return next.size === previous.size ? previous : next;
             });
             setCounts(response.data.data?.counts || {});
-            setCanBulkDecide(Boolean(response.data.data?.can_decide));
+            setCanBulkDecide(Boolean(response.data.data?.can_approve));
             const nextPagination = response.data.data?.pagination || { total: 0, page, page_size: pageSize, total_pages: 1 };
             setPagination(nextPagination);
             if (page > nextPagination.total_pages) setPage(nextPagination.total_pages);
@@ -473,7 +473,7 @@ const CustomerPaymentVerificationPage = () => {
     };
 
     const decide = async (action, rejectionReason = reason) => {
-        if (!selected || !selected.can_decide) return;
+        if (!selected) return;
         const isRejection = action === 'reject' || action === 'reject_anyway';
         if (isRejection ? !canReject : !canApprove) return;
         try {
@@ -553,7 +553,8 @@ const CustomerPaymentVerificationPage = () => {
 
     const pendingPageSubmissions = status === 'Pending Verification' && canBulkDecide
         ? submissions.filter((submission) =>
-            ['Pending Verification', 'Applying'].includes(submission.status)
+            submission.can_approve
+                && ['Pending Verification', 'Applying'].includes(submission.status)
         )
         : [];
     const pendingPageIds = pendingPageSubmissions.map((submission) => Number(submission.id));
@@ -593,7 +594,7 @@ const CustomerPaymentVerificationPage = () => {
                     throw new Error(response.data?.message || 'Failed to load verification details.');
                 }
                 const submission = response.data.data?.submission;
-                if (!submission?.can_decide) {
+                if (!submission?.can_approve) {
                     summary.failed.push({
                         id: submissionId,
                         customer: submission?.customer_name || `Request ${submissionId}`,
@@ -625,8 +626,13 @@ const CustomerPaymentVerificationPage = () => {
     const normalizedStatus = normalizeVerificationStatus(selected?.status);
     const isPendingSubmission = normalizedStatus === 'pending verification';
     const isApplyingSubmission = normalizedStatus === 'applying';
-    const canApprove = Boolean(selected?.can_decide) && (isPendingSubmission || isApplyingSubmission);
-    const canReject = Boolean(selected?.can_decide) && (isPendingSubmission || isApplyingSubmission);
+    const isRetryableReplacementFailure = normalizedStatus === 'rejected'
+        && selected?.submission_data?.source === 'customer_vehicle_replacement'
+        && Boolean(selected?.submission_data?.replacement?.via_courier)
+        && String(selected?.rejection_reason || '').startsWith('Approval failed:');
+    const canApprove = Boolean(selected?.can_approve)
+        && (isPendingSubmission || isRetryableReplacementFailure);
+    const canReject = Boolean(selected?.can_reject) && (isPendingSubmission || isApplyingSubmission);
 
     return (
         <div className="page-container verification-page">
@@ -729,7 +735,7 @@ const CustomerPaymentVerificationPage = () => {
                                             type="checkbox"
                                             aria-label={`Select ${item.customer_name || `request ${item.id}`}`}
                                             checked={selectedSubmissionIds.has(Number(item.id))}
-                                            disabled={!item.can_decide || bulkProcessing}
+                                            disabled={!item.can_approve || bulkProcessing}
                                             onChange={() => toggleSubmissionSelection(Number(item.id))}
                                         />
                                     </td>
@@ -896,7 +902,7 @@ const CustomerPaymentVerificationPage = () => {
                             setReason('');
                             setDecisionError('');
                         }}>Close</button>
-                        {canApprove && !rejecting && (
+                        {(canApprove || canReject) && !rejecting && (
                             <>
                                 {canReject && (
                                     <button
@@ -915,17 +921,27 @@ const CustomerPaymentVerificationPage = () => {
                                         <X size={16} /> {isApplyingSubmission ? 'Reject Safely' : 'Reject'}
                                     </button>
                                 )}
-                                <button
-                                    type="button"
-                                    className={isApplyingSubmission ? 'btn btn-danger' : 'btn btn-primary'}
-                                    disabled={saving}
-                                    onClick={() => isApplyingSubmission
-                                        ? decide('reject_anyway', APPLYING_FORCE_REJECTION_REASON)
-                                        : decide('approve')}
-                                >
-                                    {isApplyingSubmission ? <X size={16} /> : <Check size={16} />}
-                                    {' '}{saving ? 'Applying…' : isApplyingSubmission ? 'Reject Anyway' : 'Approve'}
-                                </button>
+                                {canApprove && (
+                                    <button
+                                        type="button"
+                                        className="btn btn-primary"
+                                        disabled={saving}
+                                        onClick={() => decide('approve')}
+                                    >
+                                        <Check size={16} />
+                                        {' '}{saving ? 'Applying…' : isRetryableReplacementFailure ? 'Retry Approval' : 'Approve'}
+                                    </button>
+                                )}
+                                {canReject && isApplyingSubmission && (
+                                    <button
+                                        type="button"
+                                        className="btn btn-danger"
+                                        disabled={saving}
+                                        onClick={() => decide('reject_anyway', APPLYING_FORCE_REJECTION_REASON)}
+                                    >
+                                        <X size={16} /> {saving ? 'Rejecting…' : 'Reject Anyway'}
+                                    </button>
+                                )}
                             </>
                         )}
                         {canReject && rejecting && (
@@ -947,7 +963,7 @@ const CustomerPaymentVerificationPage = () => {
                         {!selected.can_decide && (isPendingSubmission || isApplyingSubmission) && (
                             <div className="alert alert-info">
                                 {selected.decision_unavailable_reason
-                                    || 'Only a Super Admin can approve or reject customer verification requests.'}
+                                    || 'You do not have permission to approve or reject this request.'}
                             </div>
                         )}
                         {isApplyingSubmission && (

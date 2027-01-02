@@ -10,10 +10,12 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $currentUser = authenticate();
+requirePermission('customer_verification.delete_draft');
 $userId = (int) ($currentUser['user_id'] ?? 0);
-if ($userId <= 0 || !isSuperAdminUser($userId)) {
-    sendResponse(false, 'Only a SuperAdmin can delete draft verification requests.', [], [], 403);
+if ($userId <= 0) {
+    sendResponse(false, 'Invalid user session.', [], [], 401);
 }
+$isSuperAdmin = isSuperAdminUser($userId);
 
 $data = json_decode(file_get_contents('php://input'), true);
 $submissionId = is_array($data) ? (int) ($data['submission_id'] ?? 0) : 0;
@@ -29,7 +31,7 @@ if (!$conn) {
 try {
     $conn->begin_transaction();
     $stmt = $conn->prepare(
-        'SELECT status, submission_data
+        'SELECT status, submission_data, submitter_user_id
          FROM customer_payment_verification_submissions
          WHERE id = ?
          FOR UPDATE'
@@ -54,6 +56,11 @@ try {
         $conn->rollback();
         $conn->close();
         sendResponse(false, 'Only Draft verification requests can be deleted.', [], [], 409);
+    }
+    if (!$isSuperAdmin && (int) ($submission['submitter_user_id'] ?? 0) !== $userId) {
+        $conn->rollback();
+        $conn->close();
+        sendResponse(false, 'You can only delete your own draft verification requests.', [], [], 403);
     }
 
     $installmentStmt = $conn->prepare(

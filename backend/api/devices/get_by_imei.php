@@ -9,7 +9,13 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     sendResponse(false, 'Method not allowed', [], [], 405);
 }
 
-authenticate();
+requireAnyPermission([
+    'devices.view',
+    'stock.view',
+    'customers.view',
+    'customers.add',
+    'customers.edit'
+]);
 
 $imei = trim((string) ($_GET['imei'] ?? ''));
 $customerId = max(0, (int) ($_GET['customer_id'] ?? 0));

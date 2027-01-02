@@ -5,7 +5,7 @@ require_once '../../middleware/auth.php';
 
 handlePreflight();
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') sendResponse(false, "Method not allowed", [], [], 405);
-authenticate();
+requirePermission('inward_reports.view');
 
 $db = new Database();
 $conn = $db->getConnection();

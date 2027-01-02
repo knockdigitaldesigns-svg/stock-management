@@ -7,6 +7,7 @@ import { formatDate } from '../../../utils/date';
 import Pagination from '../../../components/Pagination/Pagination';
 import TableFilterBar, { emptyTableFilters } from '../../../components/TableFilterBar/TableFilterBar';
 import { fetchAllPaginatedRecords } from '../../../utils/fetchAllPaginatedRecords';
+import { useAuth } from '../../../context/AuthContext';
 
 const tabs = [
     { key: 'dealer-sim', label: 'Dealer SIM Report', owner: 'Dealer', type: 'SIM' },
@@ -17,6 +18,8 @@ const tabs = [
 const simStatusOptions = ['Available', 'Active', 'Renewed', 'Expired', 'Safe Custody', 'Deactive'];
 
 const DealerReports = () => {
+    const { hasPermission } = useAuth();
+    const canExport = hasPermission('outward_reports.export');
     const [activeTab, setActiveTab] = useState('dealer-sim');
     const [owners, setOwners] = useState({ dealers: [], technicians: [] });
     const [deviceModels, setDeviceModels] = useState([]);
@@ -262,20 +265,20 @@ const DealerReports = () => {
                     <p className="page-subtitle">Review dealer and technician stock allocations and export reports.</p>
                 </div>
                 <div className="header-actions">
-                    <button
+                    {canExport && <button
                         className="btn btn-outline"
                         disabled={loading || totalItems === 0}
                         onClick={handleExportExcel}
                     >
                         <Download size={16} /> Export Excel
-                    </button>
-                    <button
+                    </button>}
+                    {canExport && <button
                         className="btn btn-outline"
                         disabled={loading || totalItems === 0}
                         onClick={handleExportPDF}
                     >
                         <Download size={16} /> Export PDF
-                    </button>
+                    </button>}
                 </div>
             </div>
 

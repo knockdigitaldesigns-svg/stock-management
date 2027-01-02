@@ -63,11 +63,9 @@ const getCorrectionStep = (reason) => {
 
 const MyCustomerVerificationsPage = () => {
     const navigate = useNavigate();
-    const { user } = useAuth();
-    const roleName = typeof user?.role === 'string'
-        ? user.role
-        : user?.role?.name || user?.role_name || '';
-    const isSuperAdmin = String(roleName).trim().toLowerCase().replace(/[^a-z0-9]/g, '') === 'superadmin';
+    const { hasPermission } = useAuth();
+    const canContinueCustomerDraft = hasPermission('customers.add') || hasPermission('customers.edit');
+    const canContinueRenewal = hasPermission('customer_renewals.renew');
     const [listReturnState] = useState(() => {
         try {
             const savedState = JSON.parse(sessionStorage.getItem(MY_VERIFICATION_RETURN_STATE_KEY) || '{}');
@@ -484,10 +482,12 @@ const MyCustomerVerificationsPage = () => {
                                     <div className="my-verification-actions">
                                     {item.status === 'Draft' ? (
                                         <>
-                                            <button type="button" className="btn btn-secondary" onClick={() => resumeDraft(item.id)}>
-                                                <RotateCcw size={16} /> Continue
-                                            </button>
-                                            {isSuperAdmin && (
+                                            {canContinueCustomerDraft && (
+                                                <button type="button" className="btn btn-secondary" onClick={() => resumeDraft(item.id)}>
+                                                    <RotateCcw size={16} /> Continue
+                                                </button>
+                                            )}
+                                            {hasPermission('customer_verification.delete_draft') && (
                                                 <button
                                                     type="button"
                                                     className="btn btn-danger"
@@ -507,14 +507,15 @@ const MyCustomerVerificationsPage = () => {
                                             <button type="button" className="btn btn-secondary" onClick={() => viewDetails(item)}>
                                                 <Eye size={16} /> View Details
                                             </button>
-                                            {item.status === 'Rejected' && item.is_renewal_verification && (
+                                            {item.status === 'Rejected' && item.is_renewal_verification && canContinueRenewal && (
                                                 <button type="button" className="btn btn-secondary" onClick={() => resumeRenewalVerification(item)}>
                                                     <RotateCcw size={16} /> Edit &amp; Resubmit
                                                 </button>
                                             )}
                                             {item.status === 'Rejected'
                                                 && item.submission_type !== 'Courier Request'
-                                                && !item.is_renewal_verification && (
+                                                && !item.is_renewal_verification
+                                                && canContinueCustomerDraft && (
                                                 <button type="button" className="btn btn-secondary" onClick={() => resumeDraft(item.id)}>
                                                     <RotateCcw size={16} /> Correct &amp; Resubmit
                                                 </button>

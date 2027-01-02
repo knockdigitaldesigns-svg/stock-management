@@ -13,6 +13,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 
 $currentUser = authenticate();
 ensurePermissionDefinitions(['courier.delete', 'courier.view']);
+requirePermission('courier.delete');
 
 $data = json_decode(file_get_contents("php://input"));
 $id = (int)($data->id ?? 0);

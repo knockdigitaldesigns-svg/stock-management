@@ -5,8 +5,11 @@ import { formatDate } from '../../utils/date';
 import { exportToExcel, exportToPDF } from '../../utils/export';
 import Pagination from '../../components/Pagination/Pagination';
 import DateInput from '../../components/DateInput';
+import { useAuth } from '../../context/AuthContext';
 
 const PendingPayments = () => {
+    const { hasPermission } = useAuth();
+    const canExport = hasPermission('pending_payments.export');
     const [rows, setRows] = useState([]);
     const [allocationRows, setAllocationRows] = useState([]);
     const [customerRows, setCustomerRows] = useState([]);
@@ -244,22 +247,22 @@ const PendingPayments = () => {
                     </p>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                    <button
+                    {canExport && <button
                         type="button"
                         className="btn btn-outline"
                         onClick={handleExportExcel}
                         disabled={loading || filteredRows.length === 0}
                     >
                         <Download size={16} /> Export Excel
-                    </button>
-                    <button
+                    </button>}
+                    {canExport && <button
                         type="button"
                         className="btn btn-outline"
                         onClick={handleExportPDF}
                         disabled={loading || filteredRows.length === 0}
                     >
                         <Download size={16} /> Export PDF
-                    </button>
+                    </button>}
                 </div>
             </div>
 

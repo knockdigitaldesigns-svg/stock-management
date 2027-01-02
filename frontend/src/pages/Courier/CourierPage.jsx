@@ -605,7 +605,14 @@ const CourierPage = () => {
                                     </td>
                                 </tr>
                             ) : (
-                                requests.map((row) => (
+                                requests.map((row) => {
+                                    const canAssignCustomerDevice = canApprove
+                                        && row.approval_status === 'Pending Approval'
+                                        && row.courier_to_person === 'Customer'
+                                        && ['device', 'both'].includes(row.asset_type)
+                                        && Number(row.device_model_id) > 0
+                                        && !Number(row.device_id);
+                                    return (
                                     <tr key={row.id}>
                                         <td className="col-req-id"><strong>{row.request_code}</strong></td>
                                         <td className="col-courier-to">
@@ -769,13 +776,15 @@ const CourierPage = () => {
                                                         <Edit size={16} />
                                                     </button>
                                                 )}
-                                                {!row.activate_later && !['Pending', 'Rejected'].includes(row.recipient_verification_status) && (row.approval_status === 'Approved' ? canEdit || canApprove : canEdit) && !(
+                                                {!row.activate_later && !['Pending', 'Rejected'].includes(row.recipient_verification_status) && (row.approval_status === 'Approved' ? canEdit || canApprove : canEdit || canAssignCustomerDevice) && !(
                                                     row.requires_customer_verification && row.approval_status === 'Rejected'
                                                 ) && (
                                                     <button
                                                         type="button"
                                                         className="courier-action-btn edit"
-                                                        title={row.requires_customer_verification
+                                                        title={canAssignCustomerDevice && !canEdit
+                                                            ? 'Select device IMEI before approval'
+                                                            : row.requires_customer_verification
                                                             ? 'Edit linked customer verification details'
                                                             : (row.approval_status === 'Approved' ? 'Edit and Resubmit for Approval' : 'Edit Request')}
                                                         onClick={() => setEditTarget(row)}
@@ -799,7 +808,8 @@ const CourierPage = () => {
                                             </div>
                                         </td>
                                     </tr>
-                                ))
+                                    );
+                                })
                             )}
                         </tbody>
                     </table>
@@ -875,6 +885,28 @@ const CourierPage = () => {
                         const s3 = data.step3 || {};
                         const s4 = paymentData.step4 || {};
                         const s5 = paymentData.step5 || {};
+                        const replacementData = data.source === 'customer_vehicle_replacement'
+                            ? (data.replacement || {})
+                            : null;
+                        const replacementTotalAmount = Number(replacementData?.replacement_total_amount || 0);
+                        const replacementAmountPaid = Number(replacementData?.replacement_amount_paid || 0);
+                        const replacementAmountPending = Number(
+                            replacementData?.replacement_amount_pending
+                            ?? Math.max(0, replacementTotalAmount - replacementAmountPaid)
+                        );
+                        const replacementInstallationDate = replacementData?.existing_installation_date
+                            || viewTarget.replacement_installation_date;
+                        const workflowInstallationDate = replacementData
+                            ? replacementInstallationDate
+                            : s3.installation_date;
+                        const replacementPaymentStatus = replacementData?.replacement_payment_status
+                            || (replacementTotalAmount <= 0
+                                ? 'Not Paid'
+                                : replacementAmountPaid >= replacementTotalAmount
+                                    ? 'Paid'
+                                    : replacementAmountPaid > 0
+                                        ? 'Partially Paid'
+                                        : 'Not Paid');
                         const hasTopLevelPaymentDetails = (
                             viewTarget.payment_amount !== null
                             && viewTarget.payment_amount !== undefined
@@ -910,6 +942,7 @@ const CourierPage = () => {
                                 ? getMasterName(viewMasterData.technicians, id, 'technician_name')
                                 : (viewMasterData.closureUsers.find((item) => String(item.id) === String(id))?.employee_name
                                     || viewMasterData.closureUsers.find((item) => String(item.id) === String(id))?.username
+                                    || (replacementData ? viewTarget.requested_by_name : '')
                                     || '-');
                         };
 
@@ -947,6 +980,22 @@ const CourierPage = () => {
                                             const transactionEntries = Array.isArray(paymentPart1.transaction_entries)
                                                 ? paymentPart1.transaction_entries
                                                 : [];
+                                            const totalSaleAmount = paymentPart1.total_sale_amount
+                                                ?? (replacementData ? replacementTotalAmount : '0.00');
+                                            const totalAmount = paymentPart2.total_amount
+                                                ?? (replacementData ? replacementTotalAmount : (paymentPart1.total_sale_amount ?? '0.00'));
+                                            const amountPaid = paymentPart2.amount_paid
+                                                ?? (replacementData ? replacementAmountPaid : '0.00');
+                                            const amountPending = paymentPart2.amount_pending
+                                                ?? (replacementData ? replacementAmountPending : '0.00');
+                                            const paymentStatus = paymentPart2.payment_status
+                                                || (replacementData ? replacementPaymentStatus : '-');
+                                            const installationType = installation.installation_person_type
+                                                || s3.installation_person_type
+                                                || (replacementData ? 'Direct' : '-');
+                                            const installationDate = replacementData
+                                                ? replacementInstallationDate
+                                                : (installation.installation_date || s3.installation_date);
                                             return (
                                                 <div key={`vehicle-${index}`} className="border-bottom pb-3 mb-3">
                                                     <strong>Vehicle {index + 1}</strong>
@@ -958,15 +1007,15 @@ const CourierPage = () => {
                                                         <div className="col-md-6"><strong>SIM 1:</strong> {vehicle.sim_no_1 || '-'}</div>
                                                         <div className="col-md-6"><strong>SIM 2:</strong> {vehicle.sim_no_2 || '-'}</div>
                                                         <div className="col-md-6"><strong>Validity:</strong> {getMasterName(viewMasterData.validities, vehicle.validity_id, 'months') !== '-' ? `${getMasterName(viewMasterData.validities, vehicle.validity_id, 'months')} Months` : '-'}</div>
-                                                        <div className="col-md-6"><strong>Installation Type:</strong> {installation.installation_person_type || s3.installation_person_type || '-'}</div>
+                                                        <div className="col-md-6"><strong>Installation Type:</strong> {installationType}</div>
                                                         <div className="col-md-6"><strong>Installation Person:</strong> {getInstallationPersonName(vehicle)}</div>
                                                         <div className="col-md-6"><strong>Lead Closure By:</strong> {getLeadClosureName(vehicle)}</div>
-                                                        <div className="col-md-6"><strong>Installation Date:</strong> {(installation.installation_date || s3.installation_date) ? formatDate(installation.installation_date || s3.installation_date) : '-'}</div>
-                                                        <div className="col-md-6"><strong>Total Sale Amount:</strong> ₹{paymentPart1.total_sale_amount ?? '0.00'}</div>
-                                                        <div className="col-md-6"><strong>Total Amount:</strong> ₹{paymentPart2.total_amount ?? paymentPart1.total_sale_amount ?? '0.00'}</div>
-                                                        <div className="col-md-6"><strong>Amount Paid:</strong> ₹{paymentPart2.amount_paid ?? '0.00'}</div>
-                                                        <div className="col-md-6"><strong>Amount Pending:</strong> ₹{paymentPart2.amount_pending ?? '0.00'}</div>
-                                                        <div className="col-md-6"><strong>Payment Status:</strong> {paymentPart2.payment_status || '-'}</div>
+                                                        <div className="col-md-6"><strong>Installation Date:</strong> {installationDate ? formatDate(installationDate) : '-'}</div>
+                                                        <div className="col-md-6"><strong>Total Sale Amount:</strong> ₹{totalSaleAmount}</div>
+                                                        <div className="col-md-6"><strong>Total Amount:</strong> ₹{totalAmount}</div>
+                                                        <div className="col-md-6"><strong>Amount Paid:</strong> ₹{amountPaid}</div>
+                                                        <div className="col-md-6"><strong>Amount Pending:</strong> ₹{amountPending}</div>
+                                                        <div className="col-md-6"><strong>Payment Status:</strong> {paymentStatus}</div>
                                                         <div className="col-md-6"><strong>Device Charge:</strong> ₹{paymentPart2.device_charge ?? '0.00'}</div>
                                                         <div className="col-md-6"><strong>Software Charge:</strong> ₹{paymentPart2.software_charge ?? '0.00'}</div>
                                                         <div className="col-md-6"><strong>Technician Charge:</strong> ₹{paymentPart2.technician_charge ?? '0.00'}</div>
@@ -986,12 +1035,12 @@ const CourierPage = () => {
                                 )}
 
                                 {/* Step 3: Installation Details */}
-                                {hasCustomerWorkflow && (s3.installation_person_type || s3.installation_date) && (
+                                {hasCustomerWorkflow && (s3.installation_person_type || s3.installation_date || replacementData) && (
                                     <div className="card p-3 mb-3 border bg-light">
                                         <h6 className="font-weight-bold text-primary mb-2">3. INSTALLATION DETAILS</h6>
                                         <div className="row g-2 small">
-                                            <div className="col-md-6"><strong>Installation Type:</strong> {s3.installation_person_type || '-'}</div>
-                                            <div className="col-md-6"><strong>Installation Date:</strong> {s3.installation_date ? formatDate(s3.installation_date) : '-'}</div>
+                                            <div className="col-md-6"><strong>Installation Type:</strong> {s3.installation_person_type || (replacementData ? 'Direct' : '-')}</div>
+                                            <div className="col-md-6"><strong>Installation Date:</strong> {workflowInstallationDate ? formatDate(workflowInstallationDate) : '-'}</div>
                                         </div>
                                     </div>
                                 )}

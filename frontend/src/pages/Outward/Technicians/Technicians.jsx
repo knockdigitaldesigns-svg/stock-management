@@ -18,6 +18,13 @@ import { fetchAllPaginatedRecords } from '../../../utils/fetchAllPaginatedRecord
 
 const Technicians = () => {
     const { hasPermission, refreshPermissions } = useAuth();
+    const canAddTechnician = hasPermission('technicians.add');
+    const canEditTechnician = hasPermission('technicians.edit');
+    const canDeleteTechnician = hasPermission('technicians.delete');
+    const canImportTechnicians = hasPermission('technicians.import');
+    const canExportTechnicians = hasPermission('technicians.export');
+    const canAllocateStock = hasPermission('stock.update');
+    const canSettleCash = hasPermission('cash_collections.settle');
     const [technicians, setTechnicians] = useState([]);
     const [loading, setLoading] = useState(true);
     const [isExporting, setIsExporting] = useState(false);
@@ -32,6 +39,7 @@ const Technicians = () => {
     const [editingTechnician, setEditingTechnician] = useState(null);
     const [deleteTarget, setDeleteTarget] = useState(null);
     const [viewingTechnician, setViewingTechnician] = useState(null);
+    const [inventoryViewType, setInventoryViewType] = useState('all');
     const [cashTechnician, setCashTechnician] = useState(null);
     const [technicianDropdownResetKey, setTechnicianDropdownResetKey] = useState(0);
     const [masterData, setMasterData] = useState({
@@ -195,21 +203,21 @@ const Technicians = () => {
                     <p className="page-subtitle">Manage technician profiles and their assigned inventory.</p>
                 </div>
                 <div className="header-actions">
-                    <button className="btn btn-outline" disabled={isExporting || pagination.total === 0} onClick={() => exportTechnicians('excel')}>
+                    {canExportTechnicians && <button className="btn btn-outline" disabled={isExporting || pagination.total === 0} onClick={() => exportTechnicians('excel')}>
                         <Download size={16} /> Export Excel
-                    </button>
-                    <button className="btn btn-outline" disabled={isExporting || pagination.total === 0} onClick={() => exportTechnicians('pdf')}>
+                    </button>}
+                    {canExportTechnicians && <button className="btn btn-outline" disabled={isExporting || pagination.total === 0} onClick={() => exportTechnicians('pdf')}>
                         <Download size={16} /> Export PDF
-                    </button>
-                    <button className="btn btn-outline" onClick={() => setIsAddStockModalOpen(true)}>
+                    </button>}
+                    {canAllocateStock && <button className="btn btn-outline" onClick={() => setIsAddStockModalOpen(true)}>
                         <PackagePlus size={16} /> Add Device / SIM
-                    </button>
-                        {hasPermission('technicians.import') && <button className="btn btn-outline" onClick={() => setIsTechnicianUploadModalOpen(true)}>
+                    </button>}
+                        {canImportTechnicians && <button className="btn btn-outline" onClick={() => setIsTechnicianUploadModalOpen(true)}>
                             <Upload size={16} /> Upload Excel
                         </button>}
-                    <button className="btn btn-primary" onClick={() => setIsAddModalOpen(true)}>
+                    {canAddTechnician && <button className="btn btn-primary" onClick={() => setIsAddModalOpen(true)}>
                         <Plus size={16} /> Add Technician
-                    </button>
+                    </button>}
                 </div>
             </div>
 
@@ -286,8 +294,8 @@ const Technicians = () => {
                                                 {tech.status === 'inactive' ? 'Inactive' : 'Active'}
                                             </span>
                                         </td>
-                                        <td>{tech.available_device_count ?? tech.device_count ?? 0}</td>
-                                        <td>{tech.available_sim_count ?? tech.sim_count ?? 0}</td>
+                                        <td><button type="button" className="inventory-count-button" aria-label={`View devices assigned to ${tech.technician_name}`} onClick={() => { setInventoryViewType('devices'); setViewingTechnician(tech); }}>{tech.available_device_count ?? tech.device_count ?? 0}</button></td>
+                                        <td><button type="button" className="inventory-count-button" aria-label={`View SIMs assigned to ${tech.technician_name}`} onClick={() => { setInventoryViewType('sims'); setViewingTechnician(tech); }}>{tech.available_sim_count ?? tech.sim_count ?? 0}</button></td>
                                         <td>
                                             <span className={`badge ${tech.payment_status === 'Paid' ? 'badge-success' : tech.payment_status === 'Partially Paid' ? 'badge-warning' : 'badge-danger'}`}>
                                                 {tech.payment_status || 'No Payment Required'}
@@ -295,10 +303,10 @@ const Technicians = () => {
                                         </td>
                                         <td>
                                             <div className="action-buttons">
-                                                <button className="btn btn-outline" type="button" onClick={() => setCashTechnician(tech)}>Cash</button>
-                                                <button className="icon-btn view" type="button" aria-label="View technician" title="View" onClick={() => setViewingTechnician(tech)}><Eye size={16} /></button>
-                                                <button className="icon-btn edit" type="button" aria-label="Edit technician" onClick={() => setEditingTechnician(tech)}><Edit size={16} /></button>
-                                                <button className="icon-btn delete" type="button" aria-label="Delete technician" onClick={() => setDeleteTarget(tech)}><Trash2 size={16} /></button>
+                                                {canSettleCash && <button className="btn btn-outline" type="button" onClick={() => setCashTechnician(tech)}>Cash</button>}
+                                                <button className="icon-btn view" type="button" aria-label="View technician" title="View" onClick={() => { setInventoryViewType('all'); setViewingTechnician(tech); }}><Eye size={16} /></button>
+                                                {canEditTechnician && <button className="icon-btn edit" type="button" aria-label="Edit technician" onClick={() => setEditingTechnician(tech)}><Edit size={16} /></button>}
+                                                {canDeleteTechnician && <button className="icon-btn delete" type="button" aria-label="Delete technician" onClick={() => setDeleteTarget(tech)}><Trash2 size={16} /></button>}
                                             </div>
                                         </td>
                                     </tr>
@@ -377,7 +385,24 @@ const Technicians = () => {
                     <p>Are you sure you want to delete this technician?</p>
                 </Modal>
             )}
-            {viewingTechnician && <RecordViewModal isOpen onClose={() => setViewingTechnician(null)} title="Technician Details" record={viewingTechnician} fetchRecord={async (technician) => { const details = (await api.get(`/stock/owner_details.php?owner_type=technician&owner_id=${technician.id}`)).data.data; return { ...technician, ...details }; }} fields={[{ label: 'Technician ID', key: 'technician_code' }, { label: 'Technician Name', key: 'technician_name' }, { label: 'Mobile No', key: 'mobile_no' }, { label: 'Location', key: 'location' }, { label: 'Enrolled Date', key: 'enrolled_date' }, { label: 'Total Device', key: 'summary', format: (value) => value?.total_device ?? 0 }, { label: 'Used Device', key: 'summary', format: (value) => value?.used_device ?? 0 }, { label: 'Available Device', key: 'summary', format: (value) => value?.available_device ?? 0 }, { label: 'Total SIM', key: 'summary', format: (value) => value?.total_sim ?? 0 }, { label: 'Used SIM', key: 'summary', format: (value) => value?.used_sim ?? 0 }, { label: 'Available SIM', key: 'summary', format: (value) => value?.available_sim ?? 0 }, { label: 'Notes', key: 'notes' }]} renderDetails={(details) => <><h4>Allocated Devices</h4><div className="table-container"><table><thead><tr><th>Device Model</th><th>IMEI No</th><th>Status</th></tr></thead><tbody>{(details.devices || []).map((device) => <tr key={device.allocation_id}><td>{device.model_name}</td><td>{device.imei_no}</td><td>{device.status}</td></tr>)}</tbody></table></div><h4>Allocated SIMs</h4><div className="table-container"><table><thead><tr><th>SIM No</th><th>SIM Type</th><th>Validity</th><th>Status</th></tr></thead><tbody>{(details.sims || []).map((sim) => <tr key={sim.allocation_id}><td>{sim.sim_no}</td><td>{sim.sim_type || '-'}</td><td>{sim.sim_validity_months ? `${sim.sim_validity_months} Months` : '-'}</td><td>{sim.status}</td></tr>)}</tbody></table></div></>} />}
+            {viewingTechnician && <RecordViewModal
+                isOpen
+                onClose={() => setViewingTechnician(null)}
+                title={inventoryViewType === 'all' ? 'Technician Details' : `Assigned ${inventoryViewType === 'devices' ? 'Devices' : 'SIMs'} - ${viewingTechnician.technician_name}`}
+                record={viewingTechnician}
+                fetchRecord={async (technician) => { const details = (await api.get(`/stock/owner_details.php?owner_type=technician&owner_id=${technician.id}`)).data.data; return { ...technician, ...details }; }}
+                fields={[{ label: 'Technician ID', key: 'technician_code' }, { label: 'Technician Name', key: 'technician_name' }, { label: 'Mobile No', key: 'mobile_no' }, { label: 'Location', key: 'location' }, { label: 'Enrolled Date', key: 'enrolled_date' }, { label: 'Total Device', key: 'summary', format: (value) => value?.total_device ?? 0 }, { label: 'Used Device', key: 'summary', format: (value) => value?.used_device ?? 0 }, { label: 'Available Device', key: 'summary', format: (value) => value?.available_device ?? 0 }, { label: 'Total SIM', key: 'summary', format: (value) => value?.total_sim ?? 0 }, { label: 'Used SIM', key: 'summary', format: (value) => value?.used_sim ?? 0 }, { label: 'Available SIM', key: 'summary', format: (value) => value?.available_sim ?? 0 }, { label: 'Notes', key: 'notes' }]}
+                renderDetails={(details) => <>
+                    {inventoryViewType !== 'sims' && <>
+                        <h4>Allocated Devices</h4>
+                        <div className="table-container"><table><thead><tr><th>Device Model</th><th>IMEI No</th><th>Status</th></tr></thead><tbody>{(details.devices || []).length ? details.devices.map((device) => <tr key={device.allocation_id}><td>{device.model_name}</td><td>{device.imei_no}</td><td>{device.status}</td></tr>) : <tr><td colSpan="3" className="text-center">No devices assigned.</td></tr>}</tbody></table></div>
+                    </>}
+                    {inventoryViewType !== 'devices' && <>
+                        <h4>Allocated SIMs</h4>
+                        <div className="table-container"><table><thead><tr><th>SIM No</th><th>SIM Type</th><th>Validity</th><th>Status</th></tr></thead><tbody>{(details.sims || []).length ? details.sims.map((sim) => <tr key={sim.allocation_id}><td>{sim.sim_no}</td><td>{sim.sim_type || '-'}</td><td>{sim.sim_validity_months ? `${sim.sim_validity_months} Months` : '-'}</td><td>{sim.status}</td></tr>) : <tr><td colSpan="4" className="text-center">No SIMs assigned.</td></tr>}</tbody></table></div>
+                    </>}
+                </>}
+            />}
             {cashTechnician && <Modal isOpen onClose={() => setCashTechnician(null)} title={`Cash Collections - ${cashTechnician.technician_name}`} maxWidth="1250px" footer={<button type="button" className="btn btn-outline" onClick={() => setCashTechnician(null)}>Close</button>}><CustomerCashCollections ownerId={cashTechnician.id} recipientType="Technician" onSaved={fetchTechnicians} /></Modal>}
         </div>
     );

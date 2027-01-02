@@ -12,7 +12,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 
 $currentUser = authenticate();
 requirePermission('sims.delete');
-$isSuperAdmin = isSuperAdminUser((int) ($currentUser['user_id'] ?? 0));
+$canDeleteAdvanced = userHasPermission((int) ($currentUser['user_id'] ?? 0), 'sims.delete_advanced');
 
 $data = json_decode(file_get_contents('php://input'));
 $id = (int) ($data->id ?? 0);
@@ -46,7 +46,7 @@ try {
         sendResponse(false, 'SIM not found', [], [], 404);
     }
 
-    if (!$isSuperAdmin && in_array(strtolower((string) $sim['status']), ['allocated', 'used'], true)) {
+    if (!$canDeleteAdvanced && in_array(strtolower((string) $sim['status']), ['allocated', 'used'], true)) {
         $conn->rollback();
         $conn->close();
         sendResponse(false, 'This SIM is currently ' . $sim['status'] . ' and cannot be deleted.', [], [], 400);

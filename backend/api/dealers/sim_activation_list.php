@@ -9,10 +9,32 @@ require_once '../renewals/common.php';
 
 handlePreflight();
 $currentUser = authenticate();
-requireAnyPermission(['dealer_sim_activation.view', 'dealers.view']);
+requirePermission('dealer_sim_activation.view');
 
 $db = new Database();
 $conn = $db->getConnection();
+$roleName = strtolower(trim((string) ($currentUser['role_name'] ?? $currentUser['role'] ?? '')));
+$authenticatedDealerId = 0;
+if ($roleName === 'dealer') {
+    $dealerStmt = $conn->prepare('SELECT id FROM dealers WHERE user_id = ? LIMIT 1');
+    if (!$dealerStmt) {
+        $conn->close();
+        sendResponse(false, 'Unable to verify dealer account.', [], [], 500);
+    }
+    $userId = (int) ($currentUser['user_id'] ?? 0);
+    $dealerStmt->bind_param('i', $userId);
+    if (!$dealerStmt->execute()) {
+        $dealerStmt->close();
+        $conn->close();
+        sendResponse(false, 'Unable to verify dealer account.', [], [], 500);
+    }
+    $authenticatedDealerId = (int) ($dealerStmt->get_result()->fetch_assoc()['id'] ?? 0);
+    $dealerStmt->close();
+    if ($authenticatedDealerId <= 0) {
+        $conn->close();
+        sendResponse(false, 'No dealer record is linked to this account.', [], [], 403);
+    }
+}
 
 $historyAllocationColumn = $conn->query("SHOW COLUMNS FROM renewal_history LIKE 'allocation_id'");
 if (!$historyAllocationColumn) {
@@ -81,6 +103,9 @@ $offset = ($page - 1) * $limit;
 
 $search = isset($_GET['search']) ? trim($_GET['search']) : '';
 $dealer_id = isset($_GET['dealer_id']) ? (int)$_GET['dealer_id'] : 0;
+if ($authenticatedDealerId > 0) {
+    $dealer_id = $authenticatedDealerId;
+}
 $sim_type = isset($_GET['sim_type']) ? trim($_GET['sim_type']) : '';
 $status = isset($_GET['status']) ? trim($_GET['status']) : '';
 $sim_date = trim((string) ($_GET['sim_date'] ?? $_GET['expiry_date'] ?? ''));

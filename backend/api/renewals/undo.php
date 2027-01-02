@@ -7,11 +7,13 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') sendResponse(false, 'Method not allow
 $payload = json_decode(file_get_contents('php://input'), true) ?: [];
 $approvalRequestId = (int)($payload['approval_request_id'] ?? 0);
 $user = $approvalRequestId > 0
-    ? requireSuperAdminCustomerPaymentVerificationReviewer()
+    ? requireRenewalVerificationReviewer()
     : authenticate();
 $userId = (int)($user['user_id'] ?? 0);
-if (!isSuperAdminUser($userId)) {
-    sendResponse(false, 'Only Super Admin can undo a renewal.', [], [], 403);
+if ($approvalRequestId > 0) {
+    requirePermission('renewal_verification.approve');
+} else {
+    requirePermission('customer_renewals.undo_request');
 }
 
 $renewalId = (int)($payload['renewal_id'] ?? 0);
