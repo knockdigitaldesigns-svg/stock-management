@@ -422,3 +422,15 @@
 [02-Jan-2027 13:08:13 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: executed
 [02-Jan-2027 13:08:13 Europe/Berlin] [JOBS DEBUG] STOCK SIM QUERY: fetched 9 rows
 [02-Jan-2027 13:08:13 Europe/Berlin] [JOBS DEBUG] STOCK COMPLETE owner=technician:88
+[02-Jan-2027 13:39:28 Europe/Berlin] [JOBS DEBUG] STEP 1: API started
+[02-Jan-2027 13:39:28 Europe/Berlin] [JOBS DEBUG] STEP 2: Database connected
+[02-Jan-2027 13:39:28 Europe/Berlin] [JOBS DEBUG] STEP 3: Assignment schema checked
+[02-Jan-2027 13:39:29 Europe/Berlin] [JOBS DEBUG] STEP 4: Multi-device schema checked
+[02-Jan-2027 13:39:29 Europe/Berlin] [JOBS DEBUG] STEP 1: API started
+[02-Jan-2027 13:39:29 Europe/Berlin] [JOBS DEBUG] STEP 2: Database connected
+[02-Jan-2027 13:39:29 Europe/Berlin] [JOBS DEBUG] STEP 3: Assignment schema checked
+[02-Jan-2027 13:39:29 Europe/Berlin] [JOBS DEBUG] STEP 4: Multi-device schema checked
+[02-Jan-2027 13:42:59 Europe/Berlin] [JOBS DEBUG] STEP 1: API started
+[02-Jan-2027 13:42:59 Europe/Berlin] [JOBS DEBUG] STEP 2: Database connected
+[02-Jan-2027 13:42:59 Europe/Berlin] [JOBS DEBUG] STEP 3: Assignment schema checked
+[02-Jan-2027 13:43:00 Europe/Berlin] [JOBS DEBUG] STEP 4: Multi-device schema checked

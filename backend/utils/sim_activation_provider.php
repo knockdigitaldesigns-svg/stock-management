@@ -1,6 +1,6 @@
 <?php
 
-function activateDealerSimWithProvider(string $msisdn): void
+function activateDealerSimWithProvider(string $msisdn, string $planType): void
 {
     if (!function_exists('curl_init')) {
         throw new RuntimeException('SIM activation provider request failed: cURL is unavailable.');
@@ -9,6 +9,10 @@ function activateDealerSimWithProvider(string $msisdn): void
     $msisdn = trim($msisdn);
     if ($msisdn === '') {
         throw new InvalidArgumentException('SIM number is required for provider activation.');
+    }
+    $planType = trim($planType);
+    if ($planType === '') {
+        throw new InvalidArgumentException('SIM type is required for provider activation.');
     }
 
     $token = "Bearer 68cad4e9f7279eafef81ee3c34304b6b7419894121c7e71c2b69c9312dd5a0a4";
@@ -19,7 +23,10 @@ function activateDealerSimWithProvider(string $msisdn): void
         throw new RuntimeException('SIM_ACTIVATION_API_AUTHORIZATION is not configured.');
     }
 
-    $requestBody = json_encode(['msisdn' => $msisdn], JSON_UNESCAPED_SLASHES);
+    $requestBody = json_encode(
+        ['msisdn' => $msisdn, 'plan_type' => $planType],
+        JSON_UNESCAPED_SLASHES
+    );
     if ($requestBody === false) {
         throw new RuntimeException('Unable to prepare SIM activation provider request.');
     }
