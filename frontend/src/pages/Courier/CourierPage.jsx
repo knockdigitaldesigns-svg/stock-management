@@ -555,6 +555,7 @@ const CourierPage = () => {
                             <button
                                 type="button"
                                 className="courier-filter-reset-btn"
+                                onMouseDown={(event) => event.preventDefault()}
                                 onClick={resetFilters}
                             >
                                 Reset Filters

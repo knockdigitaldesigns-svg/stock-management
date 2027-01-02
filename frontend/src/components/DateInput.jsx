@@ -16,7 +16,9 @@ const DateInput = ({ value, onChange, onBlur, name, allowFuture = false, min, ma
     const maxDate = max ? parseDate(max) : (allowFuture ? '' : getTodayDate());
     const isDisabled = Boolean(props.disabled || props.readOnly);
 
-    const updateText = (nextText) => setDraft({ sourceValue, text: nextText });
+    const updateText = (nextText, nextSourceValue = sourceValue) => {
+        setDraft({ sourceValue: nextSourceValue, text: nextText });
+    };
 
     const commitDate = (nextValue) => {
         if (!nextValue) {
@@ -40,7 +42,7 @@ const DateInput = ({ value, onChange, onBlur, name, allowFuture = false, min, ma
             return false;
         }
         setError('');
-        updateText(formatDate(parsed));
+        updateText(formatDate(parsed), parsed);
         onChange(parsed);
         return true;
     };
@@ -61,8 +63,13 @@ const DateInput = ({ value, onChange, onBlur, name, allowFuture = false, min, ma
                             if (value) onChange('');
                             updateText('');
                             setError('');
-                        } else if (!commitDate(text)) {
-                            setError('Enter a valid date in DD-MM-YYYY format.');
+                        } else {
+                            const parsedText = parseDate(text);
+                            if (!parsedText) {
+                                setError('Enter a valid date in DD-MM-YYYY format.');
+                            } else if (parsedText !== parseDate(value) && !commitDate(parsedText)) {
+                                setError('Enter a valid date in DD-MM-YYYY format.');
+                            }
                         }
                         onBlur?.(event);
                     }}

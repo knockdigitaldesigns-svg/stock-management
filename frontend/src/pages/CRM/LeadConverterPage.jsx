@@ -44,8 +44,10 @@ const LeadConverterPage = () => {
     const [deviceTypes, setDeviceTypes] = useState([]);
     const [validities, setValidities] = useState([]);
     const [deviceTypePrices, setDeviceTypePrices] = useState({});
+    const [optionsLoaded, setOptionsLoaded] = useState(false);
     const [selectedLead, setSelectedLead] = useState(null);
     const [form, setForm] = useState(emptyForm);
+    const [rejectedVehicleEdit, setRejectedVehicleEdit] = useState(null);
     const [customerLookup, setCustomerLookup] = useState(emptyCustomerLookup);
     const [notifications, setNotifications] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -61,6 +63,7 @@ const LeadConverterPage = () => {
         totalItems,
         paginatedItems
     } = usePagination(leads, 10, [], true);
+    const isRejectedVehicleMode = Boolean(location.state?.rejectedVehicle || rejectedVehicleEdit);
 
     const loadData = useCallback(async () => {
         try {
@@ -85,6 +88,7 @@ const LeadConverterPage = () => {
             setValidities(optionResponse.data.data?.validities || []);
             setDeviceTypePrices(optionResponse.data.data?.device_type_prices || {});
             setNotifications(notificationResponse.data.data?.notifications || []);
+            setOptionsLoaded(true);
         } catch (err) {
             setError(err.response?.data?.message || err.message || 'Unable to load lead converter data.');
         } finally {
@@ -205,7 +209,7 @@ const LeadConverterPage = () => {
     }, [loadData]);
 
     useEffect(() => {
-        if (!selectedLead || !form.platform_id) return undefined;
+        if (rejectedVehicleEdit || location.state?.rejectedVehicle || !selectedLead || !form.platform_id) return undefined;
         const username = form.username.trim();
         const mobile = String(form.customer_number || '').trim();
         if (!/^\d{10}$/.test(mobile)) return undefined;
@@ -255,11 +259,74 @@ const LeadConverterPage = () => {
             active = false;
             clearTimeout(timer);
         };
-    }, [selectedLead, form.platform_id, form.username, form.customer_number]);
+    }, [rejectedVehicleEdit, location.state, selectedLead, form.platform_id, form.username, form.customer_number]);
+
+    useEffect(() => {
+        const request = location.state?.rejectedVehicle;
+        if (!request || !optionsLoaded) return undefined;
+        let active = true;
+        const loadRejectedVehicle = async () => {
+            try {
+                const response = await api.get('/crm_closures/rejected_vehicle_details.php', {
+                    params: {
+                        closure_id: Number(request.closureId),
+                        device_sequence: Number(request.deviceSequence)
+                    }
+                });
+                if (!response.data?.success) {
+                    throw new Error(response.data?.message || 'Unable to load the rejected vehicle.');
+                }
+                if (!active) return;
+                const vehicle = response.data.data?.rejected_vehicle;
+                if (!vehicle) throw new Error('Rejected vehicle details were not returned.');
+                const matchingPrice = (deviceTypePrices[vehicle.device_type] || []).find((price) => (
+                    (vehicle.sale_amount_id && String(price.id) === String(vehicle.sale_amount_id)) ||
+                    Number(price.amount) === Number(vehicle.sale_amount)
+                ));
+                setRejectedVehicleEdit({
+                    closureId: Number(vehicle.closure_id),
+                    deviceSequence: Number(vehicle.device_sequence)
+                });
+                setSelectedLead({
+                    id: Number(vehicle.lead_id),
+                    lead_name: vehicle.lead_name,
+                    mobile_no: vehicle.lead_mobile,
+                    lead_status: 'Rejected vehicle correction'
+                });
+                setForm({
+                    ...emptyForm,
+                    platform_id: String(vehicle.platform_id || ''),
+                    customer_number: vehicle.customer_number || '',
+                    username: vehicle.username || '',
+                    commitment_date: vehicle.commitment_date || '',
+                    location: vehicle.location || '',
+                    pincode: vehicle.pincode || '',
+                    device_count: '1',
+                    device_assignments: [{
+                        vehicle_number: vehicle.vehicle_number || '',
+                        vehicle_type: vehicle.vehicle_type || '',
+                        validity_months: String(vehicle.validity_months || ''),
+                        device_type: vehicle.device_type || '',
+                        sale_amount_id: matchingPrice ? String(matchingPrice.id) : ''
+                    }],
+                    amount: matchingPrice ? Number(matchingPrice.amount).toFixed(2) : '',
+                    amount_status: vehicle.amount_status || '',
+                    amount_paid: vehicle.amount_paid ? String(vehicle.amount_paid) : '0'
+                });
+                setCustomerLookup(emptyCustomerLookup);
+            } catch (err) {
+                if (active) setError(err.response?.data?.message || err.message || 'Unable to load the rejected vehicle.');
+            }
+        };
+        loadRejectedVehicle();
+        return () => {
+            active = false;
+        };
+    }, [location.state, optionsLoaded, deviceTypePrices]);
 
     useEffect(() => {
         const requestedLeadId = Number(location.state?.leadId || 0);
-        if (!requestedLeadId || leads.length === 0) return;
+        if (location.state?.rejectedVehicle || !requestedLeadId || leads.length === 0) return;
         const lead = leads.find((item) => Number(item.id) === requestedLeadId);
         if (lead) {
             chooseLead(lead);
@@ -302,9 +369,11 @@ const LeadConverterPage = () => {
         event.preventDefault();
         if (!selectedLead || saving || customerLookup.conflict || customerLookup.status === 'loading') return;
         const confirmed = await confirm({
-            title: 'Submit for Approval',
-            message: `Submit the conversion form for ${selectedLead.lead_name} for approval?`,
-            confirmLabel: 'Submit for Approval',
+            title: rejectedVehicleEdit ? 'Resubmit Corrected Vehicle' : 'Submit for Approval',
+            message: rejectedVehicleEdit
+                ? `Resubmit vehicle ${form.device_assignments[0]?.vehicle_number || ''} for Form Approval? Other vehicles in this installation will remain unchanged.`
+                : `Submit the conversion form for ${selectedLead.lead_name} for approval?`,
+            confirmLabel: rejectedVehicleEdit ? 'Resubmit Vehicle' : 'Submit for Approval',
             confirmClassName: 'btn-primary'
         });
         if (!confirmed) return;
@@ -312,23 +381,42 @@ const LeadConverterPage = () => {
         setError('');
         setMessage('');
         try {
-            const response = await api.post('/crm_closures/submit.php', {
-                ...form,
-                device_assignments: form.device_assignments.map((assignment) => ({
-                    vehicle_number: assignment.vehicle_number.trim().toUpperCase(),
-                    vehicle_type: assignment.vehicle_type,
-                    validity_months: Number(assignment.validity_months),
-                    device_type: assignment.device_type,
-                    sale_amount_id: Number(assignment.sale_amount_id)
-                })),
-                lead_id: Number(selectedLead.id),
-                platform_id: Number(form.platform_id),
-                device_count: Number(form.device_count),
-                validity_months: Number(form.validity_months),
-                sale_amount_id: Number(form.sale_amount_id)
-            });
+            const response = rejectedVehicleEdit
+                ? await api.post('/crm_closures/resubmit_rejected_vehicle.php', {
+                    closure_id: rejectedVehicleEdit.closureId,
+                    device_sequence: rejectedVehicleEdit.deviceSequence,
+                    device_assignment: {
+                        vehicle_number: form.device_assignments[0].vehicle_number.trim().toUpperCase(),
+                        vehicle_type: form.device_assignments[0].vehicle_type,
+                        validity_months: Number(form.device_assignments[0].validity_months),
+                        device_type: form.device_assignments[0].device_type,
+                        sale_amount_id: Number(form.device_assignments[0].sale_amount_id)
+                    }
+                })
+                : await api.post('/crm_closures/submit.php', {
+                    ...form,
+                    device_assignments: form.device_assignments.map((assignment) => ({
+                        vehicle_number: assignment.vehicle_number.trim().toUpperCase(),
+                        vehicle_type: assignment.vehicle_type,
+                        validity_months: Number(assignment.validity_months),
+                        device_type: assignment.device_type,
+                        sale_amount_id: Number(assignment.sale_amount_id)
+                    })),
+                    lead_id: Number(selectedLead.id),
+                    platform_id: Number(form.platform_id),
+                    device_count: Number(form.device_count),
+                    validity_months: Number(form.validity_months),
+                    sale_amount_id: Number(form.sale_amount_id)
+                });
             if (!response.data?.success) {
                 setError(response.data?.message || 'Unable to submit closure form.');
+                return;
+            }
+            if (rejectedVehicleEdit) {
+                navigate('/crm/reject-list', {
+                    replace: true,
+                    state: { message: response.data.message || 'Corrected vehicle resubmitted to Form Approval.' }
+                });
                 return;
             }
             setMessage(response.data.message || 'Closure submitted for approval.');
@@ -348,14 +436,16 @@ const LeadConverterPage = () => {
                     <h2>Lead Converter</h2>
                     <p className="page-subtitle">Submit conversion-ready leads for authorized approval.</p>
                 </div>
-                <button type="button" className="btn btn-outline" onClick={refreshData} disabled={loading}>
-                    <RefreshCw size={16} /> Refresh
-                </button>
+                {!isRejectedVehicleMode && (
+                    <button type="button" className="btn btn-outline" onClick={refreshData} disabled={loading}>
+                        <RefreshCw size={16} /> Refresh
+                    </button>
+                )}
             </div>
             {message && <div className="alert alert-success" role="status">{message}</div>}
             {error && <div className="alert alert-danger" role="alert">{error}</div>}
 
-            {notifications.length > 0 && (
+            {!isRejectedVehicleMode && notifications.length > 0 && (
                 <section className="card" aria-label="Closure decisions">
                     <h3>Notifications</h3>
                     {notifications.map((notification) => (
@@ -372,28 +462,59 @@ const LeadConverterPage = () => {
                 </section>
             )}
 
-            <InstallationVerificationCorrections
-                platforms={platforms}
-                vehicleTypes={vehicleTypes}
-                deviceTypes={deviceTypes}
-                onUpdated={loadData}
-            />
+            {!isRejectedVehicleMode && (
+                <InstallationVerificationCorrections
+                    platforms={platforms}
+                    vehicleTypes={vehicleTypes}
+                    deviceTypes={deviceTypes}
+                    onUpdated={loadData}
+                />
+            )}
 
-            {selectedLead ? (
+            {isRejectedVehicleMode && !selectedLead ? (
+                <section className="card closure-workflow-card">
+                    <h3>Edit rejected vehicle</h3>
+                    <p>{error ? 'Unable to open the rejected vehicle form.' : 'Loading the rejected vehicle details...'}</p>
+                    <button type="button" className="btn btn-outline" onClick={() => navigate('/crm/reject-list')}>
+                        Back to Reject List
+                    </button>
+                </section>
+            ) : selectedLead ? (
                 <section className="card closure-workflow-card" aria-label="Lead conversion form">
                     <div className="page-header">
                         <div>
-                            <h3>Convert {selectedLead.lead_name}</h3>
+                            <h3>{rejectedVehicleEdit
+                                ? `Edit vehicle ${rejectedVehicleEdit.deviceSequence} for ${selectedLead.lead_name}`
+                                : `Convert ${selectedLead.lead_name}`}</h3>
                             <p className="page-subtitle">{selectedLead.mobile_no} · {selectedLead.lead_status}</p>
                         </div>
-                        <button type="button" className="btn btn-outline" onClick={() => setSelectedLead(null)}>Back to leads</button>
+                        <button
+                            type="button"
+                            className="btn btn-outline"
+                            onClick={() => rejectedVehicleEdit ? navigate('/crm/reject-list') : setSelectedLead(null)}
+                        >
+                            {rejectedVehicleEdit ? 'Back to Reject List' : 'Back to leads'}
+                        </button>
                     </div>
+                    {rejectedVehicleEdit && (
+                        <div className="alert alert-info">
+                            Correct this vehicle and resubmit it for Form Approval. Other vehicles in this installation will not be changed.
+                            <small style={{ display: 'block' }}>
+                                Customer: {form.username || selectedLead.lead_name} · Mobile: {form.customer_number || selectedLead.mobile_no}
+                            </small>
+                            <small style={{ display: 'block' }}>
+                                Location: {form.location || '—'} · Pincode: {form.pincode || '—'}
+                            </small>
+                        </div>
+                    )}
                     {selectedLead.rejection_reason && (
                         <div className="alert alert-warning">
                             Previous submission was rejected: {selectedLead.rejection_reason}
                         </div>
                     )}
                     <form className="closure-workflow-form" onSubmit={submit}>
+                        {!rejectedVehicleEdit && (
+                            <>
                         <label className="form-group">
                             <span>Platform <b>*</b></span>
                             <select className="form-control" required value={form.platform_id} onChange={(event) => {
@@ -459,6 +580,9 @@ const LeadConverterPage = () => {
                                 }}
                             />
                         </label>
+                            </>
+                        )}
+                        {!rejectedVehicleEdit && (
                         <label className="form-group">
                             <span>Device Count <b>*</b></span>
                             <input
@@ -480,8 +604,9 @@ const LeadConverterPage = () => {
                                 }}
                             />
                         </label>
+                        )}
                         <div className="form-group closure-device-assignments">
-                            <span>Vehicle and Device Assignment <b>*</b></span>
+                            <span>{rejectedVehicleEdit ? 'Rejected Vehicle Correction' : 'Vehicle and Device Assignment'} <b>*</b></span>
                             <div className="table-container">
                                 <table>
                                     <thead><tr><th>Vehicle Type</th><th>Validity</th><th>Vehicle Number</th><th>Device Type / Model</th><th>Unit Sale Amount</th></tr></thead>
@@ -585,9 +710,13 @@ const LeadConverterPage = () => {
                                     </tbody>
                                 </table>
                             </div>
-                            <small>Select a device model and its unit price for each vehicle. The total is calculated from all rows.</small>
+                            <small>{rejectedVehicleEdit
+                                ? 'Update this vehicle only. Other vehicle assignments will remain unchanged.'
+                                : 'Select a device model and its unit price for each vehicle. The total is calculated from all rows.'}</small>
                             {validities.length === 0 && <small>No active SIM validities are configured in Master Settings.</small>}
                         </div>
+                        {!rejectedVehicleEdit && (
+                            <>
                         <label className="form-group">
                             <span>Commitment Date <b>*</b></span>
                             <input className="form-control" type="date" required value={form.commitment_date} onChange={(event) => setForm((old) => ({ ...old, commitment_date: event.target.value }))} />
@@ -600,10 +729,14 @@ const LeadConverterPage = () => {
                             <span>Pincode <b>*</b></span>
                             <input className="form-control" required inputMode="numeric" pattern="[0-9]{6}" maxLength="6" value={form.pincode} onChange={(event) => setForm((old) => ({ ...old, pincode: event.target.value }))} />
                         </label>
+                            </>
+                        )}
                         <label className="form-group">
-                            <span>Total Sale Amount</span>
+                            <span>{rejectedVehicleEdit ? 'Corrected Vehicle Unit Amount' : 'Total Sale Amount'}</span>
                             <input className="form-control" readOnly value={form.amount ? formatSaleAmount(form.amount) : ''} placeholder="Select each vehicle's model and amount" />
                         </label>
+                        {!rejectedVehicleEdit && (
+                            <>
                         <label className="form-group">
                             <span>Amount Status <b>*</b></span>
                             <select
@@ -647,10 +780,22 @@ const LeadConverterPage = () => {
                                 />
                             </label>
                         )}
+                            </>
+                        )}
                         <div className="form-actions">
-                            <button type="button" className="btn btn-outline" onClick={() => setSelectedLead(null)}>Cancel</button>
-                            <button type="submit" className="btn btn-primary" disabled={saving || customerLookup.conflict || customerLookup.status === 'loading' || platforms.length === 0 || !hasCompleteDeviceAssignments}>
-                                <Check size={16} /> {saving ? 'Submitting...' : 'Submit for Approval'}
+                            <button
+                                type="button"
+                                className="btn btn-outline"
+                                onClick={() => rejectedVehicleEdit ? navigate('/crm/reject-list') : setSelectedLead(null)}
+                            >
+                                Cancel
+                            </button>
+                            <button type="submit" className="btn btn-primary" disabled={saving || customerLookup.conflict || customerLookup.status === 'loading' || (!rejectedVehicleEdit && platforms.length === 0) || !hasCompleteDeviceAssignments}>
+                                <Check size={16} /> {saving
+                                    ? 'Submitting...'
+                                    : rejectedVehicleEdit
+                                        ? 'Resubmit to Form Approval'
+                                        : 'Submit for Approval'}
                             </button>
                         </div>
                     </form>

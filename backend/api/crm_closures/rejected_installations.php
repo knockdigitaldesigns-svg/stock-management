@@ -26,6 +26,7 @@ $result = $conn->query(
             cf.device_type AS closure_device_type,
             cf.location, cf.pincode, cf.submission_status,
             item.device_sequence, item.vehicle_number,
+            item.validity_months, item.sale_amount,
             item.technician_rejection_note, item.technician_rejected_at,
             COALESCE(customer.username, cf.username, l.lead_name) AS customer_name,
             COALESCE(vehicle_type.vehicle_type, cf.vehicle_type) AS vehicle_type,
@@ -52,6 +53,8 @@ $installations = [];
 while ($row = $result->fetch_assoc()) {
     $row['closure_id'] = (int) $row['closure_id'];
     $row['device_sequence'] = (int) $row['device_sequence'];
+    $row['validity_months'] = (int) $row['validity_months'];
+    $row['sale_amount'] = (float) $row['sale_amount'];
     $installations[] = $row;
 }
 $result->free();

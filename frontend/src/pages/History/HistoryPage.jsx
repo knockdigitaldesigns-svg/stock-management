@@ -1061,7 +1061,7 @@ const HistoryPage = () => {
                         <button className="btn btn-primary table-filter-btn" type="submit" onClick={applyFilters}>
                             <Search size={16} /> Apply
                         </button>
-                        <button className="btn btn-secondary table-filter-btn" type="button" onClick={resetFilters}>
+                        <button className="btn btn-secondary table-filter-btn" type="button" onMouseDown={(event) => event.preventDefault()} onClick={resetFilters}>
                             <RotateCcw size={16} /> Reset
                         </button>
                     </div>

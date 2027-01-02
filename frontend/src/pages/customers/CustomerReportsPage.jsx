@@ -399,7 +399,7 @@ const CustomerReportsPage = () => {
                     
                     <div className="table-filter-actions">
                         <button className="btn btn-primary table-filter-btn" onClick={fetchReports}><Search size={16} /> Search</button>
-                        <button className="btn btn-secondary table-filter-btn" onClick={() => { setFilters(emptyFilters()); setPage(1); }}><RotateCcw size={16} /> Reset</button>
+                        <button type="button" className="btn btn-secondary table-filter-btn" onMouseDown={(event) => event.preventDefault()} onClick={() => { setFilters(emptyFilters()); setPage(1); }}><RotateCcw size={16} /> Reset</button>
                     </div>
                 </div>
 

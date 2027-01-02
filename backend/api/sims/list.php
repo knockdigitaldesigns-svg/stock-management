@@ -99,6 +99,31 @@ try {
         $types .= 'i';
     }
 
+    $dateFrom = trim((string) ($_GET['date_from'] ?? ''));
+    $dateTo = trim((string) ($_GET['date_to'] ?? ''));
+    foreach ([$dateFrom, $dateTo] as $dateValue) {
+        if ($dateValue === '') {
+            continue;
+        }
+        $date = DateTime::createFromFormat('!Y-m-d', $dateValue);
+        if (!$date || $date->format('Y-m-d') !== $dateValue) {
+            sendResponse(false, 'Enter a valid SIM purchase date range.', [], [], 400);
+        }
+    }
+    if ($dateFrom !== '' && $dateTo !== '' && $dateFrom > $dateTo) {
+        sendResponse(false, 'SIM purchase start date cannot be later than end date.', [], [], 400);
+    }
+    if ($dateFrom !== '') {
+        $where[] = 's.purchase_date >= ?';
+        $params[] = $dateFrom;
+        $types .= 's';
+    }
+    if ($dateTo !== '') {
+        $where[] = 's.purchase_date <= ?';
+        $params[] = $dateTo;
+        $types .= 's';
+    }
+
     // SIM Type filter
     $simType = trim((string) ($_GET['simType'] ?? ''));
     if ($simType !== '') {

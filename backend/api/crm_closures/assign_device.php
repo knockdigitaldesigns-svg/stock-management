@@ -122,7 +122,7 @@ try {
     crmClosureWriteHistory(
         $conn,
         (int) $closure['lead_id'],
-        'Rejected Installation Vehicle Reassigned',
+        'Rejected Installation Vehicle Approved And Assigned',
         [
             'device_sequence' => (int) $sequence,
             'vehicle_number' => $device['vehicle_number'],
@@ -155,7 +155,7 @@ try {
         throw new RuntimeException('Unable to save vehicle reassignment: ' . $conn->error);
     }
     $conn->close();
-    sendResponse(true, 'Rejected vehicle reassigned successfully.', [
+    sendResponse(true, 'Corrected rejected vehicle approved and assigned successfully.', [
         'closure_id' => (int) $closureId,
         'device_sequence' => (int) $sequence,
         'installation_person_user_id' => (int) $personUserId

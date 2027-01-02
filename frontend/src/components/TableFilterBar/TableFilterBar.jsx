@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useError } from '../../context/ErrorContext';
 import './TableFilterBar.css';
 import { Search, RotateCcw } from 'lucide-react';
@@ -268,6 +268,7 @@ const TableFilterBar = ({
     technicianDropdownResetKey = 0
 }) => {
     const { showError } = useError();
+    const [resetVersion, setResetVersion] = useState(0);
     const years = useMemo(() => getAvailableYears(items, dateKeys), [items, dateKeys]);
 
     const resolvedPlatforms = useMemo(() => {
@@ -345,6 +346,10 @@ const TableFilterBar = ({
     };
 
     const set = (key) => (event) => onChange({ ...filters, [key]: event.target.value });
+    const handleReset = () => {
+        setResetVersion((version) => version + 1);
+        onReset?.();
+    };
 
     return (
         <div className={`table-filter-card card ${className}`.trim()}>
@@ -548,6 +553,7 @@ const TableFilterBar = ({
                         <div className="filter-group">
                             <label className="filter-label">From Date</label>
                             <DateInput
+                                key={`global-from-${resetVersion}`}
                                 className="form-control filter-input"
                                 value={filters.date_from || ''}
                                 onChange={(value) => {
@@ -563,6 +569,7 @@ const TableFilterBar = ({
                         <div className="filter-group">
                             <label className="filter-label">To Date</label>
                             <DateInput
+                                key={`global-to-${resetVersion}`}
                                 className="form-control filter-input"
                                 value={filters.date_to || ''}
                                 onChange={(value) => {
@@ -590,6 +597,7 @@ const TableFilterBar = ({
                             <div className="filter-group">
                                 <label className="filter-label">{dateFilter.label} From</label>
                                 <DateInput
+                                    key={`${dateFilter.key}-from-${resetVersion}`}
                                     className="form-control filter-input"
                                     value={fromDate}
                                     allowFuture
@@ -600,6 +608,7 @@ const TableFilterBar = ({
                             <div className="filter-group">
                                 <label className="filter-label">{dateFilter.label} To</label>
                                 <DateInput
+                                    key={`${dateFilter.key}-to-${resetVersion}`}
                                     className="form-control filter-input"
                                     value={toDate}
                                     allowFuture
@@ -673,7 +682,8 @@ const TableFilterBar = ({
                 <button
                     type="button"
                     className="btn btn-secondary table-filter-btn"
-                    onClick={onReset}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={handleReset}
                 >
                     <RotateCcw size={16} />
                     Reset
